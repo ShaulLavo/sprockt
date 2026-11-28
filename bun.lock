@@ -20,7 +20,7 @@
         "@singapore-editor/react": "0.2.14",
         "@waffle-os/relay": "0.0.159",
         "bash-web": "0.0.114",
-        "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#e51d22ae7c5d8680393f8012ae7fa23ed4a7be7d",
+        "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#05e0504222334d23e8cbf02ad9508de95b731537",
         "ghostty-webgpu": "0.3.34",
         "react": "19.3.1",
         "react-dom": "19.3.1",
@@ -468,7 +468,7 @@
 
     "bun-types": ["bun-types@1.4.4", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
 
-    "bun-wasm": ["bun-wasm@github:ShaulLavo/bun-wasm#e51d22a", { "peerDependencies": { "@waffle-os/relay": "0.0.156", "waffle": "*", "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz" }, "optionalPeers": ["@waffle-os/relay"], "hasInstallScript": true }, "ShaulLavo-bun-wasm-e51d22a", "sha512-bHkIRkPKNvH37gDXfTibm80egyWWNcV4E3itdgFBAw0hejMOpnHkqQP8eIOA60XTrS8fdxwV1DOq+N+VM6hRVQ=="],
+    "bun-wasm": ["bun-wasm@github:ShaulLavo/bun-wasm#05e0504", { "peerDependencies": { "@waffle-os/relay": "0.0.156", "waffle": "*", "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz" }, "optionalPeers": ["@waffle-os/relay"], "hasInstallScript": true }, "ShaulLavo-bun-wasm-05e0504", "sha512-/ZhGqjDy7yru6xsCOz5yABglGQZrQJd4PbxrzhSdwbRfGu3DNvBVhL7M6boccz+exEuUgIs/v2W800spyJg3lw=="],
 
     "call-bind": ["call-bind@1.0.9", "", { "dependencies": { "call-bind-apply-helpers": "^1.0.2", "es-define-property": "^1.0.1", "get-intrinsic": "^1.3.0", "set-function-length": "^1.2.2" } }, "sha512-a/hy+pNsFUTR+Iz8TCJvXudKVLAnz/DyeSUo10I5yvFDQJBFU2s9uqQpoSrJlroHUKoKqzg+epxyP9lqFdzfBQ=="],
 

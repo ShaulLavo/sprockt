@@ -187,24 +187,24 @@ Because startup runs on `WorkspaceSession`, starters and imports install depende
 
 ## Packages and guests
 
-| Package                                                               | Pin                | Source                                                                |
-| --------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------- |
-| `waffle` (`@waffle-os/runtime`)                                       | 0.0.159            | npm                                                                   |
-| `@waffle-os/relay`                                                    | 0.0.159            | npm                                                                   |
-| `waffle-base`, `waffle-git`                                           | programs-v0.0.23   | GitHub release tarballs                                               |
-| `bash-web`                                                            | 0.0.114            | npm                                                                   |
-| `bun-wasm`                                                            | commit `e51d22ae7` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
-| `ghostty-webgpu`                                                      | 0.3.34             | npm                                                                   |
-| `@singapore-editor/core`, `/react`, `/find`, `/gutters`, `/plugin-ui` | 0.2.14             | npm                                                                   |
-| `@singapore-editor/highlighting`, `/lsp-plugin`                       | 0.2.17             | npm (Tree-sitter grammars load per language, on first use)            |
-| `@singapore-editor/lsp`                                               | 0.2.13             | npm                                                                   |
+| Package                                                               | Pin               | Source                                                                |
+| --------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
+| `waffle` (`@waffle-os/runtime`)                                       | 0.0.159           | npm                                                                   |
+| `@waffle-os/relay`                                                    | 0.0.159           | npm                                                                   |
+| `waffle-base`, `waffle-git`                                           | programs-v0.0.23  | GitHub release tarballs                                               |
+| `bash-web`                                                            | 0.0.114           | npm                                                                   |
+| `bun-wasm`                                                            | commit `05e05042` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
+| `ghostty-webgpu`                                                      | 0.3.34            | npm                                                                   |
+| `@singapore-editor/core`, `/react`, `/find`, `/gutters`, `/plugin-ui` | 0.2.14            | npm                                                                   |
+| `@singapore-editor/highlighting`, `/lsp-plugin`                       | 0.2.17            | npm (Tree-sitter grammars load per language, on first use)            |
+| `@singapore-editor/lsp`                                               | 0.2.13            | npm                                                                   |
 
 Guests are the WASM programs the workers run. They are published to the hash-addressed guest
 store, `bun-artifacts.shaulavo.dev/<sha256>/<file>.gz`, served gzip-encoded with immutable
 caching and `Access-Control-Allow-Origin: *`. bun-wasm names its guest by hash
 (`BUN_WASM_ASSET`); the bash-web package ships no `shell-engine.wasm` yet (Known gaps, 3).
 
-- `guests.lock.json` pins `bun-browser.wasm` (bun-wasm `e51d22ae7`, 16,637,885 bytes decoded) and
+- `guests.lock.json` pins `bun-browser.wasm` (bun-wasm `05e05042`, 12,832,502 bytes decoded) and
   `shell-engine.wasm` (bash-web 0.0.114) by store URL, SHA-256 and size. The URL contains the
   hash, so it never serves anything else. `scripts/guest-lock.test.ts` checks that the lock
   names the commit `package.json` pins and the guest that package names, so the host code and
