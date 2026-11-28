@@ -1,11 +1,11 @@
 {
-  "bunWasm": "a997a2069c5201c75c83e6eb68e0995a8f7254f5",
+  "bunWasm": "05e0504222334d23e8cbf02ad9508de95b731537",
   "bashWeb": "0.0.114",
   "guests": {
     "bun-browser.wasm": {
-      "source": "https://bun-artifacts.shaulavo.dev/83d44be7e803a4ee909a44fd27af97cb9415950d23f8f04ddce3d5e4f062fde4/bun.wasm.gz",
-      "sha256": "83d44be7e803a4ee909a44fd27af97cb9415950d23f8f04ddce3d5e4f062fde4",
-      "bytes": 16490847
+      "source": "https://bun-artifacts.shaulavo.dev/62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307/bun.wasm.gz",
+      "sha256": "62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307",
+      "bytes": 12832502
     },
     "shell-engine.wasm": {
       "source": "https://bun-artifacts.shaulavo.dev/43f6a188756f1d8121eebcb9447136e814d98a6b0f796232f782fe1dee5aae96/shell-engine.wasm.gz",
