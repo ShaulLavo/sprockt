@@ -165,6 +165,40 @@ test("first-open waits for dependency install before accepting the dev task", as
   ).toBe(true);
 });
 
+test("a missing Bun worker leaves the dev startup plan available to retry", async ({ page }) => {
+  const worker = "**/assets/worker-entry-*.js";
+  const requested = Promise.withResolvers<void>();
+  await page.route(worker, (route) => {
+    requested.resolve();
+    return route.fulfill({ status: 404 });
+  });
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "server.ts":
+          'await Bun.write("first-open-marker", "ready"); Bun.serve({port: 3000, fetch: () => new Response("ok")});',
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await requested.promise;
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { dev: { args: ["server.ts"] } } });
+  expect(
+    await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")),
+  ).toBeUndefined();
+
+  await page.unroute(worker);
+  await page.reload();
+  await expectWorkspace(page);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")))
+    .toBe("ready");
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+});
+
 test("imports only the subfolder of a branch whose name has a slash", async ({ page }) => {
   await mockGitHub(page, {
     "/refs/acme/demo/feature": { json: { branches: ["feature/x"], tags: ["feature"] } },
@@ -399,10 +433,8 @@ test("imports a repository with 1,500 files without exhausting Waffle's filesyst
   await expectWorkspace(page);
   await expect(page.getByTestId("file-tree")).toContainText("packages");
   const files = await page.evaluate(() => globalThis.sprockt?.workspace?.files.list());
-  expect(files).toHaveLength(1500);
-  expect(files).toContain("package.json");
-  expect(files).toContain("packages/pkg-0/file-0.ts");
-  expect(files).toContain("packages/pkg-29/file-1497.ts");
+  // First-open installation may create bun.lock before the explorer is inspected.
+  expect(files?.filter((path) => path !== "bun.lock").toSorted()).toEqual(Object.keys(largeRepo).toSorted());
 });
 
 test("Retry clears stale directories so a directory can become a file on a newer commit", async ({

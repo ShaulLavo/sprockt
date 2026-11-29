@@ -8,7 +8,7 @@ import type { PreviewTransport } from "../../preview/transport";
 import { bootWorkspace, type BootOptions, type BootStage, type WorkspaceRuntime } from "../../runtime/boot";
 import { createTerminalStore, type TerminalStore } from "../../terminal/store";
 import { createDevServer, type DevServer } from "../../tasks/dev-server";
-import { createDevProcessStarts } from "../../tasks/process-start";
+import { createDevProcessReadiness } from "../../tasks/process-readiness";
 import { createCommands, createStatusItems, type Commands, type StatusItems } from "./slots";
 import { hydrateWorkspaceName, type HydrateWorkspaceNameDeps } from "../hint";
 import { tearDownAll } from "../lifecycle";
@@ -119,7 +119,7 @@ export async function openWorkspace(
   // A workspace that never opened has no identity to claim; nobody waits for one.
   opened.promise.catch(() => {});
   const preview = createPreviewTransport(id, opened.promise);
-  const processStarts = createDevProcessStarts();
+  const readiness = createDevProcessReadiness();
   let booted: WorkspaceRuntime;
   try {
     booted = await bootWorkspace(
@@ -133,8 +133,11 @@ export async function openWorkspace(
         ...options,
         // The transport learns about every port a Bun process listens on.
         network: {
-          started: processStarts.started,
-          listening: (port, backend) => preview.register(port, backend),
+          started: readiness.started,
+          listening: (port, backend) => {
+            preview.register(port, backend);
+            readiness.listening(backend);
+          },
           stopped: (port, backend) => preview.unregister(port, backend),
         },
         // Start hydrating as soon as workspace storage opens so the boot card shows the real
@@ -167,12 +170,13 @@ export async function openWorkspace(
     files,
     preview,
     terminals,
-    processStarts,
+    readiness,
   });
   const { signal } = lifecycle;
   if (!moved) terminals.create();
   const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, async (plan) => {
-    if (plan.dev) return (await devServer.startAndWait(signal)) ? "accepted" : "retry";
+    if (plan.dev)
+      return (await devServer.startAndWait(signal, plan.install !== undefined)) ? "accepted" : "retry";
     if (!plan.install) return "retry";
     return runFirstInstall(terminals, signal);
   }).catch((error: unknown) => {

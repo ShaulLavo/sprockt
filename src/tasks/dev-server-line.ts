@@ -19,6 +19,8 @@ export interface ServerProcess {
   readonly command: string;
   /** The workspace target id this server runs, carried across tab takeover. */
   readonly targetId?: string;
+  /** The task's prerequisite completed successfully. */
+  readonly setup?: "complete";
   /** Resolves when the process has ended, by itself or after `stop`. Never rejects. */
   readonly exited: Promise<void>;
   /** Asks the process to end. */
@@ -67,7 +69,7 @@ export interface DevServerLine {
    * Resolves false when the project has nothing to start.
    */
   start(): Promise<boolean>;
-  startAndWait(signal: AbortSignal): Promise<boolean>;
+  startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean>;
   /** Stops the server this tab runs, for every tab. Another tab's server is stopped in that tab. */
   stop(): void;
   /** Stops this tab's server without telling the others to give up, and closes the coordinator. */
@@ -144,6 +146,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
         phase,
         ports: listening,
         command: process.command,
+        ...(process.setup ? { setup: process.setup } : {}),
         ...(process.targetId ? { targetId: process.targetId } : {}),
       });
     };
@@ -168,7 +171,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     followed = undefined;
     try {
       // A previous owner that left before reporting a command might have stopped mid-install.
-      const command = known ?? (await options.command(prior?.targetId, prior?.setupPending));
+      const command = known ?? (await options.command(prior?.targetId, prior?.setup === "pending"));
       // Stopped or closed while the command was looked up: nothing is created at all.
       if (current.signal.aborted) return;
       if (command === undefined) {
@@ -176,9 +179,9 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
         return;
       }
       const pendingTargetId = options.targetId?.(command);
-      const setupPending = options.needsSetup?.(command) ? true : undefined;
-      if (pendingTargetId || setupPending) {
-        current.announce({ phase: "starting", ports: [], targetId: pendingTargetId, setupPending });
+      const setup = options.needsSetup?.(command) ? "pending" : undefined;
+      if (pendingTargetId || setup) {
+        current.announce({ phase: "starting", ports: [], targetId: pendingTargetId, setup });
       }
       // The process is this lease's from here on: `serve` stops it if the lease ended meanwhile.
       const process = await options.spawn(command, current.signal);
@@ -206,7 +209,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
 
   function follow(current: DevServerState): void {
     if (current.phase !== "down") {
-      if (current.targetId !== undefined || current.command !== undefined || current.setupPending) {
+      if (current.targetId !== undefined || current.command !== undefined || current.setup) {
         followed = current;
       }
       return standBy();
@@ -266,17 +269,21 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     return mine;
   }
 
-  function startAndWait(signal: AbortSignal): Promise<boolean> {
+  function startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean> {
     if (signal.aborted) return Promise.resolve(false);
     const accepted = Promise.withResolvers<boolean>();
     const abort = () => accepted.resolve(false);
     const check = (status: LineState) => {
-      if (status.status === "stopped") accepted.resolve(false);
-      else if (coordinator.current()?.command !== undefined) accepted.resolve(true);
+      if (status.status === "stopped") return accepted.resolve(false);
+      const current = coordinator.current();
+      if (current?.command !== undefined) accepted.resolve(!requireSetup || current.setup === "complete");
     };
     listeners.add(check);
     signal.addEventListener("abort", abort, { once: true });
-    void start(true).then((queued) => (queued ? check(state()) : accepted.resolve(false)), accepted.reject);
+    void start(requireSetup).then(
+      (queued) => (queued ? check(state()) : accepted.resolve(false)),
+      accepted.reject,
+    );
     return accepted.promise.finally(() => {
       listeners.delete(check);
       signal.removeEventListener("abort", abort);

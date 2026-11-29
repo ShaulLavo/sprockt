@@ -24,7 +24,7 @@ import {
   type WorkspaceTarget,
 } from "./detect";
 import { latestOnly } from "./latest";
-import type { DevProcessStarts } from "./process-start";
+import type { DevProcessReadiness } from "./process-readiness";
 import { affectsProject, isSourceEdit, restartingProcess, type Run } from "./restarting";
 
 export type { DevServerStatus } from "./dev-server-line";
@@ -68,8 +68,8 @@ export interface DevServer {
    * the project has nothing to start.
    */
   start(): Promise<boolean>;
-  /** Starts the task and waits for a shell or peer to confirm it was accepted. */
-  startAndWait(signal: AbortSignal): Promise<boolean>;
+  /** Starts the task and waits for its listener or successful exit, after the required setup. */
+  startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean>;
   /** Stops the server this tab runs. */
   stop(): void;
   dispose(): Promise<void>;
@@ -82,7 +82,7 @@ export interface DevServerHost {
   readonly shell: ShellSettings;
   readonly files: Pick<FileService, "readdir" | "readBytes" | "subscribe" | "subscribeEdits">;
   readonly preview: Pick<PreviewTransport, "servers" | "subscribe">;
-  readonly processStarts: Pick<DevProcessStarts, "watch">;
+  readonly readiness: Pick<DevProcessReadiness, "watch">;
   /** When present, dev server runs appear inside a visible `dev` terminal tab. */
   readonly terminals?: TerminalStore;
   /** Test seam for injecting fake Web Locks / BroadcastChannel without a browser. */
@@ -245,7 +245,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       interrupt();
     };
     signal.addEventListener("abort", abort, { once: true });
-    const receipt = host.processStarts.watch(() => {
+    const receipt = host.readiness.watch(() => {
       accepted = true;
       started.resolve(true);
     });
@@ -267,7 +267,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       signal.removeEventListener("abort", abort);
     });
     signal.throwIfAborted();
-    if (!didStart) throw new Error("The dev command exited before starting.");
+    if (!didStart) throw new Error("The dev command exited before it was ready.");
     return { done, interrupt };
   }
 
@@ -342,6 +342,7 @@ export function createDevServer(host: DevServerHost): DevServer {
     });
     return {
       command: process.command,
+      setup: host.terminals && start.setup ? "complete" : undefined,
       targetId: start.targetId,
       // It ended without being asked to: its last output says why, and the pane keeps it.
       exited: process.exited.catch(report).finally(() => {
@@ -400,7 +401,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       setSelectedTargetId(id);
     },
     start: () => line.start(),
-    startAndWait: (signal) => line.startAndWait(signal),
+    startAndWait: (signal, requireSetup) => line.startAndWait(signal, requireSetup),
     stop() {
       runToken++;
       setRunningTargetId(undefined);

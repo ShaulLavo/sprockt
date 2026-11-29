@@ -424,7 +424,7 @@ test("first-open acceptance waits for the process and can be observed by a peer"
   owner.ready = shell.promise;
   const signal = new AbortController().signal;
   let accepted = false;
-  const start = owner.line.startAndWait(signal).then((result) => {
+  const start = owner.line.startAndWait(signal, false).then((result) => {
     accepted = result;
     return result;
   });
@@ -432,7 +432,7 @@ test("first-open acceptance waits for the process and can be observed by a peer"
   expect(owner.spawns).toBe(1);
   expect(accepted).toBe(false);
 
-  const joined = peer.line.startAndWait(signal);
+  const joined = peer.line.startAndWait(signal, false);
   shell.resolve();
   expect(await start).toBe(true);
   expect(await joined).toBe(true);
@@ -444,7 +444,7 @@ test("closing a first-open waiter does not wait for command discovery", async ()
   const discovery = Promise.withResolvers<void>();
   owner.looking = discovery.promise;
   const controller = new AbortController();
-  const attempt = owner.line.startAndWait(controller.signal);
+  const attempt = owner.line.startAndWait(controller.signal, false);
   await settle();
   expect(owner.lookups).toBe(1);
   controller.abort();
@@ -453,4 +453,14 @@ test("closing a first-open waiter does not wait for command discovery", async ()
   discovery.resolve();
   await settle();
   expect(owner.spawns).toBe(0);
+});
+
+test("first-open keeps its setup plan when it encounters a running task with no setup receipt", async () => {
+  const owner = browser()("owner");
+  await owner.line.start();
+  await settle();
+  expect(owner.spawns).toBe(1);
+  const signal = new AbortController().signal;
+  expect(await owner.line.startAndWait(signal, true)).toBe(false);
+  expect(await owner.line.startAndWait(signal, false)).toBe(true);
 });

@@ -61,7 +61,7 @@ function fakeHost(
     },
     files,
     preview,
-    processStarts: {
+    readiness: {
       watch(accepted: () => void) {
         queueMicrotask(accepted);
         return { command: (script: string) => script, dispose() {} };
