@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createEffect, createRoot } from "../lib/reactive";
-import { createWorkspaceMeta, serializeWorkspaceMeta, updateWorkspaceMetaName } from "./workspace-meta";
+import { parseMeta, serializeMeta } from "./metadata";
+import { createWorkspaceMeta, updateWorkspaceMetaName } from "./workspace-meta";
 import {
   adoptUploadedWorkspaceName,
   handleHintStorageEvent,
@@ -97,11 +98,28 @@ describe("workspace name hydration and reactivity", () => {
     expect(writtenMeta && JSON.parse(writtenMeta).defaultName).toBeUndefined();
   });
 
+  test("does not restore startup intent from a display hint", async () => {
+    const id = "hintstartup";
+    const dirty = {
+      ...createWorkspaceMeta({ name: "saved-name", template: "blank" }),
+      pendingImport: { install: { command: "bun", args: ["install"] }, dev: undefined, port: undefined },
+    };
+    saveWorkspaceHint(id, dirty);
+    expect(localStorage.getItem(WORKSPACE_HINT_PREFIX + id)).not.toContain("pendingImport");
+
+    let written: string | undefined;
+    await hydrateWorkspaceName(id, {
+      readMeta: async () => undefined,
+      readPackageJson: async () => undefined,
+      writeMeta: async (json) => void (written = json),
+    });
+    expect(parseMeta(written)).toMatchObject({ name: "saved-name", template: "blank" });
+    expect(parseMeta(written)?.pendingImport).toBeUndefined();
+  });
+
   test("preserves legacy pre-PR names on disk (even 'workspace' or 'Shared workspace') without overwriting", async () => {
     const legacyBlankId = "legacyblnk";
-    const legacyBlankMeta = serializeWorkspaceMeta(
-      createWorkspaceMeta({ name: "workspace", template: "blank" }),
-    );
+    const legacyBlankMeta = serializeMeta(createWorkspaceMeta({ name: "workspace", template: "blank" }));
     let writes = 0;
 
     const blankResult = await hydrateWorkspaceName(legacyBlankId, {
@@ -133,14 +151,14 @@ describe("workspace name hydration and reactivity", () => {
 
   test("preserves an explicit user rename and clears defaultName", async () => {
     const id = "renamed123";
-    const seeded = serializeWorkspaceMeta(
+    const seeded = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
-    const renamed = updateWorkspaceMetaName(seeded, "workspace");
+    const renamed = updateWorkspaceMetaName(parseMeta(seeded), "workspace");
     let writes = 0;
 
     const name = await hydrateWorkspaceName(id, {
-      readMeta: async () => renamed.json,
+      readMeta: async () => serializeMeta(renamed),
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "pkg-name" }),
     });
@@ -152,7 +170,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("preserves an explicit user rename stored in hint even when workspace.json is missing", async () => {
     const id = "hintcustom";
-    const meta = updateWorkspaceMetaName(undefined, "Pinned Name").meta;
+    const meta = updateWorkspaceMetaName(undefined, "Pinned Name");
     saveWorkspaceHint(id, meta);
 
     const name = await hydrateWorkspaceName(id, {
@@ -195,7 +213,7 @@ describe("workspace name hydration and reactivity", () => {
 
     // When another tab updates storage, the stale fallback entry is invalidated.
     const fromOtherTab = createWorkspaceMeta({ name: "other-tab-name", template: "blank" });
-    backing.setItem(WORKSPACE_HINT_PREFIX + id, serializeWorkspaceMeta(fromOtherTab));
+    backing.setItem(WORKSPACE_HINT_PREFIX + id, serializeMeta(fromOtherTab));
     handleHintStorageEvent(WORKSPACE_HINT_PREFIX + id);
     expect(workspaceName(id)).toBe("other-tab-name");
   });
@@ -211,7 +229,7 @@ describe("workspace name hydration and reactivity", () => {
     });
 
     const name = await hydrateWorkspaceName(id, {
-      readMeta: async () => serializeWorkspaceMeta(incomplete),
+      readMeta: async () => serializeMeta(incomplete),
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "partial-pkg" }),
     });
@@ -222,7 +240,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("adoptUploadedWorkspaceName derives from uploaded folder or root package.json without clobbering renames", async () => {
     const blankId = "blank12345";
-    const blankMeta = serializeWorkspaceMeta(
+    const blankMeta = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     let savedJson: string | undefined;
@@ -305,7 +323,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("serializes concurrent upload adoptions so the first writer wins and the second does not overwrite", async () => {
     const id = "concurrent1";
-    let storedMeta: string | undefined = serializeWorkspaceMeta(
+    let storedMeta: string | undefined = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     const writes: string[] = [];
@@ -384,7 +402,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("retries persisting an adopted folder name on reopen after a transient write failure", async () => {
     const id = "retrywrite1";
-    let storedMeta: string | undefined = serializeWorkspaceMeta(
+    let storedMeta: string | undefined = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     let failWrites = true;
@@ -503,7 +521,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("aborted upload adoption never overwrites an explicit rename in the browser hint", async () => {
     const id = "abortupld1";
-    const blankMeta = serializeWorkspaceMeta(
+    const blankMeta = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     const started = Promise.withResolvers<void>();
@@ -529,7 +547,7 @@ describe("workspace name hydration and reactivity", () => {
     await started.promise;
     // User leaves the workspace (aborting session) and renames it on the landing page.
     sessionController.abort();
-    saveWorkspaceHint(id, updateWorkspaceMetaName(blankMeta, "explicit-name").meta);
+    saveWorkspaceHint(id, updateWorkspaceMetaName(parseMeta(blankMeta), "explicit-name"));
     gate.resolve();
 
     expect(await pendingUpload).toBeUndefined();
@@ -539,7 +557,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("preserves an uploaded folder name across leave and reopen even when the naming lock was held", async () => {
     const id = "pendlock01";
-    let storedMeta = serializeWorkspaceMeta(
+    let storedMeta = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     saveWorkspaceHint(id, createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }));
@@ -583,7 +601,7 @@ describe("workspace name hydration and reactivity", () => {
   test("does not apply a pending uploaded folder name if the workspace was renamed or already named on disk", async () => {
     // Case 1: User leaves while lock is held and explicitly renames on landing page.
     const renamedId = "pendrenm01";
-    const blankMeta = serializeWorkspaceMeta(
+    const blankMeta = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     const gate1 = Promise.withResolvers<void>();
@@ -606,13 +624,13 @@ describe("workspace name hydration and reactivity", () => {
     );
     controller1.abort();
     await expect(upload1).rejects.toThrow();
-    const explicit = updateWorkspaceMetaName(blankMeta, "explicit-name");
-    saveWorkspaceHint(renamedId, explicit.meta);
+    const explicit = updateWorkspaceMetaName(parseMeta(blankMeta), "explicit-name");
+    saveWorkspaceHint(renamedId, explicit);
     gate1.resolve();
     await holder1;
 
     const afterRename = await hydrateWorkspaceName(renamedId, {
-      readMeta: async () => explicit.json,
+      readMeta: async () => serializeMeta(explicit),
       readPackageJson: async () => undefined,
     });
     expect(afterRename).toBe("explicit-name");
@@ -620,9 +638,7 @@ describe("workspace name hydration and reactivity", () => {
 
     // Case 2: Hint was missing while lock was held, but disk already had a real name.
     const diskNamedId = "penddisk01";
-    const diskNamedJson = serializeWorkspaceMeta(
-      createWorkspaceMeta({ name: "existing-project", template: "blank" }),
-    );
+    const diskNamedJson = serializeMeta(createWorkspaceMeta({ name: "existing-project", template: "blank" }));
     const gate2 = Promise.withResolvers<void>();
     const holder2 = hydrateWorkspaceName(diskNamedId, {
       readMeta: async () => {
@@ -651,7 +667,7 @@ describe("workspace name hydration and reactivity", () => {
 
   test("keeps pending folder name in localStorage when full hint hits quota and metadata write fails", async () => {
     const id = "quotapend1";
-    let storedMeta = serializeWorkspaceMeta(
+    let storedMeta = serializeMeta(
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     saveWorkspaceHint(id, createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }));
@@ -730,7 +746,7 @@ describe("workspace name hydration and reactivity", () => {
       created: "2026-04-01T00:00:00.000Z",
       lastOpened: "2026-04-01T00:00:00.000Z",
       source: { kind: "github", owner: "acme", repo: "demo-repo", ref: "main", subdir: "" },
-      pendingImport: { install: { program: "bun", args: ["install"] }, dev: undefined, port: undefined },
+      pendingImport: { install: { command: "bun", args: ["install"] }, dev: undefined, port: undefined },
     };
     storedMeta = `${JSON.stringify(importedMeta, null, 2)}\n`;
     pkgResume.resolve();

@@ -8,7 +8,6 @@ import { deleteStorage } from "../workspace/storage-lifecycle";
 const INDEXEDDB_FORMAT_PREFIX = "waffle-indexeddb-";
 const INDEXEDDB_MAINTENANCE_PREFIX = "bun-wasm:filesystem:indexeddb-maintenance:";
 const INDEXEDDB_WRITER_PREFIX = "bun-wasm:filesystem:indexeddb:";
-const decoder = new TextDecoder();
 
 function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -145,7 +144,7 @@ export async function hasOpenIndexedDbWorkspace(name: string): Promise<boolean> 
 export type WorkspaceInspectionResult =
   | { readonly status: "busy" }
   | { readonly status: "missing" }
-  | { readonly status: "idle"; readonly rawMeta: string | undefined };
+  | { readonly status: "idle"; readonly rawMeta: Uint8Array | undefined };
 
 export async function inspectIdleWorkspaceMeta(
   name: string,
@@ -163,8 +162,8 @@ export async function inspectIdleWorkspaceMeta(
       if (!index) return { status: "idle", rawMeta: undefined };
       const metaNode = findNodeAtPath(index, metaPath);
       if (!metaNode || metaNode.kind !== "file") return { status: "idle", rawMeta: undefined };
-      const bytes = metaNode.data ? await storage.readReadonly(metaNode.data) : new Uint8Array();
-      return { status: "idle", rawMeta: decoder.decode(bytes) };
+      const rawMeta = metaNode.data ? await storage.readReadonly(metaNode.data) : new Uint8Array();
+      return { status: "idle", rawMeta };
     } finally {
       if (storage) await storage.close().catch(() => undefined);
       else database.close();

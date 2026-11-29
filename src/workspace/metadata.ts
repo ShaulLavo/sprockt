@@ -1,7 +1,5 @@
-// `/.sprockt/workspace.json`: what a workspace is and where it came from, kept inside the
-// workspace so there is no second database to keep in step (ARCHITECTURE.md "State"). The
-// landing slice owns the name, template and last-opened fields; this slice writes `source`.
-import type { Command, ProjectDetection } from "../importer/detect/detect";
+import type { Command, FrameworkId, PackageManager, ProjectDetection } from "../importer/detect/detect";
+import { decodeUtf8 } from "../lib/bytes";
 
 /**
  * Where the metadata lives: on the workspace filesystem's root, outside the project
@@ -28,11 +26,10 @@ export interface MetaFilesystem {
   flush(): Promise<unknown>;
 }
 
-const metaDecoder = new TextDecoder();
-
-export async function readMetaFile(filesystem: MetaFilesystem): Promise<WorkspaceMeta | undefined> {
-  const bytes = await filesystem.readFile(WORKSPACE_META_PATH);
-  return parseMeta(bytes && metaDecoder.decode(bytes));
+export async function readMetaFile(
+  filesystem: Pick<MetaFilesystem, "readFile">,
+): Promise<WorkspaceMeta | undefined> {
+  return parseMeta(await filesystem.readFile(WORKSPACE_META_PATH));
 }
 
 /** Writes the metadata and flushes it, so it survives a reload as soon as this returns. */
@@ -60,25 +57,25 @@ export type WorkspaceSource =
  */
 export const INCOMPLETE = "importing";
 
-export interface WorkspaceMeta {
-  readonly name: string;
+interface WorkspaceMetaFields {
+  readonly name?: string;
   /** True only when Sprockt auto-assigned a generic placeholder name (e.g. blank/shared fallback). */
   readonly defaultName?: boolean;
   /** The template the workspace started from, when it did. */
   readonly template?: string;
   readonly source?: WorkspaceSource;
-  /** ISO time; the same field names as the landing slice's metadata. */
-  readonly created: string;
+  readonly created?: string;
   readonly lastOpened?: string;
-  /** `INCOMPLETE` until the workspace's files are all written. */
-  readonly state?: typeof INCOMPLETE;
-  /** What the importer detected, shown to the user. */
-  readonly detected?: Pick<ProjectDetection, "framework" | "packageManager" | "devScript" | "port">;
+  readonly detected?: Partial<Pick<ProjectDetection, "framework" | "packageManager" | "devScript" | "port">>;
   /**
    * Install and dev-server commands to run on first open, once across tabs and reloads.
    */
   readonly pendingImport?: ImportPlan;
 }
+
+/** Ready workspaces omit the marker in storage. Either variant can contain recovered fields. */
+export type WorkspaceMeta = WorkspaceMetaFields &
+  ({ readonly state: typeof INCOMPLETE } | { readonly state?: undefined });
 
 export interface ImportPlan {
   readonly install: Command | undefined;
@@ -87,7 +84,7 @@ export interface ImportPlan {
 }
 
 const MAX_NAME_LENGTH = 64;
-const BLANK_DEFAULT_NAME = "workspace";
+export const BLANK_DEFAULT_NAME = "workspace";
 
 export function normalizeWorkspaceName(raw: string): string | undefined {
   const collapsed = raw.trim().replace(/\s+/g, " ");
@@ -106,31 +103,129 @@ export function deriveGitHubWorkspaceName(repo: string, subdir = ""): string {
   return normalizeWorkspaceName(repo) ?? BLANK_DEFAULT_NAME;
 }
 
-function recoverableGitHubName(raw: unknown): string | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const source = raw as Record<string, unknown>;
-  if (source.kind !== "github") return undefined;
-  if (typeof source.owner !== "string" || source.owner.trim() === "") return undefined;
-  if (typeof source.repo !== "string" || source.repo.trim() === "") return undefined;
-  const subdir = typeof source.subdir === "string" ? source.subdir : "";
-  return deriveGitHubWorkspaceName(source.repo, subdir);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonblank(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function timestamp(value: unknown): string | undefined {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function portNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535
+    ? value
+    : undefined;
+}
+
+function readSource(value: unknown): WorkspaceSource | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.kind === "share") return { kind: "share", template: nonblank(value.template) ?? "blank" };
+  if (value.kind !== "github") return undefined;
+  const owner = nonblank(value.owner);
+  const repo = nonblank(value.repo);
+  if (!owner || !repo) return undefined;
+  const ref = nonblank(value.ref) ?? "";
+  const subdir = nonblank(value.subdir) ?? "";
+  const commit = nonblank(value.commit);
+  return { kind: "github", owner, repo, ref, subdir, commit };
+}
+
+const frameworks = {
+  next: true,
+  nuxt: true,
+  astro: true,
+  sveltekit: true,
+  "react-router": true,
+  remix: true,
+  vite: true,
+  hono: true,
+  "bun-serve": true,
+} satisfies Record<FrameworkId, true>;
+const packageManagers = { bun: true, npm: true, pnpm: true, yarn: true } satisfies Record<
+  PackageManager,
+  true
+>;
+
+function isKnownKey<T extends object>(values: T, value: unknown): value is keyof T {
+  return typeof value === "string" && Object.hasOwn(values, value);
+}
+
+function readDetection(value: unknown): WorkspaceMeta["detected"] {
+  if (!isRecord(value)) return undefined;
+  const { framework, packageManager } = value;
+  return {
+    framework: isKnownKey(frameworks, framework) ? framework : undefined,
+    packageManager: isKnownKey(packageManagers, packageManager) ? packageManager : undefined,
+    devScript: nonblank(value.devScript),
+    port: portNumber(value.port),
+  };
+}
+
+function readCommand(value: unknown): Command | undefined {
+  if (!isRecord(value)) return undefined;
+  const command = nonblank(value.command);
+  const { args } = value;
+  if (!command || !Array.isArray(args) || !args.every((arg) => typeof arg === "string")) return undefined;
+  return { command, args };
+}
+
+function readPlan(value: unknown): ImportPlan | undefined {
+  if (!isRecord(value)) return undefined;
+  const install = readCommand(value.install);
+  const dev = readCommand(value.dev);
+  if (!install && !dev) return undefined;
+  return { install, dev, port: portNumber(value.port) };
+}
+
+function decodeRecord(record: Record<string, unknown>): WorkspaceMeta {
+  const {
+    name: savedName,
+    defaultName,
+    template: savedTemplate,
+    created: savedCreated,
+    createdAt,
+    lastOpened: savedLastOpened,
+    source: savedSource,
+    state,
+    detected: savedDetection,
+    pendingImport: savedPlan,
+    ...extra
+  } = record;
+  const source = readSource(savedSource);
+  const name =
+    nonblank(savedName) ??
+    (source?.kind === "github" ? deriveGitHubWorkspaceName(source.repo, source.subdir) : undefined);
+  const template = nonblank(savedTemplate) ?? (source?.kind === "share" ? source.template : source?.kind);
+  const created = timestamp(savedCreated) ?? timestamp(createdAt);
+  return {
+    ...extra,
+    name,
+    template,
+    created,
+    source,
+    defaultName: typeof defaultName === "boolean" ? defaultName : undefined,
+    lastOpened: timestamp(savedLastOpened) ?? created,
+    detected: readDetection(savedDetection),
+    pendingImport: readPlan(savedPlan),
+    state: state === INCOMPLETE ? INCOMPLETE : undefined,
+  };
 }
 
 export function serializeMeta(meta: WorkspaceMeta): string {
   return `${JSON.stringify(meta, null, 2)}\n`;
 }
 
-/** The parsed metadata, or `undefined` when the file is missing or lacks a usable name. */
-export function parseMeta(text: string | undefined): WorkspaceMeta | undefined {
-  if (text === undefined) return undefined;
+/** Recovers valid fields independently. A missing file or unreadable JSON has no metadata. */
+export function parseMeta(raw: string | Uint8Array | undefined): WorkspaceMeta | undefined {
+  const text = raw instanceof Uint8Array ? decodeUtf8(raw) : raw;
+  if (!text) return undefined;
   try {
-    const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-    const record = value as Record<string, unknown>;
-    if (typeof record.name === "string" && record.name.trim() !== "") return value as WorkspaceMeta;
-    const recovered = recoverableGitHubName(record.source);
-    if (recovered) return { ...record, name: recovered } as WorkspaceMeta;
-    return typeof record.name === "string" ? (value as WorkspaceMeta) : undefined;
+    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+    return isRecord(value) ? decodeRecord(value) : undefined;
   } catch {
     return undefined;
   }
