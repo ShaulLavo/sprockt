@@ -27,6 +27,7 @@
   ],
   "ignorePatterns": [
     "dist",
+    "dist-e2e",
     "dist-previews-off",
     "dist-isolated",
     "public/guests",

@@ -1,5 +1,5 @@
 // Shared handle and geometry types bridging Waffle bash-web shells with Sprockt's TerminalStore
-// and diagnostics (debugHandle.terminalLines / terminalSize).
+// and the Playwright fixture.
 import type { SessionState } from "bash-web/session";
 
 export type { SessionState };

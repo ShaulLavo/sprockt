@@ -23,7 +23,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { debugHandle } from "../diagnostics/debug";
+import { observeEditor } from "../diagnostics/playwright-fixture";
 import { ContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { useValue } from "../lib/react";
 import { STATUS_SLOT, type StatusItems } from "../workspace/session/slots";
@@ -34,13 +34,6 @@ import { EDITOR_COPY, fill } from "./copy";
 import { shouldAutoFocusEditor } from "./focus-policy";
 import { mountEditorPlugins } from "./plugins";
 import type { EditorStore } from "./store";
-
-declare module "../diagnostics/debug" {
-  interface SprocktDebug {
-    /** Path, 1-based line and column of the editor's caret. Undefined with no file open. */
-    editorCaret?: () => { path: string; line: number; column: number } | undefined;
-  }
-}
 
 const MONO =
   '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
@@ -273,13 +266,15 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
   }, [workspace.status]);
 
   useEffect(() => {
-    const debug = debugHandle();
-    debug.editorText = () => shownRef.current?.buffer.session.materializeFullText() ?? "";
-    debug.editorCaret = () => {
-      const current = shownRef.current;
-      const instance = editorRef.current;
-      return current && instance ? caretOf(current, instance) : undefined;
-    };
+    if (import.meta.env.MODE !== "e2e") return;
+    return observeEditor({
+      text: () => shownRef.current?.buffer.session.materializeFullText() ?? "",
+      caret: () => {
+        const current = shownRef.current;
+        const instance = editorRef.current;
+        return current && instance ? caretOf(current, instance) : undefined;
+      },
+    });
   }, []);
 
   const handleEditorReady = useCallback((instance: Editor | null) => {

@@ -1,5 +1,7 @@
+import { expect } from "@playwright/test";
 import { assertPageNotProduction, installProductionGuard, verifyNonProductionUrl } from "../guard.ts";
 import { SELECTORS } from "../selectors.ts";
+import { createExplorerFile, editorLines, openExplorerFile } from "../workbench-ui.ts";
 import { assertCondition, waitForWorkbenchReady, type AgentScenario } from "./types.ts";
 
 export const githubImportAndShareScenario: AgentScenario = {
@@ -25,9 +27,14 @@ export const githubImportAndShareScenario: AgentScenario = {
     await waitForWorkbenchReady(page, args.timeoutMs);
 
     const marker = "shared-from-verify-sprockt";
-    await page.evaluate(async (text) => {
-      await globalThis.sprockt?.workspace?.files.write("share-marker.txt", text);
-    }, marker);
+    const name = "share-marker.txt";
+    await createExplorerFile(page, name);
+    await expect(page.locator(SELECTORS.editor.activeFile)).toHaveText(name);
+    await page.locator(SELECTORS.editor.root).click();
+    await page.keyboard.type(marker);
+    await expect(editorLines(page)).toHaveText([marker]);
+    await expect(page.locator(SELECTORS.editor.dirty)).toHaveCount(0);
+    await expect(page.locator(SELECTORS.workbench.saveState)).toHaveText("saved");
 
     const shareButton = page.locator(SELECTORS.workbench.shareButton);
     await shareButton.waitFor({ state: "visible", timeout: 10_000 });
@@ -55,13 +62,9 @@ export const githubImportAndShareScenario: AgentScenario = {
       assertPageNotProduction(restoredPage, "github-import-and-share");
       await restoredPage.waitForURL(/\/w\/[a-z0-9]+$/, { timeout: 30_000 });
       await waitForWorkbenchReady(restoredPage, args.timeoutMs);
-      const restoredContent = await restoredPage.evaluate(() =>
-        globalThis.sprockt?.workspace?.files.read("share-marker.txt"),
-      );
-      assertCondition(
-        restoredContent === marker,
-        `Expected restored file "${marker}", got "${restoredContent}"`,
-      );
+      await openExplorerFile(restoredPage, name, args.timeoutMs);
+      await expect(restoredPage.locator(SELECTORS.editor.activeFile)).toHaveText(name);
+      await expect(editorLines(restoredPage)).toHaveText([marker]);
       await evidence.capture(restoredPage, "share-restored-in-fresh-context");
       evidence.writeJson("layout.json", await evidence.snapshotLayout(restoredPage));
     } finally {
@@ -69,6 +72,6 @@ export const githubImportAndShareScenario: AgentScenario = {
     }
 
     evidence.notes.push("Landing repo input validation error verified.");
-    evidence.notes.push("Share snapshot URL restored exact workspace content in a fresh isolated context.");
+    evidence.notes.push("The marker file opened with its original text in a fresh browser context.");
   },
 };
