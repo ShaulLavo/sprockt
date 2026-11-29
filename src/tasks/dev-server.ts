@@ -223,52 +223,51 @@ export function createDevServer(host: DevServerHost): DevServer {
     return submitDevRun(terminals, tabId, handle, script, signal);
   }
 
-  async function submitDevRun(
+  function submitDevRun(
     terminals: TerminalStore,
     tabId: string,
     handle: TerminalHandle,
     script: string,
     signal: AbortSignal,
-  ): Promise<Run> {
-    const started = Promise.withResolvers<boolean>();
-    let accepted = false;
+  ): Run {
+    const ready = Promise.withResolvers<boolean>();
+    let listening = false;
     let interrupted = false;
     let settled = false;
     const unsubscribeOutput = terminals.subscribeOutput(tabId, append);
+    const receipt = host.readiness.watch(() => {
+      listening = true;
+      ready.resolve(true);
+    });
     const interrupt = () => {
-      if (settled) return;
+      if (settled || interrupted) return;
       interrupted = true;
+      receipt.dispose();
+      ready.resolve(false);
       handle.interrupt();
     };
-    const abort = () => {
-      started.resolve(false);
-      interrupt();
+    const reportFailure = (error: unknown) => {
+      if (!interrupted && !signal.aborted) report(error);
     };
-    signal.addEventListener("abort", abort, { once: true });
-    const receipt = host.readiness.watch(() => {
-      accepted = true;
-      started.resolve(true);
-    });
     const done = handle
       .submit(anchoredCommand(receipt.command(script)))
       .then(
-        (status) => started.resolve(status === 0),
+        (status) => {
+          if (status !== 0 && !listening)
+            reportFailure(new Error("The dev command exited before it was ready."));
+          return ready.resolve(status === 0);
+        },
         (error: unknown) => {
-          if (!accepted) started.reject(error);
-          if (accepted && !interrupted && !signal.aborted) report(error);
+          ready.resolve(false);
+          return reportFailure(error);
         },
       )
       .finally(() => {
         settled = true;
+        receipt.dispose();
         unsubscribeOutput();
       });
-    const didStart = await started.promise.finally(() => {
-      receipt.dispose();
-      signal.removeEventListener("abort", abort);
-    });
-    signal.throwIfAborted();
-    if (!didStart) throw new Error("The dev command exited before it was ready.");
-    return { done, interrupt };
+    return { ready: ready.promise, done, interrupt };
   }
 
   /** Headless fallback when no `TerminalStore` is attached. */
@@ -291,6 +290,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       .then(() => shell.dispose())
       .catch(report);
     return {
+      ready: Promise.resolve(true),
       done,
       interrupt() {
         if (!over) shell.interrupt();
@@ -341,6 +341,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       throw error;
     });
     return {
+      ready: process.ready,
       command: process.command,
       setup: host.terminals && start.setup ? "complete" : undefined,
       targetId: start.targetId,

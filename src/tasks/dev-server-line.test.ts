@@ -14,6 +14,7 @@ function fakeProcess(command: string, targetId?: string): FakeProcess {
   const process: FakeProcess = {
     command,
     targetId,
+    ready: Promise.resolve(true),
     exited: exited.promise,
     stops: 0,
     stop() {

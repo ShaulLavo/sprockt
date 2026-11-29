@@ -259,6 +259,19 @@ test("a server that writes files when it starts is started once, and edits resta
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 });
 
+test("saving again interrupts a dev restart that has not reached its listener", async ({ page }) => {
+  await newWorkspace(page);
+  await writeFile(page, "server.ts", SERVER);
+  await page.getByTestId("preview-start").click();
+  const heading = frame(page).getByRole("heading");
+  await expect(heading).toHaveText("Hello from Bun.serve");
+
+  await writeFile(page, "server.ts", 'await Bun.write("paused.txt", "yes"); setInterval(() => {}, 30000);');
+  await expect(page.getByTestId("file-tree")).toContainText("paused.txt");
+  await writeFile(page, "server.ts", SERVER.replace("Hello from Bun.serve", "Fixed after restart"));
+  await expect(heading).toHaveText("Fixed after restart");
+});
+
 test("reload, the error indicator and the viewport switch", async ({ page }) => {
   await newWorkspace(page);
   await writeFile(page, "server.ts", SERVER);

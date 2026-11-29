@@ -21,6 +21,8 @@ export interface ServerProcess {
   readonly targetId?: string;
   /** The task's prerequisite completed successfully. */
   readonly setup?: "complete";
+  /** True once the task is ready. False when it ends before reaching readiness. */
+  readonly ready: Promise<boolean>;
   /** Resolves when the process has ended, by itself or after `stop`. Never rejects. */
   readonly exited: Promise<void>;
   /** Asks the process to end. */
@@ -139,7 +141,10 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
 
   /** Runs the process until it ends or the lease does, announcing its ports as they change. */
   async function serve(current: DevServerLease, process: ServerProcess): Promise<void> {
+    let isReady = false;
+    let closed = false;
     const publish = () => {
+      if (!isReady) return;
       const listening = ports.current();
       const phase = listening.length > 0 ? "up" : "starting";
       current.announce({
@@ -150,9 +155,14 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
         ...(process.targetId ? { targetId: process.targetId } : {}),
       });
     };
-    publish();
+    void process.ready.then((ready) => {
+      if (!ready || closed || current.signal.aborted) return undefined;
+      isReady = true;
+      return publish();
+    });
     const unsubscribe = ports.subscribe(publish);
     await Promise.race([process.exited, aborted(current.signal)]);
+    closed = true;
     unsubscribe();
     // It ended by itself: every tab sees it stopped, and none takes it over.
     if (!current.signal.aborted) current.announce(DOWN);
