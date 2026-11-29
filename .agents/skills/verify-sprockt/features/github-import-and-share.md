@@ -22,8 +22,8 @@ bun run agent:browser scenario github-real-repo
 bun run agent:browser scenario github-real-repo --url https://sprockt.dev/ --live
 ```
 
-- `github-import-and-share` validates inline repo error handling on `/`, creates a marker file inside a fresh starter workspace, triggers the real **Share** button to copy a `/s#share=...` URL, opens that URL in a clean isolated browser context, and asserts the marker file restores byte-for-byte.
-- `github-real-repo` (paired with a Playwright E2E spec) runs two immutable public GitHub imports from their real archives. The first runs `bun install` to prove workspace linkage, catalog versions, and an override. The second imports a separate Vite project, runs `bun install`, and verifies the served preview renders. Its `cold-boot.json` records timings relative to activation and browser navigation for each import. It also supports exact production verification via `--url https://sprockt.dev/ --live`.
+- `github-import-and-share` validates the inline repo error on `/`, creates and edits a marker file, and uses **Share** to copy a `/s#share=...` URL. It opens the URL in a fresh browser context and checks the restored marker in the editor.
+- `github-real-repo` imports two pinned public GitHub archives. It checks manifests from the first workspace's installed dependencies through the shell and editor. It then checks the Vite install and clicks the counter in the served preview. Its `cold-boot.json` records timings relative to activation and browser navigation for each import. Use `--url https://sprockt.dev/ --live` for production verification.
 
 ## Gotchas
 

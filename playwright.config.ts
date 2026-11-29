@@ -1,8 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 import { E2E_PORT as port, PREVIEW_DOMAIN, TWO_BUILDS_ORIGIN, TWO_BUILDS_PORT } from "./e2e/origins";
 
-// The suite runs against the production build on the persistent IndexedDB filesystem, the same
-// path a visitor takes. SPROCKT_E2E_PORT picks the port when the default is taken.
+// The suite uses optimized builds on the persistent IndexedDB filesystem. Only e2e mode
+// installs the Playwright fixture. SPROCKT_E2E_PORT picks the port when the default is taken.
 
 export default defineConfig({
   testDir: "e2e",
@@ -19,9 +19,13 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `bun run preview --port ${port}`,
+      command: [
+        "env VITE_SPROCKT_PREVIEWS=mounted VITE_SPROCKT_PREVIEW_DOMAIN= bun run build --mode e2e --outDir dist-e2e --logLevel warn",
+        `bun run preview --outDir dist-e2e --port ${port}`,
+      ].join(" && "),
       url: `http://localhost:${port}`,
       reuseExistingServer: false,
+      timeout: 600_000,
     },
     // The app built twice more, and one origin that serves any of the builds
     // (scripts/serve-builds.ts): without previews, for e2e/previews-off.spec.ts, which moves a
@@ -31,7 +35,7 @@ export default defineConfig({
     {
       command: [
         `env VITE_SPROCKT_PREVIEWS= VITE_SPROCKT_PREVIEW_DOMAIN= bunx vite build --outDir dist-previews-off --logLevel warn`,
-        `env VITE_SPROCKT_PREVIEWS= VITE_SPROCKT_PREVIEW_DOMAIN=${PREVIEW_DOMAIN} bunx vite build --outDir dist-isolated --logLevel warn`,
+        `env VITE_SPROCKT_PREVIEWS= VITE_SPROCKT_PREVIEW_DOMAIN=${PREVIEW_DOMAIN} bunx vite build --mode e2e --outDir dist-isolated --logLevel warn`,
         `bun scripts/serve-builds.ts --port ${TWO_BUILDS_PORT}`,
       ].join(" && "),
       url: TWO_BUILDS_ORIGIN,

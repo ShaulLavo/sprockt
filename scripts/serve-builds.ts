@@ -1,5 +1,5 @@
 // For the end-to-end suite only. One origin that serves any of three builds of the app, picked
-// per request by a cookie: `dist` (the test build, with mounted previews) unless the cookie says
+// per request by a cookie: `dist-e2e` (the test build, with mounted previews) unless the cookie says
 // `sprockt-build=off`, then `dist-previews-off` (a build without previews), or
 // `sprockt-build=isolated`, then `dist-isolated` (a build whose previews have origins of their
 // own). A fourth value, `off-old-worker`, is the build without previews whose `/preview-sw.js`
@@ -25,7 +25,7 @@ const githubProxy = createGitHubProxy();
 
 export const BUILD_COOKIE = "sprockt-build";
 
-const ROOTS = { on: "dist", off: "dist-previews-off", isolated: "dist-isolated" } as const;
+const ROOTS = { on: "dist-e2e", off: "dist-previews-off", isolated: "dist-isolated" } as const;
 
 /** Where the pinned bun-wasm package keeps the preview hosts' files (wrangler.preview.jsonc). */
 const PREVIEW_HOST_FILES = "node_modules/bun-wasm/dist/package/preview-origin";

@@ -27,7 +27,7 @@ src/
   main.tsx            entry: mounts <App>
   app/                App
   routing/            routes (pure URL <-> Route), router (signal + history)
-  diagnostics/        debug handle
+  diagnostics/        Playwright fixture
   landing/            landing page: templates, GitHub URL bar, workspace switcher
   workbench/          the IDE frame: pane layout, status bar, boot progress
   workspace/          metadata, paths and ids
@@ -631,17 +631,18 @@ where the bytes live.
   project boundary and persistence of FileService (on an in-memory filesystem), the editor's
   buffers and tabs, quick-open ranking and project search, plugin isolation, recovery, and the
   workspace turnstile.
-- **End to end**: Playwright against the production build (`vite preview`) in Chromium,
-  Firefox and WebKit, on persistent storage, each test in a fresh browser profile. Tests
-  assert outcomes; the only time limits are hang caps. The terminal draws on a canvas, so specs
-  read it through `globalThis.sprockt` (see `e2e/helpers.ts`).
+- **End to end**: Playwright runs optimized builds in Chromium, Firefox and WebKit. Each test
+  uses persistent storage in a fresh browser profile and asserts outcomes with hang caps.
+  Builds with `--mode e2e` expose the Playwright fixture at `globalThis.sprockt` while the
+  workspace is open. The fixture gives specs access to setup operations and canvas terminal
+  text (see `e2e/helpers.ts`). `agent:browser` and the iPhone smoke drive the regular build through
+  its UI.
 - **iPhone Safari**: Playwright's WebKit is not Safari. The gate for a deploy is the same boot
   flow on the iPhone simulator on the M1 Mac (slice 7).
 - **CI**: two jobs. `check` runs format, lint, the JavaScript rule, types and unit tests.
-  `browser` builds once and runs the three-browser suite. Caches: Bun's install cache, the
-  guests (keyed on `guests.lock.json`) and Playwright's browsers. The browser job builds with
-  `VITE_SPROCKT_PREVIEWS=mounted`, so `e2e/preview.spec.ts` and `e2e/hmr.spec.ts` have a
-  transport; run them locally the same way. The hot-reload test installs React and Vite from
+  `browser` runs `bun run test:e2e`, which stages the guests and builds the mounted preview
+  fixture in `dist-e2e`. The job caches Bun packages and the guests (keyed on
+  `guests.lock.json`). The hot-reload test installs React and Vite from
   the npm registry inside the browser, so it needs the network. The suite also builds the app
   twice more, without previews (`dist-previews-off`) and with isolated ones (`dist-isolated`),
   and serves all three builds on a second port, picked per browser context by a cookie

@@ -15,6 +15,8 @@ Build the app once with mounted previews enabled for local verification:
 VITE_SPROCKT_PREVIEWS=mounted bun run build
 ```
 
+For the automated suite, run `bun run test:e2e`. Playwright builds its fixtures with `--mode e2e` and serves the mounted build from `dist-e2e/`.
+
 When you run `bun run agent:browser` without `--url`, the CLI allocates a free loopback port on `127.0.0.1`, starts a private throwaway `vite preview` server serving `dist/` with the required COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`), writes server stdout and stderr to `server.log`, and stops only its own process when the run finishes.
 
 Pass `--url <URL>` to check a deployed preview (for example `https://y78x.shaulavo.dev`) or a live server already running on another port. Writing scenarios refuse `sprockt.dev` and `*.sprockt.dev` URLs by default, including redirects to those hosts. Only `look` and `readOnly: true` scenarios run against production hosts without opt-in.
@@ -65,8 +67,8 @@ Built-in scenarios live in `scripts/agent/scenarios/`:
 
 - `landing-desktop-mobile` (`read-only`): checks the landing page at `1440x900` and `390x844` in light and dark modes, zero overflow, and all 7 starter cards present.
 - `starter-dev-server` (`live`-capable): opens a starter (`--starter vite-react` by default), asserts first-open auto-start without clicking **Start dev server** (on phone, waits for `preview-task` to reach `running` and `preview-port` to attach before tapping **Preview**), writes `cold-boot.json`, and captures `01-auto-started-preview.png`. For `vite-react`, it clicks the counter, clicks preview reload (`wb-preview-reload`) to prove the counter resets while the server stays up, and on desktop edits `src/App.tsx` to verify React HMR updates the heading without resetting the counter and leaves zero `lsp-plugin-error` ranges (`02-hmr-updated.png`).
-- `github-real-repo` (`live`-capable): runs two immutable public GitHub imports from their real archives. The first runs `bun install` to prove workspace linkage, catalog versions, and an override. The second imports a separate Vite project, runs `bun install`, and verifies the served preview renders. It writes `cold-boot.json` with timings relative to activation and browser navigation for each import, and captures evidence. Supports `--url https://sprockt.dev/ --live`.
-- `workbench-tabs-and-explorer`: filters the file tree, opens a second tab, creates and edits a new file, and opens the command palette.
+- `github-real-repo` (`live`-capable): imports two pinned public GitHub archives. For the first, it waits for the automatic install and reads the installed catalog version, override, and workspace link through the shell and editor. For the second, it checks the Vite install and interacts with the served preview. It writes `cold-boot.json` with timings relative to activation and browser navigation for each import. Supports `--url https://sprockt.dev/ --live`.
+- `workbench-tabs-and-explorer`: filters the file tree, opens a second tab, creates and edits a new file, and opens the command palette. It reloads the workbench and reopens the file to check the saved text.
 - `mobile-workbench`: runs at `390x844` with real touch input (`hasTouch: true`, `.tap()`), verifies tab switching never focuses the editor (keeping the soft keyboard closed), checks that an explicit editor tap focuses it, and confirms that toggling Light to Dark while the Terminal pane is hidden syncs Ghostty to a dark theme on reveal.
 - `github-import-and-share`: checks landing repo input validation and round-trips a `/s#share=...` snapshot into a fresh isolated browser context.
 
@@ -101,7 +103,7 @@ The CLI closes its browser and stops only the throwaway `vite preview` child it 
 - `scripts/agent/boot-timing.ts`: cold-boot milestone timer and resource timing collector for `cold-boot.json`.
 - `scripts/agent/server.ts`: free-port throwaway `vite preview` lifecycle.
 - `scripts/agent/evidence.ts`: screenshot capture, layout snapshot, and error observer.
-- `scripts/iphone-smoke.ts`: existing real iPhone simulator smoke script.
+- `scripts/iphone-smoke.ts`: iPhone simulator smoke that runs Bun in the shell and checks the resulting files in the editor, including after reload.
 
 ## Feature map
 

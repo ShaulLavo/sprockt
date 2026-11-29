@@ -133,8 +133,6 @@ class WebDriver {
 
 const testId = (id: string) => `document.querySelector('[data-testid="${id}"]')`;
 const textOf = (id: string) => `${testId(id)}?.textContent`;
-const terminalHas = (pattern: string) =>
-  `(globalThis.sprockt?.terminalLines() ?? []).some((line) => ${pattern}.test(line))`;
 
 async function showPhonePane(driver: WebDriver, slotId: "wb-slot-files" | "wb-slot-terminal"): Promise<void> {
   // A phone shows one pane at a time; virtualized trees and terminals need their pane visible.
@@ -151,6 +149,18 @@ async function runInTerminal(driver: WebDriver, command: string): Promise<void> 
     "terminal focus",
   );
   await driver.type(command + ENTER);
+}
+
+async function expectPhoneFile(driver: WebDriver, name: string, pattern: RegExp): Promise<void> {
+  await showPhonePane(driver, "wb-slot-files");
+  const row = `[data-testid="file-tree"] [data-wb-tree-row][data-path=${JSON.stringify(name)}]`;
+  await driver.until(`document.querySelector(${JSON.stringify(row)})`, name);
+  await driver.click(row);
+  await driver.until(`${textOf("editor-file")} === ${JSON.stringify(name)}`, `${name} in the editor`);
+  await driver.until(
+    `Array.from(${testId("editor")}?.querySelectorAll("[data-editor-virtual-row]") ?? []).some((line) => ${pattern}.test(line.textContent))`,
+    `${name} contents`,
+  );
 }
 
 function smokeSteps(driver: WebDriver, baseUrl: string) {
@@ -175,8 +185,8 @@ function smokeSteps(driver: WebDriver, baseUrl: string) {
     {
       name: "bun --version runs in the shell",
       run: async () => {
-        await runInTerminal(driver, "bun --version");
-        await driver.until(terminalHas("/^\\d+\\.\\d+\\.\\d+/"), "a Bun version");
+        await runInTerminal(driver, "bun --version > bun-version.txt");
+        await expectPhoneFile(driver, "bun-version.txt", /^\d+\.\d+\.\d+/);
       },
     },
     {
@@ -191,10 +201,7 @@ function smokeSteps(driver: WebDriver, baseUrl: string) {
           `!globalThis.__sprocktBeforeReload && ${textOf("terminal-state")} === "ready"`,
           "the shell after the reload",
         );
-        await showPhonePane(driver, "wb-slot-files");
-        await driver.until(`${textOf("file-tree")}?.includes("proof.txt")`, "proof.txt after the reload");
-        await runInTerminal(driver, "cat proof.txt");
-        await driver.until(terminalHas("/^kept-across-reload$/"), "the file's text");
+        await expectPhoneFile(driver, "proof.txt", /^kept-across-reload$/);
       },
     },
   ];

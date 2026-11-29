@@ -26,6 +26,12 @@ test("leaving a workspace while it boots does not block the next one", async ({ 
   await page.getByTestId("new-workspace").click();
   await runInTerminal(page, "echo second-workspace > ok.txt");
   await expect(page.getByTestId("file-tree")).toContainText("ok.txt");
+  expect(await page.evaluate(() => globalThis.sprockt?.workspace?.id)).toBe(
+    new URL(page.url()).pathname.slice("/w/".length),
+  );
+  await page.getByRole("button", { name: "Sprockt" }).click();
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
+  expect(await page.evaluate(() => "sprockt" in globalThis)).toBe(false);
 });
 
 test("a second tab asks before it takes a workspace over, and unsaved text moves with it", async ({

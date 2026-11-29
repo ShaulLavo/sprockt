@@ -1,10 +1,9 @@
 // The terminal panel: wraps @shaulavo/workbench/terminal's TerminalPanel over Sprockt's
 // Waffle/bash-web session adapter while preserving Sprockt's status telemetry, paste fallback
-// notice, diagnostics handle, and phone accessory bar.
+// notice and phone accessory bar.
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useViewportMode, type ContextMenuItem } from "@shaulavo/workbench";
 import { TerminalPanel as WorkbenchTerminalPanel } from "@shaulavo/workbench/terminal";
-import { debugHandle } from "../../diagnostics/debug";
 import { useValue } from "../../lib/react";
 import type { Accessor } from "../../lib/reactive";
 import { trackOverflowFade } from "../../ui/fade";
@@ -55,17 +54,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const { tabs, focusedState } = view;
 
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
-
-  useEffect(() => {
-    debugHandle().terminalLines = () => {
-      const focused = terminals.tabs().focused;
-      return (focused && terminals.handle(focused)?.lines()) || [];
-    };
-    debugHandle().terminalSize = () => {
-      const focused = terminals.tabs().focused;
-      return focused ? terminals.handle(focused)?.size() : undefined;
-    };
-  }, [terminals]);
 
   function showNotice(text: string): void {
     setNotice(text);
