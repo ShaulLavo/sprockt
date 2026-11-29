@@ -53,7 +53,6 @@ abbreviated commit id.
 
 ## Share links
 
-`#share=<base64url(deflate-raw(JSON))>` holds a template id, the files changed or added since the
-template, and the files deleted. Links are capped at 16 KiB by default. Bigger snapshots get
+`#share=<base64url(deflate-raw(JSON))>` holds the project file paths and bytes. Links are capped at 16 KiB by default. Bigger snapshots get
 `{ ok: false, reason: "too-big" }`, and the UI should offer a ZIP or a GitHub fork instead.
 Decoding caps the decompressed size at 8 MiB.

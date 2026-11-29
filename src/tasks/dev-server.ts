@@ -10,6 +10,7 @@ import type { Runtime } from "waffle";
 import type { FileService } from "../files/service";
 import type { PreviewTransport } from "../preview/transport";
 import type { ShellSettings } from "../runtime/boot";
+import type { TerminalHandle } from "../terminal/session";
 import type { TerminalStore } from "../terminal/store";
 import { createDevServerCoordinator, type CoordinatorOptions } from "../workspace/coordinator";
 import { PROJECT_ROOT } from "../workspace/paths";
@@ -132,11 +133,14 @@ export function createDevServer(host: DevServerHost): DevServer {
     append(new TextEncoder().encode(`\n${error instanceof Error ? error.message : String(error)}\n`));
   }
 
-  async function command(preferredTargetId?: string): Promise<ResolvedStart | undefined> {
+  async function command(
+    preferredTargetId?: string,
+    ensureSetup = false,
+  ): Promise<ResolvedStart | undefined> {
     const selectionAtStart = selectionGeneration;
     const [detected, modules] = await Promise.all([
       detectWorkspaceTargets(host.files),
-      host.runtime.filesystem.resolvePath(`${PROJECT_ROOT}/node_modules`),
+      ensureSetup ? undefined : host.runtime.filesystem.resolvePath(`${PROJECT_ROOT}/node_modules`),
     ]);
     setTargets(detected.targets);
     setDefaultTargetId(detected.defaultTargetId);
@@ -174,11 +178,29 @@ export function createDevServer(host: DevServerHost): DevServer {
     return `(cd ${shellWord(host.shell.cwd)} && ${script})`;
   }
 
+  async function finishSetup(handle: TerminalHandle, script: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => {
+      cancelled.reject(signal.reason);
+      handle.interrupt();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const status = await Promise.race([handle.submit(anchoredCommand(script)), cancelled.promise]);
+      signal.throwIfAborted();
+      if (status !== 0) throw new Error(`Dependency installation failed with exit status ${status}.`);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
   /** One run of `script` in the visible `dev` terminal tab, streaming output live and honoring Ctrl-C. */
   async function openTerminalRun(
     terminals: TerminalStore,
     script: string,
     signal: AbortSignal,
+    setup?: string,
   ): Promise<Run> {
     const tabId = ensureDevTerminal(terminals);
     const waited = await terminals.waitForHandle(tabId, signal);
@@ -188,6 +210,24 @@ export function createDevServer(host: DevServerHost): DevServer {
     if (terminals.handle(tabId) !== handle)
       throw new Error("Dev terminal closed before starting the command.");
 
+    if (setup !== undefined) {
+      const stopOutput = terminals.subscribeOutput(tabId, append);
+      await finishSetup(handle, setup, signal).finally(stopOutput);
+    }
+    signal.throwIfAborted();
+    if (terminals.handle(tabId) !== handle) {
+      throw new Error("Dev terminal closed before starting the command.");
+    }
+    return submitDevRun(terminals, tabId, handle, script, signal);
+  }
+
+  async function submitDevRun(
+    terminals: TerminalStore,
+    tabId: string,
+    handle: TerminalHandle,
+    script: string,
+    signal: AbortSignal,
+  ): Promise<Run> {
     const started = Promise.withResolvers<boolean>();
     let accepted = false;
     let interrupted = false;
@@ -273,10 +313,13 @@ export function createDevServer(host: DevServerHost): DevServer {
     };
     const process = await restartingProcess({
       script: start.script,
+      setup: start.setup,
       rerun: start.rerun,
       signal,
-      open: (script) =>
-        host.terminals ? openTerminalRun(host.terminals, script, signal) : openHeadlessRun(script),
+      open: (script, setup) => {
+        if (host.terminals) return openTerminalRun(host.terminals, script, signal, setup);
+        return openHeadlessRun(setup ? `${setup} && ${script}` : script);
+      },
       // Only what a person changed through the file service: what the server writes itself, or
       // anything else a program writes, must never restart it.
       onSourceEdit: (listener) =>
@@ -319,6 +362,7 @@ export function createDevServer(host: DevServerHost): DevServer {
     },
     command,
     targetId: (start) => start.targetId,
+    needsSetup: (start) => start.setup !== undefined,
     spawn,
   });
   const [state, setState] = createSignal(line.state());

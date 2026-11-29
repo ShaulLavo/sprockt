@@ -181,7 +181,7 @@ program it runs.
 
 `WorkspaceSession` (`workspace/session/index.ts`) owns `devServer` directly instead of leaving it to `PreviewPane`. Starter seeding (`templates/seed.ts`) stores a `pendingImport` plan in `/.sprockt/workspace.json` when project detection finds a dev command, while GitHub imports (`importer/ImportPage.tsx`) store one when project detection finds an install or dev command.
 
-After boot, the session claims the first-open plan across tabs. The dev task accepts the plan when its shell starts the command. An install-only plan is accepted when `bun install` exits successfully. A separate metadata lock protects the read and the update, so renames can complete while the command starts.
+After boot, the session claims the first-open plan across tabs. The dev task accepts the plan after any required install succeeds and its shell starts the dev command. An install-only plan is accepted when `bun install` exits successfully. A separate metadata lock protects the read and the update, so renames can complete while the command starts.
 
 Once the session flushes the accepted plan's removal, reloading the workspace requires a manual start. Closing before acceptance leaves the plan available to the next session. Reloading only the preview keeps the running server.
 

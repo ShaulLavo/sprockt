@@ -30,7 +30,9 @@ export const shellWord = (word: string) =>
 
 /** How the dev-server task starts a project. */
 export interface DevStart {
-  /** The shell command for the first start, with the install in front when one is needed. */
+  /** A prerequisite that has to finish successfully before the dev command can start. */
+  readonly setup?: string;
+  /** The dev command. */
   readonly script: string;
   /**
    * What to run again when a source file changes, for a command that does not pick edits up by
@@ -69,7 +71,11 @@ export function devStart(detection: ProjectDetection, hasNodeModules: boolean): 
   if (!start || !detection.dev) return undefined;
   const install = detection.install && !hasNodeModules;
   const bareEntry = detection.devScript === undefined && detection.dev.command === "bun";
-  return { script: install ? `bun install && ${start}` : start, rerun: bareEntry ? start : undefined };
+  return {
+    ...(install ? { setup: "bun install" } : {}),
+    script: start,
+    rerun: bareEntry ? start : undefined,
+  };
 }
 
 /** How to start one chosen monorepo/workspace target (or root entry / script). */
@@ -83,7 +89,8 @@ export function devStartForTarget(
     [target.command.command].concat(target.command.args).map(shellWord).join(" ");
   const install = detection.install && !hasNodeModules;
   return {
-    script: install ? `bun install && ${start}` : start,
+    ...(install ? { setup: "bun install" } : {}),
+    script: start,
     rerun: target.bareEntry ? start : undefined,
     targetId: target.id,
   };

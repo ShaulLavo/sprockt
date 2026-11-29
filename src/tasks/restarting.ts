@@ -26,13 +26,15 @@ export interface RestartLimit {
 export const RESTART_LIMIT: RestartLimit = { restarts: 3, windowMs: 30_000 };
 
 export interface RestartingOptions {
-  /** The command for the first run, which may install first. */
+  /** The prerequisite run once before the first command. */
+  readonly setup?: string;
+  /** The command for the first run. */
   readonly script: string;
   /** The command for every run after an edit, or undefined for a command that reloads itself. */
   readonly rerun: string | undefined;
   /** Aborted when the server is no longer wanted: a run created after that is ended at once. */
   readonly signal?: AbortSignal;
-  open(script: string): Promise<Run>;
+  open(script: string, setup?: string): Promise<Run>;
   /** Calls back when a person edited the project's source. Returns the unsubscribe. */
   onSourceEdit(listener: () => void): () => void;
   /** Called before each run after the first. */
@@ -72,7 +74,7 @@ export async function restartingProcess(options: RestartingOptions): Promise<Ser
   const now = options.now ?? Date.now;
   /** When the restarts of the current window happened. */
   const recent: number[] = [];
-  let run = await options.open(options.script);
+  let run = await options.open(options.script, options.setup);
   let stopped = options.signal?.aborted ?? false;
   let changed = false;
   if (stopped) run.interrupt();
@@ -111,7 +113,7 @@ export async function restartingProcess(options: RestartingOptions): Promise<Ser
   }
 
   return {
-    command: options.script,
+    command: options.setup ? `${options.setup} && ${options.script}` : options.script,
     exited: runs(options.rerun).finally(unsubscribe),
     stop() {
       stopped = true;

@@ -126,6 +126,45 @@ test("an install-only import keeps its first-open plan until installation succee
   await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
 });
 
+test("first-open waits for dependency install before accepting the dev task", async ({ page }) => {
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "package.json": JSON.stringify({
+          name: "demo",
+          scripts: { dev: "bun server.ts" },
+          dependencies: { "local-demo": "file:./vendor" },
+        }),
+        "server.ts":
+          'await Bun.write("first-open-marker", "ready"); Bun.serve({port: 3000, fetch: () => new Response("<h1>First open retried</h1>", {headers: {"content-type": "text/html"}})});',
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await expect(page.getByTestId("preview-task-output")).toContainText("Dependency installation failed");
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { dev: { args: ["run", "dev"] } } });
+
+  await page.evaluate(async () => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("Workspace is not ready");
+    await files.write("vendor/package.json", '{"name":"local-demo","version":"1.0.0"}');
+    await files.write("node_modules/.keep", "");
+    await files.saved();
+  });
+  await page.reload();
+  await expectWorkspace(page);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")))
+    .toBe("ready");
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+  expect(
+    await page.evaluate(() => globalThis.sprockt?.workspace?.files.exists("node_modules/local-demo")),
+  ).toBe(true);
+});
+
 test("imports only the subfolder of a branch whose name has a slash", async ({ page }) => {
   await mockGitHub(page, {
     "/refs/acme/demo/feature": { json: { branches: ["feature/x"], tags: ["feature"] } },

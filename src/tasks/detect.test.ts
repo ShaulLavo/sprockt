@@ -11,7 +11,7 @@ const SERVER = "Bun.serve({ port: 3000, fetch: () => new Response('ok') });";
 
 test("a project with a dev script runs it, installing first only when nothing is installed", () => {
   const project = detected({ "package.json": manifest({ dev: "vite" }) });
-  expect(devStart(project, false)?.script).toBe("bun install && bun run dev");
+  expect(devStart(project, false)).toMatchObject({ setup: "bun install", script: "bun run dev" });
   expect(devStart(project, true)?.script).toBe("bun run dev");
   // A dev script reloads the way its author chose: the task does not run it again.
   expect(devStart(project, false)?.rerun).toBeUndefined();
@@ -26,7 +26,8 @@ test("a server file without package.json is run as it is, and again when the sou
 test("an entry file beside a package.json installs once and then runs only the file again", () => {
   const project = detected({ "package.json": manifest({ test: "bun test" }), "server.ts": SERVER });
   expect(devStart(project, false)).toEqual({
-    script: "bun install && bun server.ts",
+    setup: "bun install",
+    script: "bun server.ts",
     rerun: "bun server.ts",
   });
   expect(devStart(project, true)).toEqual({ script: "bun server.ts", rerun: "bun server.ts" });
@@ -75,7 +76,8 @@ test("monorepo targets run inside a subshell in their package directory", () => 
   const [web] = targets;
   expect(web).toBeDefined();
   expect(devStart(detection, false)).toEqual({
-    script: "bun install && (cd apps/web && bun run dev)",
+    setup: "bun install",
+    script: "(cd apps/web && bun run dev)",
     rerun: undefined,
   });
   expect(devStart(detection, true)).toEqual({
@@ -105,7 +107,8 @@ test("selecting a root bare entry target preserves rerun and targetId", () => {
   expect(rootEntry).toBeDefined();
   if (rootEntry) {
     expect(devStartForTarget(detection, rootEntry, false)).toEqual({
-      script: "bun install && bun server.ts",
+      setup: "bun install",
+      script: "bun server.ts",
       rerun: "bun server.ts",
       targetId: "entry:server.ts",
     });
