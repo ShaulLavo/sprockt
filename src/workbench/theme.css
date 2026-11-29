@@ -1,0 +1,73 @@
+@layer workbench {
+  [data-sprockt-theme] {
+    --wb-font-ui: var(--font-ui);
+    --wb-font-mono: var(--font-mono);
+
+    --wb-bg: var(--bg);
+    --wb-bg-chrome: var(--bg-chrome);
+    --wb-bg-panel: var(--bg-panel);
+    --wb-bg-well: var(--bg-editor);
+    --wb-bg-elevated: var(--bg-elevated);
+    --wb-bg-input: var(--bg-input);
+    --wb-bg-line: var(--bg-line);
+    --wb-scrim: var(--scrim);
+
+    --wb-row-hover: var(--bg-hover);
+    --wb-row-active: var(--bg-active);
+    --wb-row-selected: var(--bg-selection);
+
+    --wb-border: var(--line);
+    --wb-border-subtle: light-dark(#eef0f3, #171d29);
+    --wb-fg: var(--fg);
+    --wb-fg-muted: var(--fg-muted);
+    --wb-fg-subtle: var(--fg-subtle);
+
+    --wb-accent: var(--accent);
+    --wb-accent-fg: var(--accent-fg);
+    --wb-accent-soft: var(--accent-soft);
+    --wb-focus-ring: var(--focus);
+    --wb-caret: var(--caret);
+
+    --wb-ok: var(--ok);
+    --wb-warn: var(--warn);
+    --wb-danger: var(--danger);
+    --wb-danger-fg: var(--danger-fg);
+    --wb-info: var(--info);
+
+    --wb-bar-height: 2.25rem;
+    --wb-tree-indent: 14px;
+    --wb-tree-row-height: 26px;
+    --wb-tree-guide: var(--wb-border);
+    --wb-tree-guide-active: var(--wb-accent);
+
+    /* Sheet & Biro terminal palette */
+    --wb-term-bg: var(--term-bg);
+    --wb-term-fg: var(--fg);
+    --wb-term-cursor: var(--term-cursor);
+    --wb-term-cursor-accent: var(--term-bg);
+    --wb-term-selection: var(--bg-selection);
+    --wb-term-selection-fg: var(--fg);
+
+    --wb-syn-text: var(--syn-text);
+    --wb-syn-keyword: var(--syn-keyword);
+    --wb-syn-string: var(--syn-string);
+    --wb-syn-function: var(--syn-function);
+    --wb-syn-type: var(--syn-type);
+    --wb-syn-attr: var(--syn-attr);
+    --wb-syn-number: var(--syn-number);
+    --wb-syn-property: var(--syn-property);
+    --wb-syn-punct: var(--syn-punct);
+    --wb-syn-comment: var(--syn-comment);
+    --wb-syn-variable: var(--syn-text);
+  }
+
+  @media (pointer: coarse) {
+    [data-sprockt-theme] {
+      --wb-tree-row-height: var(--touch-row-h);
+    }
+  }
+
+  [data-sprockt-theme] [data-tab-tone] {
+    --wb-tab-accent: var(--tab-accent);
+  }
+}
