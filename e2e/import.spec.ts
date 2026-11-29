@@ -99,6 +99,33 @@ test("imports a repository into a new workspace and opens it", async ({ page }) 
   await expect(page).not.toHaveURL(/\/github\//);
 });
 
+test("an install-only import keeps its first-open plan until installation succeeds", async ({ page }) => {
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "package.json": JSON.stringify({ name: "demo", dependencies: { "local-demo": "file:./vendor" } }),
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await expect.poll(() => terminalText(page)).toMatch(/error:/i);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { install: { command: "bun" } } });
+
+  await page.evaluate(async () => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("Workspace is not ready");
+    await files.write("vendor/package.json", '{"name":"local-demo","version":"1.0.0"}');
+    await files.saved();
+  });
+  await page.reload();
+  await expectWorkspace(page);
+  await expect.poll(() => terminalText(page)).toMatch(/1 package installed/);
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+});
+
 test("imports only the subfolder of a branch whose name has a slash", async ({ page }) => {
   await mockGitHub(page, {
     "/refs/acme/demo/feature": { json: { branches: ["feature/x"], tags: ["feature"] } },
