@@ -235,6 +235,15 @@ export interface GrainGradientController {
 const STILL_TIME = 4;
 const MAX_DPR = 1.75;
 
+const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+  alpha: false,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  premultipliedAlpha: true,
+  preserveDrawingBuffer: false,
+};
+
 export function mountGrainGradient(
   host: HTMLElement,
   options: {
@@ -246,25 +255,28 @@ export function mountGrainGradient(
 ): GrainGradientController {
   const params: GrainGradientParams = { ...DEFAULT_PARAMS, ...options.params };
   const seed = hashSeed(options.seed ?? 11);
+  const canvas = document.createElement("canvas");
+  canvas.className = "lp-fx-canvas";
+  canvas.setAttribute("aria-hidden", "true");
+  const gl2 = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+  const gl = gl2 ?? canvas.getContext("webgl", CONTEXT_ATTRIBUTES);
+  let resources:
+    | {
+        readonly program: WebGLProgram;
+        readonly buffer: WebGLBuffer;
+        readonly locs: Readonly<Record<string, WebGLUniformLocation | null>>;
+      }
+    | undefined;
   let palette = HERO_PALETTES[options.scheme];
-  let canvas: HTMLCanvasElement | null = null;
-  let gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
-  let gl2 = false;
-  let program: WebGLProgram | null = null;
-  let buffer: WebGLBuffer | null = null;
-  let locs: Record<string, WebGLUniformLocation | null> = {};
   let custom = buildUniforms(palette, params, seed, host.clientWidth, host.clientHeight);
   let width = 0;
   let height = 0;
   let dpr = 1;
   let dirty = true;
-  let fallback = false;
-  let lost = false;
   let destroyed = false;
   let inView = true;
   let userPaused = false;
   let raf = 0;
-  let recoverTimer = 0;
   let lastTs = 0;
   let time = STILL_TIME;
   let dprMQ: MediaQueryList | null = null;
@@ -272,109 +284,60 @@ export function mountGrainGradient(
   const reducedMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
   const phoneMQ = window.matchMedia("(max-width: 639px)");
   const isStill = () => reducedMQ.matches || phoneMQ.matches;
-  const shouldRun = () => !destroyed && !fallback && !userPaused && inView && !document.hidden && !isStill();
+  const shouldRun = () => resources !== undefined && !userPaused && inView && !document.hidden && !isStill();
 
-  function applyFallback(): void {
-    fallback = true;
-    teardownGL();
+  function showFallback(): void {
     host.style.background = fallbackBackground(palette, params);
     host.dataset.fxFallback = "1";
     options.onAnimatedChange?.(false);
   }
 
-  function teardownGL(): void {
-    if (gl && !gl.isContextLost()) {
-      try {
-        if (program) gl.deleteProgram(program);
-        if (buffer) gl.deleteBuffer(buffer);
-        gl.getExtension("WEBGL_lose_context")?.loseContext();
-      } catch {
-        // Ignore driver cleanup errors.
-      }
-    }
-    canvas?.remove();
-    canvas = null;
-    gl = null;
-    program = null;
-    buffer = null;
-    locs = {};
+  function onContextLost(event: Event): void {
+    event.preventDefault();
+    resources = undefined;
+    showFallback();
+    sync();
   }
 
-  function initGL(): boolean {
-    if (fallback || destroyed) return false;
-    const nextCanvas = document.createElement("canvas");
-    nextCanvas.className = "lp-fx-canvas";
-    nextCanvas.setAttribute("aria-hidden", "true");
-    const attrs: WebGLContextAttributes = {
-      alpha: false,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      premultipliedAlpha: true,
-      preserveDrawingBuffer: false,
-    };
-    const ctx2 = nextCanvas.getContext("webgl2", attrs);
-    const ctx = ctx2 ?? nextCanvas.getContext("webgl", attrs);
-    if (!ctx) {
-      applyFallback();
-      return false;
-    }
-    gl2 = ctx2 !== null;
-    const fs = buildFragmentSource(gl2, PARAM_KEYS, custom, FRAG);
-    const compiled = compileProgram(ctx, gl2, fs);
-    if (!compiled) {
-      ctx.getExtension("WEBGL_lose_context")?.loseContext();
-      applyFallback();
-      return false;
-    }
-    canvas = nextCanvas;
-    gl = ctx;
-    program = compiled.program;
-    buffer = compiled.buffer;
-    locs = {};
-    const names = [
-      "u_time",
-      "u_res",
-      "u_seed",
-      "u_dpr",
-      ...PARAM_KEYS.map((k) => `u_${k}`),
-      ...Object.keys(custom),
-    ];
-    for (const name of names) locs[name] = ctx.getUniformLocation(program, name);
-    nextCanvas.addEventListener("webglcontextlost", (event) => {
-      event.preventDefault();
-      if (canvas !== nextCanvas) return;
-      lost = true;
-      window.clearTimeout(recoverTimer);
-      recoverTimer = window.setTimeout(() => {
-        recoverTimer = 0;
-        if (destroyed || canvas !== nextCanvas) return;
-        teardownGL();
-        lost = false;
-        if (initGL()) {
-          fit();
-          draw(isStill() ? STILL_TIME : time);
-        }
-      }, 60);
-    });
-    host.insertBefore(nextCanvas, host.firstChild);
-    delete host.dataset.fxFallback;
+  function renderBackdrop(): void {
+    if (!gl || gl.isContextLost()) return showFallback();
+    const fs = buildFragmentSource(gl2 !== null, PARAM_KEYS, custom, FRAG);
+    const compiled = compileProgram(gl, gl2 !== null, fs);
+    if (!compiled) return showFallback();
+    const names = ["u_time", "u_res", "u_seed", "u_dpr"].concat(
+      PARAM_KEYS.map((key) => `u_${key}`),
+      Object.keys(custom),
+    );
+    const locs = Object.fromEntries(
+      names.map((name) => [name, gl.getUniformLocation(compiled.program, name)]),
+    );
+    resources = { ...compiled, locs };
     dirty = true;
+    fit();
+    draw(isStill() ? STILL_TIME : time);
+    host.style.removeProperty("background");
+    delete host.dataset.fxFallback;
     options.onAnimatedChange?.(true);
-    return true;
+    sync();
+  }
+
+  function releaseContext(): void {
+    if (!gl || gl.isContextLost()) return;
+    try {
+      if (resources) {
+        gl.deleteProgram(resources.program);
+        gl.deleteBuffer(resources.buffer);
+      }
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch {
+      // Ignore driver cleanup errors.
+    }
   }
 
   function fit(): void {
     const w = host.clientWidth;
     const h = host.clientHeight;
-    if (!w || !h) return;
-    if (fallback) {
-      width = w;
-      height = h;
-      host.style.background = fallbackBackground(palette, params);
-      return;
-    }
-    if (!canvas) return;
+    if (!w || !h || !resources) return;
     width = w;
     height = h;
     dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
@@ -389,7 +352,8 @@ export function mountGrainGradient(
   }
 
   function draw(t: number): void {
-    if (fallback || lost || !gl || !program || !canvas) return;
+    if (!gl || !resources) return;
+    const { program, locs } = resources;
     if (!canvas.width || !canvas.height) fit();
     if (!canvas.width || !canvas.height) return;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -424,13 +388,13 @@ export function mountGrainGradient(
         lastTs = 0;
         raf = requestAnimationFrame(loop);
       }
-    } else {
-      if (raf) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      }
-      if (inView && !document.hidden) draw(isStill() ? STILL_TIME : time);
+      return;
     }
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (inView && !document.hidden) draw(isStill() ? STILL_TIME : time);
   }
 
   const ro = new ResizeObserver(() => {
@@ -468,15 +432,16 @@ export function mountGrainGradient(
   }
   watchDpr();
 
-  if (initGL()) {
-    fit();
-    draw(isStill() ? STILL_TIME : time);
+  if (gl) {
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", renderBackdrop);
+    host.insertBefore(canvas, host.firstChild);
   }
-  sync();
+  renderBackdrop();
 
   return {
     isAnimated() {
-      return !destroyed && !fallback;
+      return resources !== undefined;
     },
     pause() {
       userPaused = true;
@@ -490,12 +455,11 @@ export function mountGrainGradient(
       palette = HERO_PALETTES[scheme];
       custom = buildUniforms(palette, params, seed, width || host.clientWidth, height || host.clientHeight);
       dirty = true;
-      if (fallback) host.style.background = fallbackBackground(palette, params);
+      if (!resources) host.style.background = fallbackBackground(palette, params);
       else draw(isStill() ? STILL_TIME : time);
     },
     destroy() {
       destroyed = true;
-      window.clearTimeout(recoverTimer);
       if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
       io.disconnect();
@@ -504,7 +468,11 @@ export function mountGrainGradient(
       document.removeEventListener("visibilitychange", onSync);
       reducedMQ.removeEventListener("change", onSync);
       phoneMQ.removeEventListener("change", onSync);
-      teardownGL();
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", renderBackdrop);
+      releaseContext();
+      canvas.remove();
+      resources = undefined;
     },
   };
 }
