@@ -171,10 +171,6 @@ body:has(.landing-page) {
   color: var(--lp-muted);
 }
 
-.landing-page .lp-phone-only {
-  display: none;
-}
-
 /* ───────────── Buttons (#4 pill buttons with hover lift and chevron glyph) ───────────── */
 
 .lp-btn {
@@ -189,11 +185,6 @@ body:has(.landing-page) {
   font: 500 var(--t-body) / 1 var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
-  transition: transform 90ms var(--lp-ease);
-}
-
-.lp-btn:active:not(:disabled) {
-  transform: translateY(1px) scale(0.985);
 }
 
 .lp-btn:disabled {
@@ -215,7 +206,6 @@ body:has(.landing-page) {
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M4.5 2.5 8 6l-3.5 3.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
     center / contain no-repeat;
-  transition: transform var(--lp-dur-out) var(--lp-ease);
 }
 
 .lp-btn-secondary {
@@ -224,18 +214,8 @@ body:has(.landing-page) {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .lp-btn:hover:not(:disabled) {
-    transform: translateY(-1px);
-    transition-duration: 90ms;
-  }
-
   .lp-btn-primary:hover:not(:disabled) {
     background: var(--lp-action-hover);
-  }
-
-  .lp-btn-primary:hover:not(:disabled)::after {
-    transform: translateX(3px);
-    transition-duration: var(--lp-dur);
   }
 
   .lp-btn-secondary:hover {
@@ -305,10 +285,29 @@ body:has(.landing-page) {
 .lp-link-arrow::after {
   content: "\2192";
   display: inline-block;
-  transition: transform var(--lp-dur-out) var(--lp-ease);
 }
 
-@media (hover: hover) and (pointer: fine) {
+@media (prefers-reduced-motion: no-preference) {
+  .lp-btn {
+    transition: transform 90ms var(--lp-ease);
+  }
+
+  .lp-btn:active:not(:disabled) {
+    transform: translateY(1px) scale(0.985);
+  }
+
+  .lp-btn-primary::after,
+  .lp-link-arrow::after {
+    transition: transform var(--lp-dur-out) var(--lp-ease);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .lp-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .lp-btn-primary:hover:not(:disabled)::after,
   .lp-link-arrow:hover::after {
     transform: translateX(3px);
     transition-duration: var(--lp-dur);
@@ -426,6 +425,10 @@ body:has(.landing-page) {
   height: 100%;
   pointer-events: none;
   border-radius: inherit;
+}
+
+.lp-hero-backdrop[data-fx-fallback] .lp-fx-canvas {
+  visibility: hidden;
 }
 
 /* Unified Sheet and Biro architectural drafting-plate ground (feature cards + Waffle hub) */
@@ -554,10 +557,6 @@ body:has(.landing-page) {
 .lp-nav-icon .lp-ico {
   width: 18px;
   height: 18px;
-}
-
-.lp-nav-menu {
-  display: none;
 }
 
 .lp-theme-switch {
@@ -954,12 +953,14 @@ body:has(.landing-page) {
 }
 
 /* the one-shot hero entrance (never on scroll) */
-html.m-enter:not(.m-enter-done) .lp-hero-c {
-  animation: lp-enter var(--dur-enter) var(--ease-out) both;
-}
+@media (prefers-reduced-motion: no-preference) {
+  html.m-enter:not(.m-enter-done) .lp-hero-c {
+    animation: lp-enter var(--dur-enter) var(--ease-out) both;
+  }
 
-html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
-  animation: lp-enter var(--dur-enter) var(--ease-out) 80ms both;
+  html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
+    animation: lp-enter var(--dur-enter) var(--ease-out) 80ms both;
+  }
 }
 
 @keyframes lp-enter {
@@ -1615,15 +1616,24 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
 
 .lp-starter-go {
   color: var(--lp-muted);
-  transition:
-    transform var(--lp-dur-out) var(--lp-ease),
-    color var(--lp-dur-out) var(--lp-ease);
+  transition: color var(--lp-dur-out) var(--lp-ease);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lp-starter-go {
+    transition-property: transform, color;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .lp-starter:hover:not(:disabled) .lp-starter-go {
+    transform: translateX(3px);
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .lp-starter:hover:not(:disabled) .lp-starter-go {
     color: var(--lp-ink);
-    transform: translateX(3px);
     transition-duration: var(--lp-dur);
   }
 
@@ -1841,7 +1851,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   font-weight: 500;
   color: #c2cad6;
   white-space: nowrap;
-  animation: lp-marquee 40s linear infinite;
 }
 
 .lp-marquee-track li {
@@ -1858,8 +1867,14 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   background: rgb(255 255 255 / 0.28);
 }
 
-.lp-marquee.is-paused .lp-marquee-track {
-  animation-play-state: paused;
+@media (prefers-reduced-motion: no-preference) {
+  .lp-marquee-track {
+    animation: lp-marquee 40s linear infinite;
+  }
+
+  .lp-marquee.is-paused .lp-marquee-track {
+    animation-play-state: paused;
+  }
 }
 
 @keyframes lp-marquee {
@@ -2024,9 +2039,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
 .lp-dg-line {
   stroke: var(--dg-line);
   stroke-width: var(--dg-w);
-  transition:
-    stroke 260ms ease,
-    opacity 260ms ease;
 }
 
 .lp-dg-lit {
@@ -2059,10 +2071,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
 .lp-dg-glow {
   stroke-width: 9px;
   opacity: 0;
-}
-
-.lp-dg-e {
-  transition: opacity 220ms ease;
 }
 
 .lp-dg-e.is-run > .lp-dg-comet {
@@ -2098,7 +2106,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   fill: var(--dg-node);
   stroke: var(--dg-line);
   stroke-width: 1px;
-  transition: opacity 220ms ease;
 }
 
 .lp-dg.is-focus .lp-dg-e:not(.is-focus) {
@@ -2130,9 +2137,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   border: 1px solid var(--dg-border);
   border-radius: calc(var(--dg-r) + 2px);
   box-shadow: var(--dg-shadow);
-  transition-property: opacity, border-color, box-shadow, background-color, color;
-  transition-duration: 220ms, 900ms, 900ms, 900ms, 900ms;
-  transition-timing-function: ease, var(--dg-ease), var(--dg-ease), var(--dg-ease), var(--dg-ease);
 }
 
 .lp-dg-node.is-hit {
@@ -2140,7 +2144,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   box-shadow:
     0 0 0 3px color-mix(in oklab, var(--dg-accent) 16%, transparent),
     var(--dg-shadow);
-  transition-duration: 220ms, 160ms, 160ms, 160ms, 160ms;
 }
 
 .lp-dg-node-pill {
@@ -2193,11 +2196,43 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
 
 .lp-dg-node-core.is-hit::before {
   border-color: color-mix(in oklab, var(--dg-pulse) 48%, transparent);
-  transition: border-color 160ms ease;
 }
 
-.lp-dg-node-core.is-hit::after {
-  animation: lp-dg-ripple 1100ms cubic-bezier(0.2, 0.6, 0.3, 1) both;
+@media (prefers-reduced-motion: no-preference) {
+  .lp-dg-line {
+    transition:
+      stroke 260ms ease,
+      opacity 260ms ease;
+  }
+
+  .lp-dg-e,
+  .lp-dg-port {
+    transition: opacity 220ms ease;
+  }
+
+  .lp-dg-node {
+    transition-property: opacity, border-color, box-shadow, background-color, color;
+    transition-duration: 220ms, 900ms, 900ms, 900ms, 900ms;
+    transition-timing-function: ease, var(--dg-ease), var(--dg-ease), var(--dg-ease), var(--dg-ease);
+  }
+
+  .lp-dg-node.is-hit {
+    transition-duration: 220ms, 160ms, 160ms, 160ms, 160ms;
+  }
+
+  .lp-dg-node-core.is-hit::before {
+    transition: border-color 160ms ease;
+  }
+}
+
+@media (width > 639px) and (prefers-reduced-motion: no-preference) {
+  .lp-dg:not(.is-still) .lp-dg-node-core.is-hit::after {
+    animation: lp-dg-ripple 1100ms cubic-bezier(0.2, 0.6, 0.3, 1) both;
+  }
+
+  .lp-dg.is-paused .lp-dg-node-core.is-hit::after {
+    animation-play-state: paused;
+  }
 }
 
 @keyframes lp-dg-ripple {
@@ -2209,15 +2244,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
     opacity: 0;
     scale: 1.28;
   }
-}
-
-.lp-dg.is-still .lp-dg-node-core::after {
-  animation: none !important;
-  opacity: 0 !important;
-}
-
-.lp-dg.is-paused .lp-dg-node-core::after {
-  animation-play-state: paused;
 }
 
 .lp-dg-ic {
@@ -2479,10 +2505,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
     display: none;
   }
 
-  .lp-nav-menu {
-    display: inline-grid;
-  }
-
   .lp-nav-bar {
     display: flex;
     justify-content: space-between;
@@ -2517,6 +2539,18 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
   }
 }
 
+@media (width > 1023px) {
+  .landing-page .lp-nav-menu {
+    display: none;
+  }
+}
+
+@media (width > 639px) {
+  .landing-page .lp-phone-only {
+    display: none;
+  }
+}
+
 /* ───────────── Phone (<= 639px, #4's 24px gutter) ───────────── */
 
 @media (max-width: 639px) {
@@ -2528,12 +2562,8 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
     --lp-head-gap: 32px;
   }
 
-  .lp-desktop-only {
-    display: none !important;
-  }
-
-  .landing-page .lp-phone-only {
-    display: inline-grid;
+  .landing-page .lp-desktop-only {
+    display: none;
   }
 
   .lp-nav-actions {
@@ -2760,26 +2790,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
 /* ───────────── Reduced motion ───────────── */
 
 @media (prefers-reduced-motion: reduce) {
-  html.m-enter:not(.m-enter-done) .lp-hero-c,
-  html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
-    animation: none !important;
-  }
-
-  .lp-btn:hover,
-  .lp-btn:active,
-  .lp-btn-primary:hover::after,
-  .lp-link-arrow:hover::after,
-  .lp-starter:hover .lp-starter-go {
-    transform: none !important;
-  }
-
-  .lp-dg *,
-  .lp-dg *::before,
-  .lp-dg *::after {
-    transition-duration: 0ms !important;
-    animation: none !important;
-  }
-
   .lp-fx-pause {
     display: none;
   }
@@ -2788,7 +2798,6 @@ html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
     flex-wrap: wrap;
     row-gap: var(--space-2);
     width: auto;
-    animation: none;
   }
 
   .lp-marquee-track li[aria-hidden="true"],

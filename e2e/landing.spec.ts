@@ -602,3 +602,87 @@ test("hero hides its pause control when WebGL is unavailable and static fallback
   await expect(page.locator(".lp-hero-backdrop")).toHaveAttribute("data-fx-fallback", "1");
   await expect(page.getByTestId("hero-fx-pause")).toHaveCount(0);
 });
+
+test("hero falls back on WebGL context loss and restores the paused shader on the same canvas", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const backdrop = page.locator(".lp-hero-backdrop");
+  const canvas = backdrop.locator(".lp-fx-canvas");
+  const pause = page.getByTestId("hero-fx-pause");
+  await expect(backdrop).toBeVisible();
+  const contextLoss = await backdrop.evaluateHandle((element) => {
+    const surface = element.querySelector("canvas");
+    const gl = surface?.getContext("webgl2") ?? surface?.getContext("webgl");
+    return gl?.getExtension("WEBGL_lose_context") ?? null;
+  });
+  try {
+    test.skip(
+      await contextLoss.evaluate((extension) => extension === null),
+      "WebGL context loss is unavailable",
+    );
+    await canvas.evaluate((element) => element.setAttribute("data-test-original", ""));
+    await pause.click();
+    await expect(pause).toHaveAttribute("aria-pressed", "true");
+
+    await contextLoss.evaluate((extension) => extension?.loseContext());
+    await expect(backdrop).toHaveAttribute("data-fx-fallback", "1");
+    await expect(canvas).toHaveCount(1);
+    await expect(canvas).toBeHidden();
+    await expect(pause).toHaveCount(0);
+    await expect(backdrop).toHaveCSS("background-image", /radial-gradient/);
+
+    await contextLoss.evaluate((extension) => extension?.restoreContext());
+    await expect(backdrop).not.toHaveAttribute("data-fx-fallback", "1");
+    await expect(canvas).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-test-original", "");
+    expect(
+      await canvas.evaluate((element: HTMLCanvasElement) => {
+        const gl = element.getContext("webgl2") ?? element.getContext("webgl");
+        return gl?.getParameter(gl.CURRENT_PROGRAM) instanceof WebGLProgram;
+      }),
+    ).toBe(true);
+    await expect(pause).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await contextLoss.dispose();
+  }
+});
+
+test("navigation follows viewport boundaries and stays keyboard accessible in reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 639, height: 844 });
+  await page.goto("/");
+
+  const theme = page.getByTestId("phone-theme-toggle");
+  const menuButton = page.getByTestId("phone-menu-toggle");
+  const menu = page.getByTestId("phone-menu");
+  const desktopNav = page.getByTestId("desktop-nav");
+  const desktopStart = page.getByTestId("header-new-workspace");
+  await expect(theme).toBeVisible();
+  await expect(desktopStart).toBeHidden();
+  await theme.focus();
+  await page.keyboard.press("Tab");
+  await expect(menuButton).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(menuButton).toBeFocused();
+
+  await page.setViewportSize({ width: 640, height: 844 });
+  await expect(theme).toBeHidden();
+  await expect(desktopStart).toBeVisible();
+  await expect(menuButton).toBeVisible();
+  await expect(desktopNav).toBeHidden();
+
+  await page.setViewportSize({ width: 1024, height: 844 });
+  await expect(menuButton).toBeHidden();
+  await expect(desktopNav).toBeVisible();
+  await desktopStart.hover();
+  await expect(desktopStart).toHaveCSS("transform", "none");
+  await expect(page.locator(".lp-marquee-track")).toHaveCSS("animation-name", "none");
+  await expect(page.getByTestId("hub-pause")).toHaveCount(0);
+});
