@@ -577,9 +577,13 @@ test("filtering finds files in unopened folders, batch drag preflights collision
   await row(page, "dest").dispatchEvent("drop", { dataTransfer: transfer });
   await expect(page.getByTestId("tree-notice")).toContainText("b.txt");
   await expect(row(page, "a.txt")).toBeVisible();
+  await expect(row(page, "dest/b.txt")).toBeVisible();
 
   // Reloading restores the saved scroll offset once the 100 lazy root rows load.
   const scroller = page.locator("[data-wb-tree-scroller]");
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThanOrEqual(800);
   await scroller.evaluate((el) => {
     el.scrollTop = 800;
   });
