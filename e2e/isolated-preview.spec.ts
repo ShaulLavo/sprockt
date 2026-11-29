@@ -147,6 +147,7 @@ test("the toolbar drives a preview on its own origin", async ({ page }) => {
 
   await page.getByRole("button", { name: "Back" }).click();
   await expect(urlBar(page)).toHaveValue("/");
+  await expect.poll(() => inPreview(page, () => location.pathname + location.search)).toBe("/");
   await page.getByRole("button", { name: "Back" }).click();
   await heading(page, "About page");
   await page.getByRole("button", { name: "Forward" }).click();
