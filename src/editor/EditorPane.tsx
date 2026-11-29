@@ -1,11 +1,6 @@
 // The editor slot of the workbench: tabs, the path of the open file, a conflict bar when the file
 // changed under unsaved edits, the editor itself, project search beside it, and quick open.
-import {
-  createMultiHotkeyHandler,
-  detectPlatform,
-  getHotkeyRegistry,
-  type MultiHotkeyHandler,
-} from "@shaulavo/hotkeys";
+import { detectPlatform, registerHotkey, type HotkeyRegistry } from "@shaulavo/hotkeys";
 import type { Editor } from "@singapore-editor/core/editor";
 import { Fragment, useCallback, useEffect, useRef, type RefObject } from "react";
 import { useScope, useValue } from "../lib/react";
@@ -77,6 +72,7 @@ const reportSaveError = (error: unknown) => console.error("Saving failed", error
 /** Workbench-wide shortcuts, live while the editor pane is mounted. */
 function useEditorShortcuts(
   store: EditorStore,
+  shortcuts: HotkeyRegistry,
   pane: RefObject<HTMLElement | null>,
   editor: RefObject<Editor | undefined>,
 ) {
@@ -92,40 +88,32 @@ function useEditorShortcuts(
       const active = store.active();
       if (active) store.requestClose([active]);
     };
-    const bindings: MultiHotkeyHandler = {
-      "Mod+S": save,
-      "Mod+P": () => store.setQuickOpen(true),
-      "Mod+Shift+P": () => store.setQuickOpen(true, ">"),
-      F1: () => store.setQuickOpen(true, ">"),
-      "Mod+Shift+F": () => store.setSearchOpen(true),
-      "Alt+W": closeActiveTab,
-      ...(mac
-        ? {
-            // Ctrl+S saves on a Mac too, as it always has here: macOS binds nothing to it in text fields.
-            "Control+S": save,
-            "Mod+Alt+ArrowLeft": () => cycleTab(-1),
-            "Mod+Alt+ArrowRight": () => cycleTab(1),
-          }
-        : {
-            "Control+PageUp": () => cycleTab(-1),
-            "Control+PageDown": () => cycleTab(1),
-          }),
-    };
-    // Capture phase ensures workbench shortcuts work even when focus sits inside the Ghostty terminal.
-    const onKeyDown = createMultiHotkeyHandler(bindings);
-    window.addEventListener("keydown", onKeyDown, true);
+    const registrations = [
+      shortcuts.register("Mod+S", save),
+      shortcuts.register("Mod+P", () => store.setQuickOpen(true)),
+      shortcuts.register("Mod+Shift+P", () => store.setQuickOpen(true, ">")),
+      shortcuts.register("F1", () => store.setQuickOpen(true, ">"), { ignoreInputs: false }),
+      shortcuts.register("Mod+Shift+F", () => store.setSearchOpen(true)),
+      shortcuts.register("Alt+W", closeActiveTab, { ignoreInputs: false }),
+    ];
+    if (mac) {
+      // macOS also leaves Ctrl+S available for saving in text fields.
+      registrations.push(shortcuts.register("Control+S", save));
+    }
+    registrations.push(
+      shortcuts.register(mac ? "Mod+Alt+ArrowLeft" : "Control+PageUp", () => cycleTab(-1)),
+      shortcuts.register(mac ? "Mod+Alt+ArrowRight" : "Control+PageDown", () => cycleTab(1)),
+    );
     // Inside the editor Singapore's find takes Mod+F itself; this covers the tab bar and crumbs.
-    const findHandle = getHotkeyRegistry().register("Mod+F", () => void editor.current?.openFind(), {
-      preventDefault: true,
-      stopPropagation: true,
-      conflictBehavior: "replace",
-      target: pane.current ?? undefined,
-    });
+    if (pane.current) {
+      registrations.push(
+        registerHotkey("Mod+F", () => void editor.current?.openFind(), { target: pane.current }),
+      );
+    }
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      findHandle.unregister();
+      for (const registration of registrations) registration.dispose();
     };
-  }, [store, pane, editor]);
+  }, [store, shortcuts, pane, editor]);
 
   // Closing or reloading the page with unsaved edits asks first; the text is kept and autosaved.
   useEffect(() => {
@@ -196,12 +184,12 @@ function createSaveCommands(store: EditorStore, registry: Commands): Accessor<re
 const EMPTY_COMMANDS: Accessor<readonly PaletteCommand[]> = () => [];
 const EMPTY_RECENT: Accessor<readonly string[]> = () => [];
 
-export function EditorPane(props: { store: EditorStore }) {
+export function EditorPane(props: { store: EditorStore; shortcuts: HotkeyRegistry }) {
   const { store } = props;
   const workspace = useWorkspace();
   const pane = useRef<HTMLElement>(null);
   const editor = useRef<Editor>(undefined);
-  useEditorShortcuts(store, pane, editor);
+  useEditorShortcuts(store, props.shortcuts, pane, editor);
   useAutosaveTriggers(store);
   const scope = useScope(() => {
     const saveCommands = createSaveCommands(store, workspace.commands);

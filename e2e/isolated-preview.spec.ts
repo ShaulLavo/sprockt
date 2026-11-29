@@ -79,6 +79,18 @@ const urlBar = (page: Page) => page.getByTestId("wb-preview-url-input");
 const frameSrc = (page: Page) => page.getByTestId("wb-preview-iframe").getAttribute("src");
 const heading = (page: Page, text: string, frame?: string) => expectPreviewText(page, "h1", text, { frame });
 
+async function expectLoadedPreviewPath(page: Page, path: string): Promise<void> {
+  await expect
+    .poll(() =>
+      inPreview(page, () => {
+        const [navigation] = performance.getEntriesByType("navigation");
+        if (!(navigation instanceof PerformanceNavigationTiming) || navigation.loadEventEnd === 0) return;
+        return `${location.pathname}${location.search}${location.hash}`;
+      }),
+    )
+    .toBe(path);
+}
+
 /** The preview host of a port: 52 characters derived from the workspace, the port, the marker. */
 const hostOf = (port: number) => new RegExp(`^[a-z2-7]{52}-${port}-pv\\.localhost:${TWO_BUILDS_PORT}$`);
 
@@ -130,15 +142,18 @@ test("a server gets an origin of its own, where the app owns the root and cannot
 
 test("the toolbar drives a preview on its own origin", async ({ page }) => {
   await serve(page);
+  await expectLoadedPreviewPath(page, "/");
   await expect(urlBar(page)).toHaveValue("/");
   await expect(page.getByRole("button", { name: "Back" })).toBeDisabled();
 
   // The URL bar navigates, and a link inside the page moves the URL bar.
   await navigate(page, "about");
   await heading(page, "About page");
+  await expectLoadedPreviewPath(page, "/about");
   await expect(urlBar(page)).toHaveValue("/about");
   await clickInPreview(page, "#home");
   await heading(page, "Hello from Bun.serve");
+  await expectLoadedPreviewPath(page, "/");
   await expect(urlBar(page)).toHaveValue("/");
 
   // The app's own router owns the address: a pushed state shows in the URL bar as it is.
@@ -147,15 +162,19 @@ test("the toolbar drives a preview on its own origin", async ({ page }) => {
 
   await page.getByRole("button", { name: "Back" }).click();
   await expect(urlBar(page)).toHaveValue("/");
+  await expectLoadedPreviewPath(page, "/");
   await page.getByRole("button", { name: "Back" }).click();
   await heading(page, "About page");
+  await expectLoadedPreviewPath(page, "/about");
   await page.getByRole("button", { name: "Forward" }).click();
   await heading(page, "Hello from Bun.serve");
+  await expectLoadedPreviewPath(page, "/");
 
   // Reload asks the server again and stays on the page, also when the address ends in a
   // fragment, which a frame sent to the same address would only scroll to.
   await navigate(page, "/about#team");
   await heading(page, "About page");
+  await expectLoadedPreviewPath(page, "/about#team");
   await expect(urlBar(page)).toHaveValue("/about#team");
   await inPreview(page, () => void document.body.setAttribute("data-stale", ""));
   await page.getByRole("button", { name: "Reload preview" }).click();
