@@ -12,16 +12,12 @@
 //   response. What waits together shares one question;
 // - when the answer is no, or the deploy cannot be asked, every live stream is ended: a socket
 //   on both sides (the server's connection is closed, the page told the stream ended), a
-//   response with an error to the page;
+//   response on both sides (the server request is aborted and the page gets an error);
 // - `revoke` does the same at once, for when the worker or a newer build's page says previews
 //   are off, without waiting for the next frame. A stream whose question was out when that
 //   happened is ended too: its answer was asked before the revocation.
 // - a page that closes its socket lets go of the server's connection at once, whatever is
 //   still waiting for an answer.
-//
-// One limit, Waffle's: a response that is cut off stops reaching the page, but the server's
-// side of it is not closed, because Waffle's `PreviewServer.request()` gives no way to cancel
-// one request (ARCHITECTURE.md, Known gaps).
 //
 // This uses nothing but the server interface Waffle's router already talks to: a server may end
 // a connection whenever it likes, and here the wrapper is the server.
@@ -31,6 +27,7 @@ type PageSink = Parameters<PreviewBackend["connect"]>[1];
 type Connection = NonNullable<ReturnType<PreviewBackend["connect"]>>;
 type ResponseSink = Parameters<PreviewBackend["request"]>[2];
 type Asked = Parameters<PreviewBackend["request"]>[1];
+type RequestOptions = Parameters<PreviewBackend["request"]>[3];
 
 /** One thing to pass on, and the word to whoever waits for it: it ran, or it never will. */
 interface Step {
@@ -176,27 +173,56 @@ export function createTunnels(authorized: () => Promise<boolean>): Tunnels {
     };
   }
 
-  function request(backend: PreviewBackend, port: number, asked: Asked, page: ResponseSink): boolean {
-    const stream = openStream(() => page.error(REVOKED));
-    // The server sees the request only after a yes, and the page gets nothing of the response
-    // without one: the head and every chunk wait for their own.
-    void stream.pass(() => {
-      const accepted = backend.request(port, asked, {
-        head: (head) => void stream.pass(() => page.head(head)),
-        data: (chunk) => stream.pass(() => page.data(chunk)),
-        end: () => stream.finish(() => page.end()),
-        error: (message) => stream.finish(() => page.error(message)),
-      });
-      if (!accepted) stream.close(() => page.error(NO_SERVER));
+  function request(
+    backend: PreviewBackend,
+    port: number,
+    asked: Asked,
+    page: ResponseSink,
+    options: RequestOptions,
+  ): boolean {
+    const caller = options?.signal;
+    const controller = new AbortController();
+    if (caller?.aborted) return false;
+
+    const removeListener = () => caller?.removeEventListener("abort", cancel);
+    const stream = openStream(() => {
+      removeListener();
+      controller.abort();
+      page.error(REVOKED);
     });
-    // Taken: whether it is served is the deploy's word, and the page hears it either way.
+    function cancel(): void {
+      stream.close(() => {
+        removeListener();
+        controller.abort(caller?.reason);
+      });
+    }
+    function finish(notify: () => void): void {
+      removeListener();
+      notify();
+    }
+    caller?.addEventListener("abort", cancel, { once: true });
+
+    void stream.pass(() => {
+      const accepted = backend.request(
+        port,
+        asked,
+        {
+          head: (head) => stream.pass(() => page.head(head)),
+          data: (chunk) => stream.pass(() => page.data(chunk)),
+          end: () => stream.finish(() => finish(() => page.end())),
+          error: (message) => stream.finish(() => finish(() => page.error(message))),
+        },
+        { ...options, signal: controller.signal },
+      );
+      if (!accepted) stream.close(() => finish(() => page.error(NO_SERVER)));
+    });
     return true;
   }
 
   return {
     guard: (backend) => ({
       connect: (port, page) => connect(backend, port, page),
-      request: (port, asked, page) => request(backend, port, asked, page),
+      request: (port, asked, page, options) => request(backend, port, asked, page, options),
     }),
     revoke,
     get live() {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { detectProject, detectProjectTargets } from "../importer/detect/detect";
-import { devStart, devStartForTarget, entriesOf } from "./detect";
+import { devStart, devStartForTarget, detectWorkspaceTargets } from "./detect";
 
 function detected(files: Record<string, string>) {
   return detectProject({ paths: Object.keys(files), read: (path) => files[path] });
@@ -47,18 +47,20 @@ test("an argument with a space or a quote is passed as one shell word", () => {
   expect(devStart(project, true)?.script).toBe("bun 'my server'\\''s.ts'");
 });
 
-test("a file listing is read as directory entries, one level at a time", () => {
-  const files = ["package.json", "src/main.ts", "src/lib/util.ts", "srcs/other.ts"];
-  expect(entriesOf(files, "")).toEqual([
-    { name: "package.json", kind: "file" },
-    { name: "src", kind: "directory" },
-    { name: "srcs", kind: "directory" },
-  ]);
-  expect(entriesOf(files, "src")).toEqual([
-    { name: "main.ts", kind: "file" },
-    { name: "lib", kind: "directory" },
-  ]);
-  expect(entriesOf(files, "missing")).toEqual([]);
+test("detection reads the root and requested source directory without listing the entire tree", async () => {
+  const lookedUp: string[] = [];
+  const encoder = new TextEncoder();
+  const result = await detectWorkspaceTargets({
+    readBytes: async (path) =>
+      path === "src/server.ts" ? encoder.encode("Bun.serve({ port: 3000 });") : undefined,
+    readdir: async (path) => {
+      lookedUp.push(path);
+      if (path === "") return [{ name: "src", kind: "directory", path: "src" }];
+      return [{ name: "server.ts", kind: "file", path: "src/server.ts" }];
+    },
+  });
+  expect(lookedUp).toEqual(["", "src"]);
+  expect(result.detection.dev).toMatchObject({ command: "bun", args: ["src/server.ts"] });
 });
 
 test("monorepo targets run inside a subshell in their package directory", () => {

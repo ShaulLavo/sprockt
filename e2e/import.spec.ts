@@ -1142,7 +1142,7 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
     },
   });
 
-  const proxiedPaths: string[] = [];
+  const proxiedRequests: { readonly path: string; readonly cacheControl?: string }[] = [];
   const directGitHubRequests: string[] = [];
   await page.route("https://github.com/**", (route) => {
     directGitHubRequests.push(route.request().url());
@@ -1154,7 +1154,10 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
   });
   await page.route("**/api/github/**", async (route) => {
     const reqUrl = route.request().url();
-    proxiedPaths.push(new URL(reqUrl).pathname);
+    proxiedRequests.push({
+      path: new URL(reqUrl).pathname,
+      cacheControl: route.request().headers()["cache-control"],
+    });
     const response = await proxy(new Request(reqUrl, { method: route.request().method() }));
     await route.fulfill({
       status: response.status,
@@ -1177,8 +1180,23 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
   await runInTerminal(page, `bun install && bun -e 'console.log(require("release-demo").greeting)'`);
   await expect.poll(() => terminalText(page)).toContain("hello-from-release-tgz");
   expect(directGitHubRequests).toEqual([]);
-  expect(proxiedPaths).toContain("/api/github/release/acme/release-demo/v1.0.0/release-demo-1.0.0.tgz");
-  expect(proxyUpstreamCalls).toEqual([releaseUrl, cdnUrl]);
+  const expectedPath = "/api/github/release/acme/release-demo/v1.0.0/release-demo-1.0.0.tgz";
+  expect(new Set(proxiedRequests.map(({ path }) => path))).toEqual(new Set([expectedPath]));
+  expect(new Set(proxyUpstreamCalls)).toEqual(new Set([releaseUrl, cdnUrl]));
+
+  proxiedRequests.length = 0;
+  await runInTerminal(page, "bun install --no-cache && echo release-refreshed");
+  await expect.poll(() => terminalText(page)).toMatch(/^release-refreshed$/m);
+  expect(proxiedRequests).toContainEqual({ path: expectedPath, cacheControl: "no-cache" });
+
+  proxiedRequests.length = 0;
+  await runInTerminal(
+    page,
+    `bun -e 'await fetch(${JSON.stringify(releaseUrl)}, { headers: { accept: "application/vnd.bun.install-tarball" } }).catch(() => console.log("direct-fetch-failed"))'`,
+  );
+  await expect.poll(() => terminalText(page)).toMatch(/^direct-fetch-failed$/m);
+  expect(directGitHubRequests).toEqual([releaseUrl]);
+  expect(proxiedRequests).toEqual([]);
 });
 
 async function holdMetaNameLock(page: Page, workspaceId: string): Promise<void> {

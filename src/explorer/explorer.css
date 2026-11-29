@@ -1,7 +1,7 @@
 /* Sprockt explorer shell over @shaulavo/workbench-tree. */
 
 .explorer-pane {
-  --e-bg: var(--bg-panel, var(--surface-raised, #fafafa));
+  --e-bg: var(--bg-panel);
   --e-fg: var(--fg, var(--text, #111111));
   --e-muted: var(--fg-muted, var(--text-muted, #4a4e57));
   --e-subtle: var(--fg-subtle, var(--text-muted, #5c616b));

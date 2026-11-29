@@ -181,9 +181,9 @@ program it runs.
 
 `WorkspaceSession` (`workspace/session/index.ts`) owns `devServer` directly instead of leaving it to `PreviewPane`. Starter seeding (`templates/seed.ts`) stores a `pendingImport` plan in `/.sprockt/workspace.json` when project detection finds a dev command, while GitHub imports (`importer/ImportPage.tsx`) store one when project detection finds an install or dev command.
 
-Right after `openWorkspace` creates `devServer` and the initial terminal, it calls `runFirstOpenPlan` (`workspace/session/first-open.ts`). Under the workspace metadata lock, `runFirstOpenPlan` reads `/.sprockt/workspace.json`, skips incomplete (`state: "importing"`) or aborted sessions, starts the plan (`devServer.start()` when `plan.dev` is set, or reveals the terminal and runs `bun install` in a `dev` tab when only `plan.install` is set), and clears and flushes `pendingImport`.
+After boot, the session claims the first-open plan across tabs. The dev task accepts the plan when its shell starts the command. An install-only plan is accepted when `bun install` exits successfully. A separate metadata lock protects the read and the update, so renames can complete while the command starts.
 
-Because startup runs on `WorkspaceSession`, starters and imports install dependencies and start listening immediately on first open, even on a phone where the Preview pane has not been opened yet. Because `pendingImport` is cleared and flushed when consumed, a plan runs once across tabs and reloads: reloading a workspace tab requires a manual start, while reloading only the preview frame keeps the server running.
+Once the session flushes the accepted plan's removal, reloading the workspace requires a manual start. Closing before acceptance leaves the plan available to the next session. Reloading only the preview keeps the running server.
 
 ## Packages and guests
 
@@ -555,8 +555,7 @@ where the bytes live.
 
 ## Deploy
 
-- `wrangler.jsonc`: assets-only Worker, `not_found_handling: "single-page-application"` (deep
-  links get `index.html` on navigation only; a missing worker or guest still answers 404).
+- `wrangler.jsonc` serves static assets first. The Worker handles the GitHub API and serves the app shell for recognized app routes. Missing worker and guest files return 404.
 - The IDE's route is the apex `sprockt.dev` only, never a wildcard. Sprockt owns all of
   `sprockt.dev`; the bun-wasm playground is on `bun.shaulavo.dev`.
 - `wrangler.preview.jsonc`: the preview hosts, `<id>-<port>-pv.sprockt.dev`, as a second
@@ -607,7 +606,6 @@ where the bytes live.
   the worker from starting. The dev and preview servers set them in a Vite plugin for that
   reason. After the first deploy, check that Cloudflare's `304` responses carry them too.
 - Hashed files (`/assets/*`, `/guests/*`) are immutable; `/` and `index.html` are `no-store`.
-- Nothing is deployed yet.
 
 ### Before public deploy
 
@@ -748,17 +746,7 @@ where the bytes live.
     1.4.4 guest did the same was not measured. No retry was added: a hot-reload test that
     fails with the server never coming up is this, and its failure line prints the task's
     status and last output. The cause is in bun-wasm or Waffle and has not been looked into.
-12. **A mounted response that is cut off keeps running in the server.** When the deploy takes
-    previews back, `preview/tunnels.ts` stops a streaming HTTP response (server-sent events, a
-    long download) from reaching the page and ends the page's request with an error. The
-    server's side stays open: Waffle 0.0.150's `PreviewServer.request()` returns only a
-    boolean, so there is no way to end one request. The guest keeps writing into a response
-    nobody reads until it ends it itself or the server stops. Nothing more reaches the page;
-    the cost is the server's work and one open guest connection per cut response. Waffle PR
-    652 adds `request(port, request, sink, { signal })`, which closes the guest's connection
-    on abort; once a release with it is pinned, `tunnels.ts` passes one signal per request
-    and aborts it when it cuts the response off. Mounted previews are trusted-only, so this
-    never reaches a public build.
+12. **Mounted browser cancellation stops at the Waffle router.** `tunnels.ts` passes a cancellation signal to each guest request and aborts it on deploy revocation. Waffle 0.0.159's mounted router does not forward browser-side HTTP cancellation to the guarded request.
 
 ## Parallel work map
 

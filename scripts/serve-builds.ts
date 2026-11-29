@@ -126,6 +126,7 @@ if (import.meta.main) {
   const port = portArgument();
   const hosts = previewHostsEnv(base, port);
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port,
     fetch: (request) =>
       isIdeHost(new URL(request.url).hostname)

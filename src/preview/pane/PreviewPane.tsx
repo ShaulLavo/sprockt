@@ -1,6 +1,6 @@
 // Preview pane: wraps @shaulavo/workbench/preview's PreviewPane over Sprockt's Waffle
 // PreviewTransport and dev-server lifecycle.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { PreviewServerInfo } from "@shaulavo/workbench/core";
 import { PreviewPane as WorkbenchPreviewPane, type PreviewViewportPreset } from "@shaulavo/workbench/preview";
 import { useValue } from "../../lib/react";
@@ -95,14 +95,22 @@ export function PreviewPane() {
     remoteTargetId: devServer.remoteTargetId(),
   }));
 
-  const adapter = useMemo(() => createWafflePreviewAdapter(preview), [preview]);
+  const [mounted, setMounted] = useState<{
+    preview: typeof preview;
+    adapter: ReturnType<typeof createWafflePreviewAdapter>;
+  }>();
+  const adapter = mounted?.preview === preview ? mounted.adapter : undefined;
   const [activePort, setActivePort] = useState<number>();
   const [noScript, setNoScript] = useState(false);
 
-  useEffect(() => () => adapter.dispose(), [adapter]);
+  useEffect(() => {
+    const next = createWafflePreviewAdapter(preview);
+    setMounted({ preview, adapter: next });
+    return () => next.dispose();
+  }, [preview]);
 
   useEffect(() => {
-    adapter.setRemotePorts(remotePorts);
+    adapter?.setRemotePorts(remotePorts);
   }, [adapter, remotePorts]);
 
   const elsewhere = status !== "stopped" && !owned;
@@ -169,6 +177,7 @@ export function PreviewPane() {
     </select>
   ) : null;
 
+  if (!adapter) return null;
   return (
     <WorkbenchPreviewPane
       adapter={adapter}

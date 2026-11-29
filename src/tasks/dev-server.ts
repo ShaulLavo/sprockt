@@ -66,6 +66,8 @@ export interface DevServer {
    * the project has nothing to start.
    */
   start(): Promise<boolean>;
+  /** Starts the task and waits for a shell or peer to confirm it was accepted. */
+  startAndWait(signal: AbortSignal): Promise<boolean>;
   /** Stops the server this tab runs. */
   stop(): void;
   dispose(): Promise<void>;
@@ -76,8 +78,8 @@ export interface DevServerHost {
   readonly id: string;
   readonly runtime: Runtime;
   readonly shell: ShellSettings;
-  readonly files: FileService;
-  readonly preview: PreviewTransport;
+  readonly files: Pick<FileService, "readdir" | "readBytes" | "subscribe" | "subscribeEdits">;
+  readonly preview: Pick<PreviewTransport, "servers" | "subscribe">;
   /** When present, dev server runs appear inside a visible `dev` terminal tab. */
   readonly terminals?: TerminalStore;
   /** Test seam for injecting fake Web Locks / BroadcastChannel without a browser. */
@@ -179,43 +181,48 @@ export function createDevServer(host: DevServerHost): DevServer {
     signal: AbortSignal,
   ): Promise<Run> {
     const tabId = ensureDevTerminal(terminals);
-    if (!tabId) return { done: Promise.resolve(), interrupt() {} };
     const waited = await terminals.waitForHandle(tabId, signal);
-    if (signal.aborted) return { done: Promise.resolve(), interrupt() {} };
-    if (!waited.ok) {
-      if (waited.reason === "failed") {
-        throw new Error(waited.message ?? "Dev terminal failed to start.");
-      }
-      return { done: Promise.resolve(), interrupt() {} };
-    }
+    signal.throwIfAborted();
+    if (!waited.ok) throw new Error(waited.message ?? "Dev terminal closed before starting the command.");
     const { handle } = waited;
-    if (terminals.handle(tabId) !== handle) {
-      if (terminals.stateOf(tabId) === "failed") {
-        throw new Error("Dev terminal failed to start.");
-      }
-      return { done: Promise.resolve(), interrupt() {} };
-    }
+    if (terminals.handle(tabId) !== handle)
+      throw new Error("Dev terminal closed before starting the command.");
 
+    const started = Promise.withResolvers<boolean>();
+    let accepted = false;
     let interrupted = false;
     let settled = false;
     const unsubscribeOutput = terminals.subscribeOutput(tabId, append);
+    const interrupt = () => {
+      if (settled) return;
+      interrupted = true;
+      handle.interrupt();
+    };
+    const abort = () => {
+      started.resolve(false);
+      interrupt();
+    };
+    signal.addEventListener("abort", abort, { once: true });
     const done = handle
-      .submit(anchoredCommand(script))
-      .catch((error: unknown) => {
-        if (!interrupted && !signal.aborted) report(error);
+      .submit(anchoredCommand(script), () => {
+        accepted = true;
+        started.resolve(true);
       })
+      .then(
+        (status) => started.resolve(status === 0),
+        (error: unknown) => {
+          if (!accepted) started.reject(error);
+          if (accepted && !interrupted && !signal.aborted) report(error);
+        },
+      )
       .finally(() => {
         settled = true;
         unsubscribeOutput();
       });
-    return {
-      done,
-      interrupt() {
-        if (settled) return;
-        interrupted = true;
-        handle.interrupt();
-      },
-    };
+    const didStart = await started.promise.finally(() => signal.removeEventListener("abort", abort));
+    signal.throwIfAborted();
+    if (!didStart) throw new Error("The dev command exited before starting.");
+    return { done, interrupt };
   }
 
   /** Headless fallback when no `TerminalStore` is attached. */
@@ -343,6 +350,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       setSelectedTargetId(id);
     },
     start: () => line.start(),
+    startAndWait: (signal) => line.startAndWait(signal),
     stop() {
       runToken++;
       setRunningTargetId(undefined);

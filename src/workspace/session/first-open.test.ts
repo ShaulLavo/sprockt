@@ -9,7 +9,7 @@ import {
   type MetaFilesystem,
   type WorkspaceMeta,
 } from "../metadata";
-import { runFirstOpenPlan } from "./first-open";
+import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
 
 const PLAN: ImportPlan = {
   install: { command: "bun", args: ["install"] },
@@ -33,7 +33,10 @@ function workspace(id: string, extra: Partial<WorkspaceMeta> = {}) {
 test("two sessions opening the same workspace hand over the plan once", async () => {
   const opened = workspace("two-sessions");
   const seen: ImportPlan[] = [];
-  const run = (plan: ImportPlan) => seen.push(plan);
+  const run = async (plan: ImportPlan) => {
+    seen.push(plan);
+    return "accepted" as const;
+  };
 
   await Promise.all([runFirstOpenPlan(opened, run), runFirstOpenPlan({ ...opened }, run)]);
   await runFirstOpenPlan(opened, run);
@@ -47,7 +50,10 @@ test("closing while waiting for metadata leaves the plan for the next session", 
   const lock = withWorkspaceMetaLock(opened.id, () => gate.promise);
   const controller = new AbortController();
   const seen: ImportPlan[] = [];
-  const run = (plan: ImportPlan) => seen.push(plan);
+  const run = async (plan: ImportPlan) => {
+    seen.push(plan);
+    return "accepted" as const;
+  };
 
   const closing = runFirstOpenPlan({ ...opened, signal: controller.signal }, run);
   controller.abort();
@@ -63,7 +69,10 @@ test("closing while waiting for metadata leaves the plan for the next session", 
 test("an incomplete workspace keeps its plan until the files are ready", async () => {
   const opened = workspace("incomplete", { state: INCOMPLETE });
   const seen: ImportPlan[] = [];
-  await runFirstOpenPlan(opened, (plan) => seen.push(plan));
+  await runFirstOpenPlan(opened, async (plan) => {
+    seen.push(plan);
+    return "accepted";
+  });
 
   expect(seen).toEqual([]);
   expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
@@ -80,13 +89,13 @@ test("a failed metadata write is reported and leaves the plan", async () => {
       },
     },
   };
-  await expect(runFirstOpenPlan(failed, () => {})).rejects.toThrow("write failed");
+  await expect(runFirstOpenPlan(failed, async () => "accepted")).rejects.toThrow("write failed");
   expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
 });
 
 test("a failed handoff leaves the plan and releases the lock before a later rename", async () => {
   const opened = workspace("handoff-failed");
-  const handoff = Promise.withResolvers<void>();
+  const handoff = Promise.withResolvers<FirstOpenOutcome>();
   const entered = Promise.withResolvers<void>();
   const attempt = runFirstOpenPlan(opened, () => {
     entered.resolve();
@@ -99,12 +108,46 @@ test("a failed handoff leaves the plan and releases the lock before a later rena
     await writeMetaFile(opened.filesystem, { ...meta, name: "renamed" });
   });
 
+  await rename;
   handoff.reject(new Error("startup failed"));
   await expect(attempt).rejects.toThrow("startup failed");
-  await rename;
   expect(await readMetaFile(opened.filesystem)).toEqual({
     name: "renamed",
     created: "",
     pendingImport: PLAN,
   });
+});
+
+test("keeps intent through an unaccepted attempt and clears it after a later acceptance", async () => {
+  const opened = workspace("retry");
+  await runFirstOpenPlan(opened, async () => "retry");
+  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+
+  const accepted = Promise.withResolvers<FirstOpenOutcome>();
+  const entered = Promise.withResolvers<void>();
+  const attempt = runFirstOpenPlan(opened, () => {
+    entered.resolve();
+    return accepted.promise;
+  });
+  await entered.promise;
+  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  accepted.resolve("accepted");
+  await attempt;
+  expect((await readMetaFile(opened.filesystem))?.pendingImport).toBeUndefined();
+});
+
+test("closing before acceptance leaves the plan available to the next session", async () => {
+  const opened = workspace("closed");
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<FirstOpenOutcome>();
+  const attempt = runFirstOpenPlan({ ...opened, signal: controller.signal }, () => {
+    entered.resolve();
+    return accepted.promise;
+  });
+  await entered.promise;
+  controller.abort();
+  accepted.resolve("accepted");
+  await attempt;
+  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
 });

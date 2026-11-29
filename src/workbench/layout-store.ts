@@ -17,7 +17,14 @@ function load(workspaceId: string): PaneLayout {
   try {
     const globalSaved = localStorage.getItem(GLOBAL_LAYOUT_KEY);
     if (globalSaved !== null) return parseLayout(globalSaved);
-    return parseLayout(localStorage.getItem(layoutStorageKey(workspaceId)));
+    const key = layoutStorageKey(workspaceId);
+    const legacy = localStorage.getItem(key);
+    const layout = parseLayout(legacy);
+    if (legacy !== null) {
+      save(layout);
+      if (localStorage.getItem(GLOBAL_LAYOUT_KEY) !== null) localStorage.removeItem(key);
+    }
+    return layout;
   } catch {
     return parseLayout(null);
   }

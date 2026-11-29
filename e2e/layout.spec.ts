@@ -207,25 +207,18 @@ test("a wide saved explorer leaves the editor its room in a narrow window", asyn
   await expect.poll(() => width(page, "#wb-slot-files")).toBe(480);
 });
 
-test("closing a terminal while its startup command runs raises no page error", async ({
-  page,
-  pageErrors,
-}) => {
+test("closing a terminal while its command runs raises no page error", async ({ page, pageErrors }) => {
   await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
-  await page.evaluate(() =>
-    globalThis.sprockt?.workspace?.terminals.create({
-      title: "server",
-      run: "echo startup-ran; read -r input",
-    }),
-  );
+  await page.evaluate(() => globalThis.sprockt?.workspace?.terminals.create({ title: "server" }));
+  await runInTerminal(page, "echo startup-ran; read -r input");
   await expect.poll(() => terminalText(page)).toMatch(/^startup-ran$/m);
   await page.getByRole("button", { name: "Close server" }).click();
 
   // A tab closed while its shell is still starting stops cleanly too.
   await page.evaluate(() => {
     const terminals = globalThis.sprockt?.workspace?.terminals;
-    const id = terminals?.create({ title: "brief", run: "echo never" });
+    const id = terminals?.create({ title: "brief" });
     if (id) terminals?.close(id);
   });
   await expect(page.locator('[data-wb-term-session] [role="tab"]')).toHaveCount(1);

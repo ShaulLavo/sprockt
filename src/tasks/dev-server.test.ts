@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Runtime } from "waffle";
-import type { FileService } from "../files/service";
-import type { PreviewTransport } from "../preview/transport";
 import type { TerminalHandle } from "../terminal/session";
 import { createTerminalStore } from "../terminal/store";
 import { FakeChannels, FakeLocks } from "../workspace/coordinator-fakes";
-import { createDevServer, type DevServer } from "./dev-server";
+import { createDevServer, type DevServer, type DevServerHost } from "./dev-server";
 
 const servers: DevServer[] = [];
 afterEach(async () => {
@@ -18,12 +16,21 @@ function fakeHost(
 ) {
   const terminals = createTerminalStore();
   const encoder = new TextEncoder();
-  const files = {
-    list: async () => Object.keys(filesMap),
+  const files: DevServerHost["files"] = {
+    async readdir(path) {
+      const prefix = path ? `${path}/` : "";
+      const entries = new Map<string, "file" | "directory">();
+      for (const file of Object.keys(filesMap)) {
+        if (!file.startsWith(prefix)) continue;
+        const [name, next] = file.slice(prefix.length).split("/");
+        if (name) entries.set(name, next === undefined ? "file" : "directory");
+      }
+      return Array.from(entries, ([name, kind]) => ({ name, kind, path: prefix + name }));
+    },
     readBytes: async (path: string) => (path in filesMap ? encoder.encode(filesMap[path]) : undefined),
     subscribe: () => () => {},
     subscribeEdits: () => () => {},
-  } as unknown as FileService;
+  };
   const runtime = {
     filesystem: {
       resolvePath: async (path: string) =>
@@ -32,15 +39,15 @@ function fakeHost(
           : undefined,
     },
   } as unknown as Runtime;
-  const portListeners = new Set<() => void>();
+  const portListeners = new Set<Parameters<DevServerHost["preview"]["subscribe"]>[0]>();
   let openPorts: readonly number[] = [];
-  const preview = {
+  const preview: DevServerHost["preview"] = {
     servers: () => openPorts.map((port) => ({ port })),
-    subscribe: (listener: () => void) => {
+    subscribe: (listener) => {
       portListeners.add(listener);
       return () => portListeners.delete(listener);
     },
-  } as unknown as PreviewTransport;
+  };
   const locks = shared?.locks ?? new FakeLocks();
   const channels = shared?.channels ?? new FakeChannels();
   return {
@@ -62,7 +69,7 @@ function fakeHost(
     },
     listen(ports: readonly number[]) {
       openPorts = ports;
-      for (const listener of portListeners) listener();
+      for (const listener of portListeners) listener(preview.servers());
     },
   };
 }
@@ -73,10 +80,12 @@ function makeFakeHandle(onSubmit: (cmd: string) => Promise<void>): TerminalHandl
     lines: () => [],
     size: () => ({ screen: { columns: 80, rows: 24 }, shell: { columns: 80, rows: 24 } }),
     focus: () => {},
-    async submit(cmd) {
+    async submit(cmd, onStart) {
       handle.running = true;
       try {
+        onStart?.();
         await onSubmit(cmd);
+        return 0;
       } finally {
         handle.running = false;
       }
@@ -316,19 +325,21 @@ describe("createDevServer terminal lifecycle", () => {
 
     // Gate Tab 2's takeover lookup so we can cancel it before it resolves.
     const takeoverListGate = Promise.withResolvers<void>();
-    let listCalls = 0;
-    const origList = secondHost.files.list;
-    (secondHost.files as { list: () => Promise<string[]> }).list = async () => {
-      listCalls += 1;
-      if (listCalls === 1) await takeoverListGate.promise;
-      return origList();
+    let rootReads = 0;
+    const original = secondHost.files.readdir;
+    secondHost.files.readdir = async (path) => {
+      if (path === "") {
+        rootReads += 1;
+        if (rootReads === 1) await takeoverListGate.promise;
+      }
+      return original(path);
     };
 
     // Tab 1 closes -> Tab 2 starts takeover lookup for API (now blocked on takeoverListGate).
     firstFinish.resolve();
     await first.dispose();
     await tick(15);
-    expect(listCalls).toBe(1);
+    expect(rootReads).toBe(1);
 
     // User cancels takeover in Tab 2 by selecting Web, stopping, and starting fresh.
     second.selectTarget("apps/web:dev");

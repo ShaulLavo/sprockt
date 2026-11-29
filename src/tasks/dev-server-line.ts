@@ -66,6 +66,7 @@ export interface DevServerLine {
    * Resolves false when the project has nothing to start.
    */
   start(): Promise<boolean>;
+  startAndWait(signal: AbortSignal): Promise<boolean>;
   /** Stops the server this tab runs, for every tab. Another tab's server is stopped in that tab. */
   stop(): void;
   /** Stops this tab's server without telling the others to give up, and closes the coordinator. */
@@ -182,7 +183,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     } catch (error) {
       // A start that failed here would fail in the next tab too.
       current.announce(DOWN);
-      throw error;
+      if (!current.signal.aborted) throw error;
     } finally {
       lease = undefined;
     }
@@ -251,22 +252,45 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     emit();
   });
 
+  function start(): Promise<boolean> {
+    if (starting) return starting;
+    const mine = begin();
+    starting = mine;
+    const settled = () => {
+      if (starting === mine) starting = undefined;
+    };
+    mine.then(settled, settled);
+    return mine;
+  }
+
+  function startAndWait(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    const accepted = Promise.withResolvers<boolean>();
+    const abort = () => accepted.resolve(false);
+    const check = (status: LineState) => {
+      if (status.status === "stopped") accepted.resolve(false);
+      else if (coordinator.current()?.command !== undefined) accepted.resolve(true);
+    };
+    listeners.add(check);
+    signal.addEventListener("abort", abort, { once: true });
+    void start().then((queued) => {
+      if (queued) check(state());
+      else accepted.resolve(false);
+    }, accepted.reject);
+    return accepted.promise.finally(() => {
+      listeners.delete(check);
+      signal.removeEventListener("abort", abort);
+    });
+  }
+
   return {
     state,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    start() {
-      if (starting) return starting;
-      const mine = begin();
-      starting = mine;
-      const settled = () => {
-        if (starting === mine) starting = undefined;
-      };
-      mine.then(settled, settled);
-      return mine;
-    },
+    start,
+    startAndWait,
     stop() {
       // Said before the lease ends, so the tabs behind this one leave instead of taking over.
       lease?.announce(DOWN);

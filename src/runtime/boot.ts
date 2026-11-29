@@ -9,7 +9,7 @@ import type { PreviewServer as PreviewBackend } from "waffle/browser/preview";
 import { PROJECT_ROOT, storageName } from "../workspace/paths";
 import { runtimeAssets } from "./assets";
 import { bootUntilHandedOver } from "./handover";
-import { createRuntimeFetch } from "./release-fetch";
+import { rewriteGitHubReleaseTarballUrl } from "./release-fetch";
 import { TAB_POLICY } from "./tab-policy";
 
 /**
@@ -105,7 +105,7 @@ async function installPrograms(runtime: Runtime, ports: PortListener | undefined
     notificationWorkerUrl: runtimeAssets.bunNotificationWorker,
     engine: "browser",
     asset: runtimeAssets.bunGuest,
-    network: { ...ports, fetch: createRuntimeFetch() },
+    network: { ...ports, rewritePackageUrl: rewriteGitHubReleaseTarballUrl },
   });
   const base = installBase(runtime, { launcher: programLauncher(runtimeAssets.programWorker) });
   const shell = installShellCommands(runtime, {

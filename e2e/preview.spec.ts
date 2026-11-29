@@ -365,6 +365,23 @@ test("the Bun.serve + bun:sqlite starter starts automatically and renders", asyn
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 });
 
+test("a starter retries first-open after the dev terminal fails before accepting the job", async ({
+  page,
+}) => {
+  const shell = "**/guests/**/shell-engine.wasm";
+  await page.route(shell, (route) => route.fulfill({ status: 503 }));
+  await page.goto("/");
+  await page.getByTestId("template-bun-sqlite").click();
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
+  await expect(page.getByTestId("preview-task-output")).toContainText(/shell|wasm|503/i);
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+
+  await page.unroute(shell);
+  await page.reload();
+  await expect(frame(page).getByRole("heading")).toHaveText("Bun.serve + bun:sqlite");
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
+});
+
 test("the Vite + React starter starts automatically before opening Preview on a phone", async ({ page }) => {
   test.setTimeout(900_000);
   const patient = { timeout: 600_000 };

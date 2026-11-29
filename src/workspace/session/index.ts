@@ -13,7 +13,7 @@ import { hydrateWorkspaceName, type HydrateWorkspaceNameDeps } from "../hint";
 import { tearDownAll } from "../lifecycle";
 import { PROJECT_ROOT } from "../paths";
 import { withServerEnv } from "./shell-env";
-import { runFirstOpenPlan } from "./first-open";
+import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
 
 const metaDecoder = new TextDecoder();
 
@@ -68,10 +68,18 @@ function bootWorkspaceNameDeps(
   };
 }
 
+async function runFirstInstall(terminals: TerminalStore, signal: AbortSignal): Promise<FirstOpenOutcome> {
+  terminals.requestReveal();
+  const tabId = terminals.create({ title: "dev", named: true });
+  const terminal = await terminals.waitForHandle(tabId, signal);
+  if (!terminal.ok || signal.aborted || terminals.handle(tabId) !== terminal.handle) return "retry";
+  const exit = await terminal.handle.submit("bun install");
+  return exit === 0 ? "accepted" : "retry";
+}
+
 export interface WorkspaceSession extends WorkspaceRuntime {
   readonly files: FileService;
   readonly preview: PreviewTransport;
-  /** Terminal tabs; `terminals.create({ run })` opens a shell that runs a command. */
   readonly terminals: TerminalStore;
   readonly devServer: DevServer;
   /** Status bar items other slices fill (`STATUS_SLOT` in slots.ts). */
@@ -152,11 +160,10 @@ export async function openWorkspace(
   const devServer = createDevServer({ id, runtime: booted.runtime, shell, files, preview, terminals });
   const { signal } = lifecycle;
   if (!moved) terminals.create();
-  const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, (plan) => {
-    if (plan.dev) return devServer.start();
-    if (!plan.install) return;
-    terminals.requestReveal();
-    terminals.create({ title: "dev", named: true, run: "bun install" });
+  const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, async (plan) => {
+    if (plan.dev) return (await devServer.startAndWait(signal)) ? "accepted" : "retry";
+    if (!plan.install) return "retry";
+    return runFirstInstall(terminals, signal);
   }).catch((error: unknown) => {
     if (!signal.aborted) console.error("Workspace startup failed", error);
   });

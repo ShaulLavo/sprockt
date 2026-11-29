@@ -21,8 +21,6 @@ export interface NewTerminal {
   readonly title?: string;
   /** Keep `title` pinned instead of letting OSC shell title sequences replace it. */
   readonly named?: boolean;
-  /** A command the shell runs as soon as its first prompt appears. */
-  readonly run?: string;
   /** `split` opens the tab to the right of the shown one. */
   readonly placement?: "tab" | "split";
 }
@@ -65,8 +63,6 @@ export interface TerminalStore {
   shutdown(): Promise<void>;
 
   // Called by the tab's own view.
-  /** Takes the tab's startup command, once. */
-  takeCommand(id: string): string | undefined;
   attach(id: string, handle: TerminalHandle | undefined): void;
   emitOutput(id: string, bytes: Uint8Array): void;
   setState(id: string, state: SessionState, detail?: string): void;
@@ -78,7 +74,6 @@ export function createTerminalStore(): TerminalStore {
   const [states, setStates] = createSignal<Readonly<Record<string, SessionState>>>({});
   const handles = new Map<string, TerminalHandle>();
   const failureMessages = new Map<string, string>();
-  const commands = new Map<string, string>();
   const handleWaiters = new Map<string, Set<(result: TerminalWaitResult) => void>>();
   const outputListeners = new Map<string, Set<(bytes: Uint8Array) => void>>();
   const revealListeners = new Set<() => void>();
@@ -97,7 +92,6 @@ export function createTerminalStore(): TerminalStore {
     if (stopped) return "";
     counter += 1;
     const id = `t${counter}`;
-    if (options.run) commands.set(id, options.run);
     setTabs((state) => addTab(state, id, options.title, options.placement, options.named));
     return id;
   }
@@ -107,7 +101,6 @@ export function createTerminalStore(): TerminalStore {
     stateOf: (id) => states()[id] ?? "starting",
     create,
     close(id) {
-      commands.delete(id);
       handles.delete(id);
       failureMessages.delete(id);
       resolveWaiters(id, { ok: false, reason: "closed" });
@@ -190,17 +183,11 @@ export function createTerminalStore(): TerminalStore {
       }
       handles.clear();
       failureMessages.clear();
-      commands.clear();
       outputListeners.clear();
       // Unmounting the views aborts shells that are still starting and frees their screens.
       setTabs(NO_TABS);
       setStates({});
       await Promise.allSettled(running);
-    },
-    takeCommand(id) {
-      const command = commands.get(id);
-      commands.delete(id);
-      return command;
     },
     attach(id, handle) {
       if (handle) {

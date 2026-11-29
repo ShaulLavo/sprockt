@@ -416,3 +416,41 @@ test("a successor tab sees the owner's targetId and receives it on lease takeove
   expect(second.processes).toHaveLength(1);
   expect(second.line.state().owned).toBe(true);
 });
+
+test("first-open acceptance waits for the process and can be observed by a peer", async () => {
+  const openTab = browser();
+  const [owner, peer] = [openTab("owner"), openTab("peer")];
+  const shell = Promise.withResolvers<void>();
+  owner.ready = shell.promise;
+  const signal = new AbortController().signal;
+  let accepted = false;
+  const start = owner.line.startAndWait(signal).then((result) => {
+    accepted = result;
+    return result;
+  });
+  await settle();
+  expect(owner.spawns).toBe(1);
+  expect(accepted).toBe(false);
+
+  const joined = peer.line.startAndWait(signal);
+  shell.resolve();
+  expect(await start).toBe(true);
+  expect(await joined).toBe(true);
+  expect(peer.spawns).toBe(0);
+});
+
+test("closing a first-open waiter does not wait for command discovery", async () => {
+  const owner = browser()("owner");
+  const discovery = Promise.withResolvers<void>();
+  owner.looking = discovery.promise;
+  const controller = new AbortController();
+  const attempt = owner.line.startAndWait(controller.signal);
+  await settle();
+  expect(owner.lookups).toBe(1);
+  controller.abort();
+  expect(await attempt).toBe(false);
+  owner.line.stop();
+  discovery.resolve();
+  await settle();
+  expect(owner.spawns).toBe(0);
+});

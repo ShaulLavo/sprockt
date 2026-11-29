@@ -7,7 +7,7 @@ function stubHandle(): TerminalHandle {
     lines: () => [],
     size: () => ({ screen: { columns: 80, rows: 24 }, shell: { columns: 80, rows: 24 } }),
     focus: () => {},
-    submit: async () => {},
+    submit: async () => 0,
     input: () => {},
     interrupt: () => {},
     isRunning: () => false,

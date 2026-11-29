@@ -10,7 +10,7 @@ import type { Runtime } from "waffle";
 import type { EditorHostContext, EditorPluginSet } from "../editor/plugins";
 import { watchFilesystemEvents, type WatchUpdate } from "../files/watch";
 import { STATUS_SLOT, type StatusItem } from "../workspace/session/slots";
-import { createGuestLanguageServerPlugin, disposeLanguageServers } from "./glue";
+import { createGuestLanguageServerPlugin } from "./glue";
 import {
   checkForScripts,
   declaredPackages,
@@ -176,7 +176,7 @@ export async function typescriptPlugins(context: EditorHostContext): Promise<Edi
   // The editor closed meanwhile: mount nothing, start nothing.
   if (signal.aborted) return { plugins: [] };
   const watched = watchProjectFiles(runtime, projectRoot);
-  const plugin = createGuestLanguageServerPlugin(runtime, "typescript", server, {
+  const languageServer = createGuestLanguageServerPlugin(runtime, "typescript", server, {
     // LSP positions are 0-based; the editor's are 1-based.
     openFile: (path, range) =>
       context.openFile(path, { line: range.start.line + 1, column: range.start.character + 1 }),
@@ -184,11 +184,11 @@ export async function typescriptPlugins(context: EditorHostContext): Promise<Edi
     onStart: watched.started,
   });
   return {
-    plugins: [plugin],
+    plugins: [languageServer.plugin],
     dispose() {
       watched.stop();
       // Stop the server now, not after the pool's idle grace: its runtime is going away.
-      disposeLanguageServers();
+      languageServer.dispose();
     },
   };
 }

@@ -37,3 +37,5 @@ Confirm:
 - Vite 8 switches to Rolldown native bindings, which crash on WASI `wasm32` and iOS Safari (`Unsupported architecture on Linux: wasm32`). All Vite starters must remain on patched Vite 7 (`vite@7.3.8`, `@vitejs/plugin-react@5.2.0`), enforced by `src/templates/catalog.test.ts`.
 - Astro must keep `ASTRO_TELEMETRY_DISABLED=1` in its `dev` and `build` scripts so telemetry requests do not fail CORS under COEP.
 - A workspace reload does not auto-start the dev server again (`e2e/preview.spec.ts` asserts `preview-start` is visible after `page.reload()`). Opening a workbench without verifying that the auto-started server actually listens and renders does not verify starter execution; run `starter-dev-server` when touching templates, runtime boot, first-open startup, or preview plumbing.
+
+A starter retains its first-open plan when the shell fails before accepting the command. The Playwright case in `e2e/preview.spec.ts` blocks the shell guest, observes the task failure, then reloads and waits for the preview to start automatically.

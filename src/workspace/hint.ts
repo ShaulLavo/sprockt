@@ -226,6 +226,7 @@ function createWorkspaceLock(suffix: string) {
 
 /** Serializes metadata read-modify-write per workspace within this tab and across attached tabs. */
 export const withWorkspaceMetaLock = createWorkspaceLock("meta-name");
+export const withFirstOpenLock = createWorkspaceLock("first-open");
 
 /**
  * Merges disk metadata read on the landing page with an existing browser hint, preserving a

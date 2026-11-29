@@ -16,8 +16,8 @@ export interface TerminalHandle {
   /** The screen's size and the size the shell was last told, for tests and diagnostics. */
   size(): { readonly screen: TerminalSize; readonly shell: TerminalSize };
   focus(): void;
-  /** Types a command line and presses Enter, replacing anything half typed. */
-  submit(command: string): Promise<void>;
+  /** Replaces the current draft, reports foreground execution, and resolves with the shell exit status. */
+  submit(command: string, onStart?: () => void): Promise<number>;
   /** Sends raw input, as if typed. */
   input(data: string): void;
   /** Sends Ctrl+C to the foreground job in this shell. */
