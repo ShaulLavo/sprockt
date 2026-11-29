@@ -86,7 +86,7 @@ Every run creates `<OS temp>/sprockt-evidence/<stamp>-<verb>-<label>/` (override
 Proof standards:
 
 - Drive the real user path (wait for first-open auto-start on fresh starters and imports, reload the preview, tap real tabs, edit real files). Do not trust "it compiles" or a workbench-open-only check.
-- Remember the reload boundary: starter and import plans run once per workspace in `WorkspaceSession` (`pendingImport` is cleared when consumed). Reloading the workspace tab requires clicking **Start dev server** manually, while clicking preview reload (`wb-preview-reload`) reloads the iframe and keeps the server running.
+- Remember the reload boundary: the workspace clears its first-open plan after the dev command starts or an install-only command succeeds. An interrupted startup retries on the next workspace open. After acceptance, reload the preview with `wb-preview-reload` to keep the server running. Reloading the workspace then requires clicking **Start dev server** manually.
 - Open captured screenshots with `read_file` and inspect them visually. A screenshot nobody looked at is not evidence.
 - When testing on iOS Simulator (iPhone Safari), use the T3 `device_*` tools and `agent-device` CLI against the live preview URL in addition to Playwright WebKit.
 

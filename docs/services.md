@@ -3,13 +3,13 @@
 These modules have no UI code. Each takes plain data or a `ProjectFs` (`src/lib/fs/types.ts`), so
 none depends on React or on Waffle directly.
 
-| Module                | Entry points                                                                                       |
-| --------------------- | -------------------------------------------------------------------------------------------------- |
-| `src/lib/fs`          | `ProjectFs`, `FileEntry`, `MemoryFs`, `collectFiles`, `writeFiles`                                 |
-| `src/lib/zip`         | `createZip`, `createZipBlob`, `zipWorkspace`, `crc32`                                              |
-| `src/importer/github` | `parseGitHubSource`, `importGitHubRepo`, `fetchRepoInfo`, `readTar`                                |
-| `src/importer/detect` | `detectProject`, `detectProjectInFs`                                                               |
-| `src/share`           | `encodeShareFragment`, `decodeShareFragment`, `diffSnapshot`, `applySnapshot`, `forkFromGitHubUrl` |
+| Module                | Entry points                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `src/lib/fs`          | `ProjectFs`, `FileEntry`, `MemoryFs`, `collectFiles`, `writeFiles`                                   |
+| `src/lib/zip`         | `createZip`, `createZipBlob`, `zipWorkspace`, `crc32`                                                |
+| `src/importer/github` | `parseGitHubSource`, `importGitHubRepo`, `fetchRepoInfo`, `readTar`                                  |
+| `src/importer/detect` | `detectProject`, `detectProjectInFs`                                                                 |
+| `src/share`           | `encodeShareFragment`, `decodeShareFragment`, `createShareLink`, `restoreShare`, `forkFromGitHubUrl` |
 
 ## `ProjectFs` and Waffle
 
