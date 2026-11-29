@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { FileService } from "../files/service";
 import { useValue } from "../lib/react";
 import type { Accessor } from "../lib/reactive";
-import { fill, SEARCH_COPY } from "./copy";
+import { projectSearchSummaryText, SEARCH_COPY } from "./copy";
 import { ChevronIcon, CloseIcon, FileIcon, SearchIcon } from "./icons";
 import { searchProject, type FileMatches, type ProjectSearchSummary } from "./project";
 import type { LineMatch } from "./text";
@@ -92,16 +92,10 @@ function FileGroup(props: { result: FileMatches; onOpen: SearchPanelProps["onOpe
   );
 }
 
-function summaryText(status: Status, fileCount: number): string {
-  if (status.kind === "invalid") return status.message;
-  if (status.kind === "failed") return fill(SEARCH_COPY.searchFailed, { message: status.message });
+function summaryText(status: Status): string {
   if (status.kind === "running") return SEARCH_COPY.searching;
-  if (status.kind !== "done") return "";
-  if (status.matches === 0) return SEARCH_COPY.noSearchResults;
-  if (status.truncated) return fill(SEARCH_COPY.truncated, { matches: status.matches });
-  if (status.matches === 1) return SEARCH_COPY.resultOneInOne;
-  if (fileCount === 1) return fill(SEARCH_COPY.resultManyInOne, { matches: status.matches });
-  return fill(SEARCH_COPY.resultCount, { matches: status.matches, files: fileCount });
+  if (status.kind === "idle") return "";
+  return projectSearchSummaryText(status);
 }
 
 async function finish(
@@ -132,15 +126,18 @@ export function SearchPanel(props: SearchPanelProps) {
   const input = useRef<HTMLInputElement>(null);
   const running = useRef<AbortController>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const typed = useRef(false);
 
   function run(): void {
     clearTimeout(timer.current);
     running.current?.abort();
+    setResults([]);
+    if (!text) {
+      running.current = undefined;
+      setStatus({ kind: "idle" });
+      return;
+    }
     const lifetime = new AbortController();
     running.current = lifetime;
-    setResults([]);
-    if (!text) return void setStatus({ kind: "idle" });
     setStatus({ kind: "running" });
     // Files arrive faster than frames; gather them and paint once per frame.
     let batch: FileMatches[] = [];
@@ -166,28 +163,21 @@ export function SearchPanel(props: SearchPanelProps) {
     void finish(lifetime, searchProject(props.files, request), flush, matcher, setStatus);
   }
 
-  // Not on mount: only a change to the query or its options searches again.
   useEffect(() => {
-    if (!typed.current) {
-      typed.current = true;
+    if (!text) {
+      if (running.current) run();
       return;
     }
-    clearTimeout(timer.current);
-    timer.current = setTimeout(run, DEBOUNCE_MS);
-    // `run` reads this render's query, which is what these dependencies cover.
-  }, [text, caseSensitive, wholeWord, regex, include, exclude]);
+    const scheduled = setTimeout(run, DEBOUNCE_MS);
+    timer.current = scheduled;
+    return () => clearTimeout(scheduled);
+  }, [props.files, text, caseSensitive, wholeWord, regex, include, exclude]);
 
   useEffect(() => {
     queueMicrotask(() => input.current?.select());
   }, [focusRequest]);
 
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-      running.current?.abort();
-    },
-    [],
-  );
+  useEffect(() => () => running.current?.abort(), []);
 
   const onFieldKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") run();
@@ -266,7 +256,7 @@ export function SearchPanel(props: SearchPanelProps) {
         data-testid="search-summary"
         aria-live="polite"
       >
-        {summaryText(status, results.length)}
+        {summaryText(status)}
       </p>
       <ul className="search-results">
         {results.map((result) => (
