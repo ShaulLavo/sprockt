@@ -10,6 +10,7 @@
 @import "@fontsource-variable/schibsted-grotesk/wght.css";
 @import "@fontsource-variable/jetbrains-mono/wght.css";
 @import "@fontsource-variable/jetbrains-mono/wght-italic.css";
+@import "./workbench/theme.css";
 
 :root {
   color-scheme: light dark;
@@ -102,20 +103,6 @@
   --syn-operator: light-dark(#5c616b, #8893a6);
   --syn-comment: light-dark(#616772, #7d899d);
   --syn-comment-style: italic;
-
-  /* ── Workbench editor token bridge (canonical --wb-* names) ── */
-  --wb-warn: var(--warn);
-  --wb-syn-text: var(--syn-text);
-  --wb-syn-comment: var(--syn-comment);
-  --wb-syn-keyword: var(--syn-keyword);
-  --wb-syn-string: var(--syn-string);
-  --wb-syn-number: var(--syn-number);
-  --wb-syn-function: var(--syn-function);
-  --wb-syn-type: var(--syn-type);
-  --wb-syn-attr: var(--syn-attr);
-  --wb-syn-variable: var(--syn-text);
-  --wb-syn-property: var(--syn-property);
-  --wb-syn-punct: var(--syn-punct);
 
   /* ── Terminal (ANSI) ── */
   --ansi-fg: light-dark(#181b20, #dce3ed);
@@ -248,25 +235,6 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-}
-
-/* Override workbench default syntax and warning tokens on themed workbench scopes too. */
-@layer workbench-app {
-  [data-wb-theme="sprockt"],
-  [data-wb-theme-scope] {
-    --wb-warn: var(--warn);
-    --wb-syn-text: var(--syn-text);
-    --wb-syn-comment: var(--syn-comment);
-    --wb-syn-keyword: var(--syn-keyword);
-    --wb-syn-string: var(--syn-string);
-    --wb-syn-number: var(--syn-number);
-    --wb-syn-function: var(--syn-function);
-    --wb-syn-type: var(--syn-type);
-    --wb-syn-attr: var(--syn-attr);
-    --wb-syn-variable: var(--syn-text);
-    --wb-syn-property: var(--syn-property);
-    --wb-syn-punct: var(--syn-punct);
-  }
 }
 
 /* Multicolor tab tone assignments (shared by editor tabs, terminal tabs and the landing demo). */

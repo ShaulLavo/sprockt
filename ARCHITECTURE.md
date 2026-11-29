@@ -195,7 +195,7 @@ Because startup runs on `WorkspaceSession`, starters and imports install depende
 | `bash-web`                                                                     | 0.0.114           | npm                                                                   |
 | `bun-wasm`                                                                     | commit `05e05042` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
 | `@shaulavo/hotkeys`                                                            | 0.0.5             | npm                                                                   |
-| `@shaulavo/workbench`                                                          | 0.1.23            | npm                                                                   |
+| `@shaulavo/workbench`                                                          | 0.1.24            | npm                                                                   |
 | `ghostty-webgpu`                                                               | 0.3.35            | npm                                                                   |
 | `@singapore-editor/core`, `/diff`, `/react`, `/find`, `/gutters`, `/plugin-ui` | 0.2.15            | npm                                                                   |
 | `@singapore-editor/highlighting`, `/tree-sitter-languages`                     | 0.2.19            | npm (Tree-sitter grammars load per language, on first use)            |
