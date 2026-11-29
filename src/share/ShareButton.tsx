@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { WorkspaceSession } from "../workspace/session";
 import { COPY } from "../importer/copy";
-import { prepareShare, sessionShareSource } from "./share-workspace";
+import { prepareShare } from "./share-workspace";
 import "./share.css";
 
 type ShareState =
@@ -21,15 +21,15 @@ async function copy(text: string): Promise<boolean> {
 }
 
 /**
- * The workbench's Share control. It makes a link holding the workspace's changes, copies it, and
+ * The workbench's Share control. It makes a link holding the workspace's files, copies it, and
  * shows it. The workbench header places it with one line: `<ShareButton session={session} />`.
  */
-export function ShareButton(props: { session: Pick<WorkspaceSession, "files" | "runtime"> }) {
+export function ShareButton(props: { session: Pick<WorkspaceSession, "files"> }) {
   const [state, setState] = useState<ShareState>({ kind: "idle" });
 
   async function share(): Promise<void> {
     setState({ kind: "busy" });
-    const outcome = await prepareShare(sessionShareSource(props.session), location.origin);
+    const outcome = await prepareShare(props.session.files, location.origin);
     if (outcome.kind === "error") {
       setState(outcome);
       return;

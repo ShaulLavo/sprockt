@@ -232,20 +232,17 @@ test("a damaged share link says so", async ({ page }) => {
   await expect(page.getByTestId("share-error")).toHaveText("This share link is damaged or incomplete.");
 });
 
-test("a new fragment on the share page replaces the damaged one", async ({ page }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
-  if (!encoded.ok) throw new Error("the fixture fits in a link");
+test("a link in the original production format replaces a damaged fragment", async ({ page }) => {
+  const fragment =
+    "share=q1YqUbJSSspJzMtW0lFKU7KKjlbKSM3JydcrqShR0lHKyIzJU4rViVZKysxLLKrUS0kEiToG6Doq6RjGxtYCAA";
   await page.goto("/s#share=not-a-real-link");
   await expect(page.getByTestId("share-error")).toBeVisible();
-  await page.evaluate((fragment) => {
-    location.hash = fragment;
-  }, encoded.fragment);
+  await page.evaluate((hash) => {
+    location.hash = hash;
+  }, fragment);
   await expectWorkspace(page);
   await expect(page.getByTestId("file-tree")).toContainText("hello.txt");
+  expect(await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("hello.txt"))).toBe("hi\n");
 });
 
 test("when a workspace cannot start, the boot error shows and nothing throws", async ({
@@ -710,11 +707,7 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
 test("cancelling a share restore after IndexedDB opens still persists the incomplete marker for landing cleanup", async ({
   page,
 }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
+  const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
   await page.addInitScript(() => {
@@ -869,11 +862,7 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
 test("a cancelled share restore settling during a failing starter Retry still refreshes on landing", async ({
   page,
 }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
+  const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
   await page.addInitScript(() => {

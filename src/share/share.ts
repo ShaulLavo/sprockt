@@ -1,6 +1,5 @@
 import { normalizePath } from "../lib/fs/path.ts";
-import { compareEntryPaths } from "../lib/fs/entries.ts";
-import { DEFAULT_FILE_MODE, type FileEntry } from "../lib/fs/types.ts";
+import type { FileEntry } from "../lib/fs/types.ts";
 import { githubImportPath } from "../importer/github/source.ts";
 import {
   ByteLimitError,
@@ -12,24 +11,16 @@ import {
   toBase64Url,
 } from "../lib/bytes.ts";
 
-/**
- * A workspace small enough to live in a link: the template it started from,
- * plus the files changed or added since, and the template files deleted.
- */
-export interface ShareSnapshot {
-  readonly templateId: string;
-  readonly files: readonly FileEntry[];
-  readonly deleted: readonly string[];
-}
+export type ShareFile = Pick<FileEntry, "path" | "bytes">;
 
 export type EncodeShareResult =
   | { readonly ok: true; readonly fragment: string }
   | { readonly ok: false; readonly reason: "too-big"; readonly length: number; readonly maxLength: number }
-  /** A file or deleted path that is not a clean workspace-relative path (`./a`, `../a`, `/a`, `""`). */
+  /** A file path that is not a clean workspace-relative path. */
   | { readonly ok: false; readonly reason: "invalid-path"; readonly path: string };
 
 export type DecodeShareResult =
-  | { readonly ok: true; readonly snapshot: ShareSnapshot }
+  | { readonly ok: true; readonly files: readonly ShareFile[] }
   | { readonly ok: false; readonly error: string };
 
 export interface ShareOptions {
@@ -37,8 +28,7 @@ export interface ShareOptions {
   readonly maxLength?: number;
 }
 
-/** The fragment key: links look like `https://sprockt.dev/#share=<data>`. */
-export const SHARE_KEY = "share";
+const SHARE_KEY = "share";
 export const DEFAULT_SHARE_MAX_LENGTH = 16 * 1024;
 /** The longest fragment the decoder reads. `maxLength` above this is clamped, so every link we make decodes. */
 export const MAX_SHARE_FRAGMENT_LENGTH = 1024 * 1024;
@@ -46,11 +36,13 @@ export const MAX_SHARE_FRAGMENT_LENGTH = 1024 * 1024;
 const MAX_DECODED_BYTES = 8 * 1024 * 1024;
 const DAMAGED: DecodeShareResult = { ok: false, error: "This share link is damaged." };
 
-/** Compact wire form: `[path, text]` for UTF-8 files, `[path, base64url, 1]` for binary, mode last when not 0o644. */
+// Production has always used the blank marker and included every file.
+const BLANK_BASE = "blank";
+type EncodedFile = readonly [path: string, text: string] | readonly [path: string, base64: string, 1];
+
 interface Payload {
-  readonly t: string;
-  readonly f: readonly (readonly [string, string, number?, number?])[];
-  readonly d?: readonly string[];
+  readonly t: typeof BLANK_BASE;
+  readonly f: readonly EncodedFile[];
 }
 
 /**
@@ -58,20 +50,13 @@ interface Payload {
  * that it is too big to share as a link.
  */
 export async function encodeShareFragment(
-  snapshot: ShareSnapshot,
+  files: readonly ShareFile[],
   options: ShareOptions = {},
 ): Promise<EncodeShareResult> {
   const maxLength = Math.min(options.maxLength ?? DEFAULT_SHARE_MAX_LENGTH, MAX_SHARE_FRAGMENT_LENGTH);
-  const badPath = snapshot.files
-    .map((entry) => entry.path)
-    .concat(snapshot.deleted)
-    .find((path) => !isCleanPath(path));
+  const badPath = files.find((file) => !isCleanPath(file.path))?.path;
   if (badPath !== undefined) return { ok: false, reason: "invalid-path", path: badPath };
-  const payload: Payload = {
-    t: snapshot.templateId,
-    f: snapshot.files.map(encodeFile),
-    ...(snapshot.deleted.length > 0 ? { d: snapshot.deleted } : {}),
-  };
+  const payload: Payload = { t: BLANK_BASE, f: files.map(encodeFile) };
   const json = textEncoder.encode(JSON.stringify(payload));
   // The decoder refuses payloads over this size, so check before compressing: a highly
   // repetitive workspace can compress into a short link that would never open.
@@ -89,12 +74,9 @@ function isCleanPath(path: string): boolean {
   return path !== "" && normalizePath(path) === path;
 }
 
-function encodeFile(entry: FileEntry): readonly [string, string, number?, number?] {
-  const mode = entry.mode ?? DEFAULT_FILE_MODE;
-  const text = decodeUtf8(entry.bytes);
-  const [content, binary] = text === undefined ? [toBase64Url(entry.bytes), 1] : [text, 0];
-  if (mode !== DEFAULT_FILE_MODE) return [entry.path, content, binary, mode];
-  return binary ? [entry.path, content, binary] : [entry.path, content];
+function encodeFile({ path, bytes }: ShareFile): EncodedFile {
+  const text = decodeUtf8(bytes);
+  return text === undefined ? [path, toBase64Url(bytes), 1] : [path, text];
 }
 
 /** Decodes a fragment from `encodeShareFragment`. Accepts it with or without `#`, or a whole URL. */
@@ -133,21 +115,17 @@ async function inflate(compressed: Uint8Array): Promise<string | DecodeShareResu
 function parsePayload(json: string): DecodeShareResult {
   const payload = parseJson(json);
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return DAMAGED;
-  const { t, f, d = [] } = payload as Record<string, unknown>;
-  if (typeof t !== "string" || !Array.isArray(f) || !Array.isArray(d)) return DAMAGED;
-  const files = f.map(decodeFile);
-  const deleted = d.map((path: unknown) =>
-    typeof path === "string" && isCleanPath(path) ? path : undefined,
-  );
-  if (files.includes(undefined) || deleted.includes(undefined)) return DAMAGED;
-  return {
-    ok: true,
-    snapshot: {
-      templateId: t,
-      files: files.filter((file): file is FileEntry => file !== undefined),
-      deleted: deleted.filter((path): path is string => path !== undefined),
-    },
-  };
+  if (!("t" in payload) || payload.t !== BLANK_BASE || !("f" in payload) || !Array.isArray(payload.f)) {
+    return DAMAGED;
+  }
+  if ("d" in payload) return DAMAGED;
+  const files: ShareFile[] = [];
+  for (const item of payload.f) {
+    const file = decodeFile(item);
+    if (!file) return DAMAGED;
+    files.push(file);
+  }
+  return { ok: true, files };
 }
 
 function parseJson(json: string): unknown {
@@ -158,47 +136,14 @@ function parseJson(json: string): unknown {
   }
 }
 
-function decodeFile(item: unknown): FileEntry | undefined {
-  if (!Array.isArray(item) || item.length < 2 || item.length > 4) return undefined;
-  const [path, content, binary = 0, mode = DEFAULT_FILE_MODE] = item as unknown[];
+function decodeFile(item: unknown): ShareFile | undefined {
+  if (!Array.isArray(item) || item.length < 2 || item.length > 3) return undefined;
+  const [path, content, binary]: readonly unknown[] = item;
   if (typeof path !== "string" || !isCleanPath(path) || typeof content !== "string") return undefined;
-  if (
-    (binary !== 0 && binary !== 1) ||
-    !Number.isInteger(mode) ||
-    (mode as number) < 0 ||
-    (mode as number) > 0o7777
-  ) {
-    return undefined;
-  }
-  const bytes = binary === 1 ? fromBase64Url(content) : textEncoder.encode(content);
-  return bytes ? { path, bytes, mode: mode as number } : undefined;
-}
-
-/** What changed between a template and the current workspace, as a share snapshot. */
-export function diffSnapshot(
-  templateId: string,
-  template: readonly FileEntry[],
-  current: readonly FileEntry[],
-): ShareSnapshot {
-  const base = new Map(template.map((entry) => [entry.path, entry]));
-  const currentPaths = new Set(current.map((entry) => entry.path));
-  const files = current.filter((entry) => !sameFile(base.get(entry.path), entry));
-  const deleted = template.filter((entry) => !currentPaths.has(entry.path)).map((entry) => entry.path);
-  return { templateId, files, deleted };
-}
-
-function sameFile(a: FileEntry | undefined, b: FileEntry): boolean {
-  if (!a || a.bytes.byteLength !== b.bytes.byteLength) return false;
-  if ((a.mode ?? DEFAULT_FILE_MODE) !== (b.mode ?? DEFAULT_FILE_MODE)) return false;
-  return a.bytes.every((byte, index) => byte === b.bytes[index]);
-}
-
-/** The template's files with the snapshot's changes applied, sorted by path. */
-export function applySnapshot(template: readonly FileEntry[], snapshot: ShareSnapshot): FileEntry[] {
-  const files = new Map(template.map((entry) => [entry.path, entry]));
-  for (const path of snapshot.deleted) files.delete(path);
-  for (const entry of snapshot.files) files.set(entry.path, entry);
-  return Array.from(files.values()).sort(compareEntryPaths);
+  if (item.length === 2) return { path, bytes: textEncoder.encode(content) };
+  if (binary !== 1) return undefined;
+  const bytes = fromBase64Url(content);
+  return bytes ? { path, bytes } : undefined;
 }
 
 /** A link that imports (forks) a GitHub repository into a new workspace. */
