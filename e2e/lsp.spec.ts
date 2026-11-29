@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { findTemplate } from "../src/templates/catalog";
-import { editorText, expect, newWorkspace, test } from "./helpers";
+import { editorText, expect, newWorkspace, openFile, test, writeFile } from "./helpers";
 
 // TypeScript IntelliSense end to end: the tsrs language server runs on the workspace's Waffle
 // runtime and the editor shows what it answers. Everything is driven the way a person would:
@@ -138,6 +138,19 @@ const syntaxRanges = (page: Page) =>
     }
     return texts;
   });
+
+test("the editor highlights SCSS mixins, variables and nested selectors", async ({ page }) => {
+  await newWorkspace(page);
+  await writeFile(
+    page,
+    "styles.scss",
+    "$accent: #789;\n@mixin card {\n  &:hover { color: $accent; }\n}\n.panel { @include card; }\n",
+  );
+  await openFile(page, "styles.scss");
+  await expect
+    .poll(() => syntaxRanges(page))
+    .toEqual(expect.arrayContaining(["$accent", "@mixin", "@include", "hover"]));
+});
 
 const completionLabels = (page: Page) =>
   page.evaluate(() =>

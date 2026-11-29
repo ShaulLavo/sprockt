@@ -7,7 +7,7 @@
 // reactive signals, not React state: the panes' own reactive code (presence, quick open, the
 // editor's "show what opened" effect) reads it, and components read it with `useValue`.
 import { memo, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { createMultiHotkeyHandler, detectPlatform } from "@shaulavo/hotkeys";
+import { createHotkeyRegistry, detectPlatform, type HotkeyRegistry } from "@shaulavo/hotkeys";
 import {
   FileIconSprite,
   useKeyboardInset,
@@ -151,6 +151,7 @@ function createFrame(workspaceId: string): FrameState {
 interface PaneScope {
   readonly editor: EditorStore;
   readonly explorerStore: EditorStore;
+  readonly shortcuts: HotkeyRegistry;
   readonly tabs: Accessor<number>;
   readonly slotRef: Readonly<Record<PhonePane, (element: HTMLElement | null) => void>>;
   measure(splitter: SplitterName): Room;
@@ -287,34 +288,26 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     }),
   );
 
-  // Workbench-wide pane shortcuts in capture phase so they work from every pane including the terminal,
-  // while leaving bare Ctrl+B and Ctrl+J with Ghostty on Linux/Windows so bash/readline keeps them.
-  const handleWorkbenchKey = createMultiHotkeyHandler({
-    "Mod+B": () => togglePane("explorer", "files"),
-    "Mod+J": () => togglePane("terminal", "terminal"),
-    "Control+`": () => togglePane("terminal", "terminal"),
-    "Mod+Shift+E": () => showOrFocus("files"),
-    "Mod+1": () => showOrFocus("code"),
-    "Mod+2": () => showOrFocus("preview"),
-    "Mod+3": () => showOrFocus("terminal"),
-  });
-  const onWorkbenchKeyDown = (event: KeyboardEvent) => {
-    const key = event.key.toLowerCase();
-    const isShellCtrlChord =
+  // Capture workbench shortcuts before pane input handlers. Keep Ctrl+B and Ctrl+J for the shell.
+  const shortcuts = createHotkeyRegistry({ capture: true });
+  onCleanup(shortcuts.dispose);
+  const toggleOutsideShell = (splitter: SplitterName, slot: PhonePane) => (event: KeyboardEvent) => {
+    if (
       !mac &&
-      event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.shiftKey &&
-      (key === "b" || key === "j");
-    const inTerminal =
       event.target instanceof Element &&
-      event.target.closest(".wb-terminal-view, [data-slot='terminal']") !== null;
-    if (isShellCtrlChord && inTerminal) return;
-    handleWorkbenchKey(event);
+      event.target.closest(".wb-terminal-view, [data-slot='terminal']")
+    ) {
+      return false;
+    }
+    togglePane(splitter, slot);
   };
-  window.addEventListener("keydown", onWorkbenchKeyDown, true);
-  onCleanup(() => window.removeEventListener("keydown", onWorkbenchKeyDown, true));
+  shortcuts.register("Mod+B", toggleOutsideShell("explorer", "files"));
+  shortcuts.register("Mod+J", toggleOutsideShell("terminal", "terminal"));
+  shortcuts.register("Control+`", () => togglePane("terminal", "terminal"));
+  shortcuts.register("Mod+Shift+E", () => showOrFocus("files"));
+  shortcuts.register("Mod+1", () => showOrFocus("code"));
+  shortcuts.register("Mod+2", () => showOrFocus("preview"));
+  shortcuts.register("Mod+3", () => showOrFocus("terminal"));
   createEffect(
     on(
       editor.active,
@@ -328,6 +321,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   return {
     editor,
     explorerStore,
+    shortcuts,
     tabs,
     slotRef: {
       files: slotRef("files"),
@@ -414,7 +408,7 @@ function PanesBody(props: { session: WorkspaceSession; frame: FrameState; panes:
       </div>
       {handle("explorer", ui.workbench.resizeExplorer, "files")}
       <div className="wb-slot wb-editor wb-card" {...slot("code")}>
-        <EditorPane store={panes.editor} />
+        <EditorPane store={panes.editor} shortcuts={panes.shortcuts} />
       </div>
       {handle("preview", ui.workbench.resizePreview, "preview")}
       <div className="wb-slot wb-preview wb-card" {...slot("preview")}>

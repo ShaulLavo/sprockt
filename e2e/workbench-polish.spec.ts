@@ -33,6 +33,12 @@ test("workbench hotkeys toggle panes and Mod+Shift+P opens command mode", async 
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
   await expect(page.locator("#wb-slot-terminal")).toBeVisible();
 
+  await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+j");
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-explorer", "open");
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
+
   await pressMod(page, "Mod+Shift+p");
   await expect(page.getByTestId("quick-open")).toBeVisible();
   await expect(page.getByTestId("quick-open").locator("input")).toHaveValue(">");
