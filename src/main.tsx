@@ -1,6 +1,4 @@
 import { createRoot } from "react-dom/client";
-import "@shaulavo/workbench/layers.css";
-import "@shaulavo/workbench/themes/sprockt.css";
 import { App } from "./app/App";
 import { registerLanguageServers } from "./lsp";
 import { retirePreviewsIfOff } from "./preview/startup";

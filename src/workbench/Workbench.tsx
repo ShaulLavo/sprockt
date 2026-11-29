@@ -553,7 +553,7 @@ function Frame(props: { frame: FrameState; children: ReactNode }) {
       ref={setRootEl}
       className={dragging ? "workbench is-dragging" : "workbench"}
       data-testid="workbench"
-      data-wb-theme="sprockt"
+      data-sprockt-theme=""
       data-wb-theme-scope=""
       data-keyboard-open={phone && keyboardOpen ? "true" : undefined}
       data-stage={stage}
