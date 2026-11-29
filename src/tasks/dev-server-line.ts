@@ -273,10 +273,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     };
     listeners.add(check);
     signal.addEventListener("abort", abort, { once: true });
-    void start().then((queued) => {
-      if (queued) check(state());
-      else accepted.resolve(false);
-    }, accepted.reject);
+    void start().then((queued) => (queued ? check(state()) : accepted.resolve(false)), accepted.reject);
     return accepted.promise.finally(() => {
       listeners.delete(check);
       signal.removeEventListener("abort", abort);

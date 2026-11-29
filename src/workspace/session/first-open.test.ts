@@ -11,6 +11,8 @@ import {
 } from "../metadata";
 import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
 
+const CREATED = "2026-11-29T06:00:00.000Z";
+
 const PLAN: ImportPlan = {
   install: { command: "bun", args: ["install"] },
   dev: { command: "bun", args: ["run", "dev"] },
@@ -18,7 +20,13 @@ const PLAN: ImportPlan = {
 };
 
 function workspace(id: string, extra: Partial<WorkspaceMeta> = {}) {
-  let text = serializeMeta({ name: "demo", created: "", pendingImport: PLAN, ...extra });
+  let text = serializeMeta({
+    name: "demo",
+    created: CREATED,
+    lastOpened: CREATED,
+    pendingImport: PLAN,
+    ...extra,
+  });
   const filesystem: MetaFilesystem = {
     readFile: async () => new TextEncoder().encode(text),
     writeFile: async (_path, value) => {
@@ -41,7 +49,11 @@ test("two sessions opening the same workspace hand over the plan once", async ()
   await Promise.all([runFirstOpenPlan(opened, run), runFirstOpenPlan({ ...opened }, run)]);
   await runFirstOpenPlan(opened, run);
   expect(seen).toEqual([PLAN]);
-  expect(await readMetaFile(opened.filesystem)).toEqual({ name: "demo", created: "" });
+  expect(await readMetaFile(opened.filesystem)).toEqual({
+    name: "demo",
+    created: CREATED,
+    lastOpened: CREATED,
+  });
 });
 
 test("closing while waiting for metadata leaves the plan for the next session", async () => {
@@ -113,7 +125,8 @@ test("a failed handoff leaves the plan and releases the lock before a later rena
   await expect(attempt).rejects.toThrow("startup failed");
   expect(await readMetaFile(opened.filesystem)).toEqual({
     name: "renamed",
-    created: "",
+    created: CREATED,
+    lastOpened: CREATED,
     pendingImport: PLAN,
   });
 });
