@@ -4,34 +4,28 @@ import { browserWorkspaceDeps, openUnlessCancelled } from "../importer/browser-d
 import { COPY } from "../importer/copy";
 import { importErrorMessage } from "../importer/messages";
 import { createWorkspaceWithFiles } from "../importer/new-workspace";
-import { templateDefaultName } from "../templates/metadata";
 import { packageJsonName } from "../workspace/workspace-meta";
 import { saveWorkspaceHint } from "../workspace/hint";
-import { BLANK_TEMPLATE } from "./templates";
 import { restoreShare } from "./share-workspace";
 import "../importer/importer.css";
 
 async function openShare(fragment: string, signal: AbortSignal): Promise<string | undefined> {
-  const restored = await restoreShare(fragment);
-  if (!restored.ok) return COPY.errors.shareLinkInvalid;
+  const files = await restoreShare(fragment);
+  if (!files) return COPY.errors.shareLinkInvalid;
   signal.throwIfAborted();
   const created = new Date().toISOString();
-  const derivedName =
-    packageJsonName(restored.files["package.json"]) ??
-    (restored.template !== BLANK_TEMPLATE ? templateDefaultName(restored.template) : undefined);
+  const derivedName = packageJsonName(files["package.json"]);
   const name = derivedName ?? COPY.share.sharedName;
   const defaultName = derivedName === undefined ? true : undefined;
-  const source = { kind: "share" as const, template: restored.template };
-  const template = restored.template === BLANK_TEMPLATE ? "blank" : restored.template;
+  const source = { kind: "share" as const, template: "blank" };
   const id = await createWorkspaceWithFiles(
-    restored.files,
+    files,
     {
       name,
       ...(defaultName ? { defaultName } : {}),
       created,
       lastOpened: created,
       source,
-      ...(restored.template === BLANK_TEMPLATE ? {} : { template: restored.template }),
     },
     browserWorkspaceDeps,
     { signal },
@@ -39,7 +33,7 @@ async function openShare(fragment: string, signal: AbortSignal): Promise<string 
   saveWorkspaceHint(id, {
     name,
     ...(defaultName ? { defaultName } : {}),
-    template,
+    template: "blank",
     created,
     lastOpened: created,
     source,
