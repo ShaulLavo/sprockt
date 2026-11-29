@@ -23,7 +23,9 @@ import {
 
 const META: WorkspaceMeta = {
   name: "demo",
+  template: "github",
   created: "2026-11-25T00:00:00.000Z",
+  lastOpened: "2026-11-25T00:00:00.000Z",
   source: { kind: "github", owner: "acme", repo: "demo", ref: "feature/x", subdir: "apps/web" },
 };
 

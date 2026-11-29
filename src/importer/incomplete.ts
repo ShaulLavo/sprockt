@@ -4,7 +4,7 @@
 // gets the marker, and the landing list shows the result through `IncompleteImport`.
 import { routePath } from "../routing/routes";
 import { storageName } from "../workspace/paths";
-import { INCOMPLETE, parseMeta, WORKSPACE_META_PATH, type WorkspaceMeta } from "../workspace/metadata";
+import { INCOMPLETE, readMetaFile, type WorkspaceMeta } from "../workspace/metadata";
 
 /** What `readIncomplete` needs from Waffle's idle workspace API (`openIdleWorkspace`). */
 export type OpenIdle = (selection: {
@@ -14,8 +14,6 @@ export type OpenIdle = (selection: {
   { readFile(path: string): Promise<Uint8Array | undefined>; close(): Promise<void> } | "busy" | "missing"
 >;
 
-const decoder = new TextDecoder();
-
 /**
  * The metadata of workspace `id` when its marker is still set, else `undefined`. Reads the
  * stored workspace without booting it; a workspace open in another tab reads as not incomplete.
@@ -24,8 +22,7 @@ export async function readIncomplete(id: string, openIdle: OpenIdle): Promise<Wo
   const idle = await openIdle({ mode: "fast", name: storageName(id) });
   if (idle === "busy" || idle === "missing") return undefined;
   try {
-    const bytes = await idle.readFile(WORKSPACE_META_PATH);
-    const meta = parseMeta(bytes && decoder.decode(bytes));
+    const meta = await readMetaFile(idle);
     return meta?.state === INCOMPLETE ? meta : undefined;
   } finally {
     await idle.close();

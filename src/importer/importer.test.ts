@@ -103,16 +103,18 @@ describe("import plan", () => {
 });
 
 describe("workspace metadata", () => {
-  test("round-trips and refuses anything without a name", () => {
+  test("round-trips valid metadata", () => {
     const meta: WorkspaceMeta = {
       name: "demo",
+      template: "github",
       created: "2026-11-25T00:00:00.000Z",
+      lastOpened: "2026-11-25T00:00:00.000Z",
       source: { kind: "github", owner: "a", repo: "demo", ref: "main", subdir: "" },
     };
     expect(parseMeta(serializeMeta(meta))).toEqual(meta);
     expect(parseMeta(undefined)).toBeUndefined();
     expect(parseMeta("[]")).toBeUndefined();
     expect(parseMeta("{")).toBeUndefined();
-    expect(parseMeta('{"name": 3}')).toBeUndefined();
+    expect(parseMeta('{"name": 3}')).toEqual({});
   });
 });

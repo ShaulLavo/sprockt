@@ -20,13 +20,11 @@ export interface IncompleteRowProps {
   readonly onRetryTemplate?: (meta: WorkspaceMeta) => Promise<void>;
 }
 
-const encoder = new TextEncoder();
-
 const lightweightOpenIdle: OpenIdle = async (selection) => {
   const { inspectIdleWorkspaceMeta } = await import("./storage-discovery");
   const outcome = await inspectIdleWorkspaceMeta(selection.name, WORKSPACE_META_PATH);
   if (outcome.status === "busy" || outcome.status === "missing") return outcome.status;
-  const bytes = outcome.rawMeta !== undefined ? encoder.encode(outcome.rawMeta) : undefined;
+  const bytes = outcome.rawMeta;
   return {
     async readFile(path: string): Promise<Uint8Array | undefined> {
       return path === WORKSPACE_META_PATH ? bytes : undefined;
@@ -116,7 +114,8 @@ export function IncompleteRow(props: IncompleteRowProps) {
   const href = retryPath(props.id, meta);
   const canRetryTemplate = !href && !meta.source && Boolean(props.onRetryTemplate);
   const label = meta.source ? COPY.importer.importIncomplete : LANDING_COPY.recentIncompleteSeeding;
-  const discardTitle = fill(COPY.confirm.discardTitle, { name: meta.name });
+  const name = meta.name ?? props.id;
+  const discardTitle = fill(COPY.confirm.discardTitle, { name });
 
   const confirm = (
     <div
@@ -176,7 +175,7 @@ export function IncompleteRow(props: IncompleteRowProps) {
           type="button"
           className="lp-ws-icon-btn is-danger"
           title={COPY.importer.delete}
-          aria-label={`${LANDING_COPY.recentDelete}: ${meta.name}`}
+          aria-label={`${LANDING_COPY.recentDelete}: ${name}`}
           disabled={busy}
           data-testid="incomplete-delete"
           onClick={() => {

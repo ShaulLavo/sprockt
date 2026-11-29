@@ -16,13 +16,12 @@ import {
 } from "../importer/new-workspace";
 import { BLANK_TEMPLATE, findTemplate, type StarterTemplate, type TemplateId } from "./catalog";
 import {
-  createWorkspaceMeta,
   normalizeWorkspaceName,
-  updateWorkspaceMetaName,
-  WORKSPACE_META_DIR,
-  WORKSPACE_META_PATH,
+  readMetaFile,
+  writeMetaFile,
   type WorkspaceMeta,
-} from "../workspace/workspace-meta";
+} from "../workspace/metadata";
+import { createWorkspaceMeta, updateWorkspaceMetaName } from "../workspace/workspace-meta";
 
 export {
   NotIncompleteError,
@@ -31,8 +30,6 @@ export {
   WorkspaceIdTakenError,
   WorkspaceMissingError,
 };
-
-const decoder = new TextDecoder();
 
 export interface OpenRenameOptions {
   readonly requireExisting: boolean;
@@ -136,12 +133,9 @@ export async function renameWorkspace(
   if (opened === "busy" || opened === "missing") return { status: opened };
 
   try {
-    const rawBytes = await opened.runtime.filesystem.readFile(WORKSPACE_META_PATH);
-    const rawMeta = rawBytes ? decoder.decode(rawBytes) : undefined;
-    const { json, meta } = updateWorkspaceMetaName(rawMeta, normalized);
-    await opened.runtime.filesystem.mkdirp(WORKSPACE_META_DIR);
-    await opened.runtime.filesystem.writeFile(WORKSPACE_META_PATH, json);
-    await opened.runtime.filesystem.flush();
+    const { filesystem } = opened.runtime;
+    const meta = updateWorkspaceMetaName(await readMetaFile(filesystem), normalized);
+    await writeMetaFile(filesystem, meta);
     await opened.dispose();
     return { status: "renamed", meta };
   } catch (error) {
