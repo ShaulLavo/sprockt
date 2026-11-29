@@ -7,8 +7,11 @@ function env(overrides: Partial<WorkerEnv> = {}): WorkerEnv & { assetCalls: stri
     assetCalls,
     ASSETS: {
       fetch: async (request) => {
-        assetCalls.push(new URL(request.url).pathname);
-        return new Response("asset");
+        const { pathname } = new URL(request.url);
+        assetCalls.push(pathname);
+        if (pathname === "/") return new Response("app shell");
+        if (pathname === "/preview-frame") return new Response("preview frame");
+        return new Response("not found", { status: 404 });
       },
     },
     ...overrides,
@@ -16,22 +19,38 @@ function env(overrides: Partial<WorkerEnv> = {}): WorkerEnv & { assetCalls: stri
 }
 
 describe("worker entry", () => {
-  test("hands every non-API path to the static assets, and sets no cookies", async () => {
+  test("serves the app shell at deep links and preserves static asset misses", async () => {
     const bindings = env();
-    const paths = ["/", "/w/abc", "/github/acme/demo", "/api", "/api/other", "/assets/app.js"];
-    const responses = await Promise.all(
-      paths.map((path) => handleRequest(new Request(`https://sprockt.dev${path}`), bindings)),
-    );
-    expect(await Promise.all(responses.map((response) => response.text()))).toEqual(paths.map(() => "asset"));
-    expect(responses.every((response) => response.headers.get("set-cookie") === null)).toBe(true);
-    expect(bindings.assetCalls).toEqual([
+    const paths = [
       "/",
-      "/w/abc",
+      "/w/abc123456",
       "/github/acme/demo",
-      "/api",
-      "/api/other",
-      "/assets/app.js",
+      "/s",
+      "/preview-frame",
+      "/guests/missing.wasm",
+      "/assets/missing.js",
+    ];
+    const responses = await Promise.all(
+      paths.map((path) =>
+        handleRequest(
+          new Request(`https://sprockt.dev${path}`, {
+            headers: { "sec-fetch-mode": "navigate" },
+          }),
+          bindings,
+        ),
+      ),
+    );
+    expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200, 200, 404, 404]);
+    expect(await Promise.all(responses.map((response) => response.text()))).toEqual([
+      "app shell",
+      "app shell",
+      "app shell",
+      "app shell",
+      "preview frame",
+      "not found",
+      "not found",
     ]);
+    expect(responses.every((response) => response.headers.get("set-cookie") === null)).toBe(true);
   });
 
   test("serves /api/github/* from the proxy", async () => {

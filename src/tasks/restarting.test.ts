@@ -29,6 +29,7 @@ function harness(rerun: string | undefined, signal?: AbortSignal) {
       const ended = Promise.withResolvers<void>();
       const run: FakeRun = {
         script,
+        ready: Promise.resolve(true),
         done: ended.promise,
         interrupts: 0,
         interrupt() {

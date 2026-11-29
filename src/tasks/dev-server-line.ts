@@ -19,6 +19,10 @@ export interface ServerProcess {
   readonly command: string;
   /** The workspace target id this server runs, carried across tab takeover. */
   readonly targetId?: string;
+  /** The task's prerequisite completed successfully. */
+  readonly setup?: "complete";
+  /** True once the task is ready. False when it ends before reaching readiness. */
+  readonly ready: Promise<boolean>;
   /** Resolves when the process has ended, by itself or after `stop`. Never rejects. */
   readonly exited: Promise<void>;
   /** Asks the process to end. */
@@ -46,9 +50,10 @@ export interface DevServerLineOptions<Command> {
   readonly coordinator: DevServerCoordinator;
   readonly ports: LocalPorts;
   /** What starts the project's server, or nothing when it has none. `preferredTargetId` is set on takeover. */
-  command(preferredTargetId?: string): Promise<Command | undefined>;
+  command(preferredTargetId?: string, ensureSetup?: boolean): Promise<Command | undefined>;
   /** Target id for a resolved command, announced before `spawn` awaits terminal startup. */
   targetId?(command: Command): string | undefined;
+  needsSetup?(command: Command): boolean;
   /**
    * Runs `command` in this tab. `signal` is the lease's: once it is aborted the server is no
    * longer wanted, and whatever is still being created has to end at once.
@@ -66,6 +71,7 @@ export interface DevServerLine {
    * Resolves false when the project has nothing to start.
    */
   start(): Promise<boolean>;
+  startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean>;
   /** Stops the server this tab runs, for every tab. Another tab's server is stopped in that tab. */
   stop(): void;
   /** Stops this tab's server without telling the others to give up, and closes the coordinator. */
@@ -97,8 +103,8 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
   let generation = 0;
   /** The command a start found, for the lease that start is about to get. */
   let found: Command | undefined;
-  /** The target id the previous owner ran, carried forward if this tab takes over. */
-  let followedTargetId: string | undefined;
+  /** The previous owner's task, retained across takeover. */
+  let followed: DevServerState | undefined;
 
   function state(): LineState {
     const current = coordinator.current();
@@ -128,26 +134,35 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
   function leaveLine(): void {
     requested = false;
     found = undefined;
-    followedTargetId = undefined;
+    followed = undefined;
     leave?.();
     leave = undefined;
   }
 
   /** Runs the process until it ends or the lease does, announcing its ports as they change. */
   async function serve(current: DevServerLease, process: ServerProcess): Promise<void> {
+    let isReady = false;
+    let closed = false;
     const publish = () => {
+      if (!isReady) return;
       const listening = ports.current();
       const phase = listening.length > 0 ? "up" : "starting";
       current.announce({
         phase,
         ports: listening,
         command: process.command,
+        ...(process.setup ? { setup: process.setup } : {}),
         ...(process.targetId ? { targetId: process.targetId } : {}),
       });
     };
-    publish();
+    void process.ready.then((ready) => {
+      if (!ready || closed || current.signal.aborted) return undefined;
+      isReady = true;
+      return publish();
+    });
     const unsubscribe = ports.subscribe(publish);
     await Promise.race([process.exited, aborted(current.signal)]);
+    closed = true;
     unsubscribe();
     // It ended by itself: every tab sees it stopped, and none takes it over.
     if (!current.signal.aborted) current.announce(DOWN);
@@ -161,11 +176,12 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     // A tab that takes the server over was never asked to start it, and looks the command up now,
     // preserving the target the previous owner ran.
     const known = found;
-    const inheritedTargetId = followedTargetId;
+    const prior = followed;
     found = undefined;
-    followedTargetId = undefined;
+    followed = undefined;
     try {
-      const command = known ?? (await options.command(inheritedTargetId));
+      // A previous owner that left before reporting a command might have stopped mid-install.
+      const command = known ?? (await options.command(prior?.targetId, prior?.setup === "pending"));
       // Stopped or closed while the command was looked up: nothing is created at all.
       if (current.signal.aborted) return;
       if (command === undefined) {
@@ -173,8 +189,9 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
         return;
       }
       const pendingTargetId = options.targetId?.(command);
-      if (pendingTargetId) {
-        current.announce({ phase: "starting", ports: [], targetId: pendingTargetId });
+      const setup = options.needsSetup?.(command) ? "pending" : undefined;
+      if (pendingTargetId || setup) {
+        current.announce({ phase: "starting", ports: [], targetId: pendingTargetId, setup });
       }
       // The process is this lease's from here on: `serve` stops it if the lease ended meanwhile.
       const process = await options.spawn(command, current.signal);
@@ -182,7 +199,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     } catch (error) {
       // A start that failed here would fail in the next tab too.
       current.announce(DOWN);
-      throw error;
+      if (!current.signal.aborted) throw error;
     } finally {
       lease = undefined;
     }
@@ -202,8 +219,8 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
 
   function follow(current: DevServerState): void {
     if (current.phase !== "down") {
-      if (current.targetId !== undefined || current.command !== undefined) {
-        followedTargetId = current.targetId;
+      if (current.targetId !== undefined || current.command !== undefined || current.setup) {
+        followed = current;
       }
       return standBy();
     }
@@ -222,7 +239,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     leaveLine();
   }
 
-  async function begin(): Promise<boolean> {
+  async function begin(ensureSetup: boolean): Promise<boolean> {
     if (state().status !== "stopped") return true;
     const mine = generation;
     // Claimed here, before the first await: the status is "starting" from this moment.
@@ -230,7 +247,7 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     emit();
     let command: Command | undefined;
     try {
-      command = await options.command();
+      command = await options.command(undefined, ensureSetup);
     } finally {
       // Nothing to start, or the lookup failed: the claim is given back.
       if (mine === generation && command === undefined) {
@@ -251,22 +268,46 @@ export function createDevServerLine<Command>(options: DevServerLineOptions<Comma
     emit();
   });
 
+  function start(ensureSetup = false): Promise<boolean> {
+    if (starting) return starting;
+    const mine = begin(ensureSetup);
+    starting = mine;
+    const settled = () => {
+      if (starting === mine) starting = undefined;
+    };
+    mine.then(settled, settled);
+    return mine;
+  }
+
+  function startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    const accepted = Promise.withResolvers<boolean>();
+    const abort = () => accepted.resolve(false);
+    const check = (status: LineState) => {
+      if (status.status === "stopped") return accepted.resolve(false);
+      const current = coordinator.current();
+      if (current?.command !== undefined) accepted.resolve(!requireSetup || current.setup === "complete");
+    };
+    listeners.add(check);
+    signal.addEventListener("abort", abort, { once: true });
+    void start(requireSetup).then(
+      (queued) => (queued ? check(state()) : accepted.resolve(false)),
+      accepted.reject,
+    );
+    return accepted.promise.finally(() => {
+      listeners.delete(check);
+      signal.removeEventListener("abort", abort);
+    });
+  }
+
   return {
     state,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    start() {
-      if (starting) return starting;
-      const mine = begin();
-      starting = mine;
-      const settled = () => {
-        if (starting === mine) starting = undefined;
-      };
-      mine.then(settled, settled);
-      return mine;
-    },
+    start: () => start(),
+    startAndWait,
     stop() {
       // Said before the lease ends, so the tabs behind this one leave instead of taking over.
       lease?.announce(DOWN);

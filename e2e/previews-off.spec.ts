@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "@playwright/test";
-import { expect, newWorkspace, runInTerminal, test, writeFile } from "./helpers";
+import { expect, newWorkspace, openFile, runInTerminal, test, writeFile } from "./helpers";
 import { TWO_BUILDS_ORIGIN } from "./origins";
 import { expectPreviewText, PROBE } from "./preview-probe";
 import { BUILD_COOKIE, type Deploy } from "../scripts/serve-builds";
@@ -8,6 +8,15 @@ import { BUILD_COOKIE, type Deploy } from "../scripts/serve-builds";
 // with previews, and a build without them once the browser context has the cookie. That is an
 // origin whose deploy changed under tabs that are still open.
 test.use({ baseURL: TWO_BUILDS_ORIGIN });
+
+test("a regular build leaves the Playwright fixture out of the browser", async ({ page, context }) => {
+  await deployWithoutPreviews(context, "off");
+  await newWorkspace(page);
+  await runInTerminal(page, "echo regular-build > notes.txt");
+  await openFile(page, "notes.txt");
+  await expect(page.getByTestId("editor")).toContainText("regular-build");
+  expect(await page.evaluate(() => "sprockt" in globalThis)).toBe(false);
+});
 
 /** From here on, this browser context gets a deploy without previews. */
 const deployWithoutPreviews = (context: BrowserContext, deploy: Exclude<Deploy, "on"> = "off") =>

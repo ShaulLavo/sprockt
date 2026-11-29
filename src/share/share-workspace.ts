@@ -2,51 +2,23 @@
 // into the file set of a new workspace.
 import type { FileService } from "../files/service";
 import { COPY, fill } from "../importer/copy";
-import { isMetaPath, readMetaFile } from "../workspace/metadata";
-import type { FileEntry } from "../lib/fs/types";
-import type { WorkspaceSession } from "../workspace/session";
-import {
-  applySnapshot,
-  decodeShareFragment,
-  diffSnapshot,
-  encodeShareFragment,
-  type EncodeShareResult,
-  type ShareSnapshot,
-} from "./share";
-import { BLANK_TEMPLATE, templateFiles } from "./templates";
+import { isMetaPath } from "../workspace/metadata";
+import { decodeShareFragment, encodeShareFragment, type EncodeShareResult, type ShareFile } from "./share";
 
 /** The share page's path; the snapshot rides in the fragment, which never reaches a server. */
 export const SHARE_PATH = "/s";
 
-/** What a share link is made from: the project's files, and the template it started from. */
-export interface ShareSource {
-  readonly files: Pick<FileService, "list" | "readBytes">;
-  /** The template id from the workspace's metadata, if it has one. */
-  readonly template: () => Promise<string | undefined>;
-}
+export type ShareSource = Pick<FileService, "list" | "readBytes">;
 
-/** The share source of an open workspace; its metadata is read from the filesystem root. */
-export function sessionShareSource(session: Pick<WorkspaceSession, "files" | "runtime">): ShareSource {
-  return {
-    files: session.files,
-    template: async () => (await readMetaFile(session.runtime.filesystem))?.template,
-  };
-}
-
-/** The project's files as a snapshot against its template. */
-export async function snapshotWorkspace(source: ShareSource): Promise<ShareSnapshot> {
-  const paths = (await source.files.list()).filter((path) => !isMetaPath(path));
+async function snapshotFiles(source: ShareSource): Promise<ShareFile[]> {
+  const paths = (await source.list()).filter((path) => !isMetaPath(path));
   const read = await Promise.all(
     paths.map(async (path) => {
-      const bytes = await source.files.readBytes(path);
-      return bytes ? [{ path, bytes }] : [];
+      const bytes = await source.readBytes(path);
+      return bytes ? { path, bytes } : undefined;
     }),
   );
-  const entries: FileEntry[] = read.flat();
-  const template = await source.template();
-  const base = template ? await templateFiles(template) : undefined;
-  if (template && base) return diffSnapshot(template, base, entries);
-  return { templateId: BLANK_TEMPLATE, files: entries, deleted: [] };
+  return read.filter((file) => file !== undefined);
 }
 
 export type ShareLinkResult =
@@ -55,7 +27,7 @@ export type ShareLinkResult =
 
 /** A share link for the workspace, or why there cannot be one. */
 export async function createShareLink(source: ShareSource, origin: string): Promise<ShareLinkResult> {
-  const encoded = await encodeShareFragment(await snapshotWorkspace(source));
+  const encoded = await encodeShareFragment(await snapshotFiles(source));
   if (!encoded.ok) return encoded;
   return { ok: true, url: `${origin}${SHARE_PATH}#${encoded.fragment}` };
 }
@@ -80,25 +52,12 @@ export async function prepareShare(source: ShareSource, origin: string): Promise
   }
 }
 
-export type RestoredShare =
-  | {
-      readonly ok: true;
-      readonly template: string;
-      readonly files: Readonly<Record<string, Uint8Array>>;
-    }
-  | { readonly ok: false };
-
 /** The complete file set a share fragment describes. */
-export async function restoreShare(fragment: string): Promise<RestoredShare> {
+export async function restoreShare(
+  fragment: string,
+): Promise<Readonly<Record<string, Uint8Array>> | undefined> {
   const decoded = await decodeShareFragment(fragment);
-  if (!decoded.ok) return { ok: false };
-  const { snapshot } = decoded;
-  const base = await templateFiles(snapshot.templateId);
-  if (!base) return { ok: false };
-  const files = applySnapshot(base, snapshot).filter((file) => !isMetaPath(file.path));
-  return {
-    ok: true,
-    template: snapshot.templateId,
-    files: Object.fromEntries(files.map((file) => [file.path, file.bytes])),
-  };
+  if (!decoded.ok) return undefined;
+  const files = decoded.files.filter((file) => !isMetaPath(file.path));
+  return Object.fromEntries(files.map(({ path, bytes }) => [path, bytes]));
 }

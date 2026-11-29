@@ -10,6 +10,7 @@ import type { Runtime } from "waffle";
 import type { FileService } from "../files/service";
 import type { PreviewTransport } from "../preview/transport";
 import type { ShellSettings } from "../runtime/boot";
+import type { TerminalHandle } from "../terminal/session";
 import type { TerminalStore } from "../terminal/store";
 import { createDevServerCoordinator, type CoordinatorOptions } from "../workspace/coordinator";
 import { PROJECT_ROOT } from "../workspace/paths";
@@ -23,6 +24,7 @@ import {
   type WorkspaceTarget,
 } from "./detect";
 import { latestOnly } from "./latest";
+import type { DevProcessReadiness } from "./process-readiness";
 import { affectsProject, isSourceEdit, restartingProcess, type Run } from "./restarting";
 
 export type { DevServerStatus } from "./dev-server-line";
@@ -66,6 +68,8 @@ export interface DevServer {
    * the project has nothing to start.
    */
   start(): Promise<boolean>;
+  /** Starts the task and waits for its listener or successful exit, after the required setup. */
+  startAndWait(signal: AbortSignal, requireSetup: boolean): Promise<boolean>;
   /** Stops the server this tab runs. */
   stop(): void;
   dispose(): Promise<void>;
@@ -76,8 +80,9 @@ export interface DevServerHost {
   readonly id: string;
   readonly runtime: Runtime;
   readonly shell: ShellSettings;
-  readonly files: FileService;
-  readonly preview: PreviewTransport;
+  readonly files: Pick<FileService, "readdir" | "readBytes" | "subscribe" | "subscribeEdits">;
+  readonly preview: Pick<PreviewTransport, "servers" | "subscribe">;
+  readonly readiness: Pick<DevProcessReadiness, "watch">;
   /** When present, dev server runs appear inside a visible `dev` terminal tab. */
   readonly terminals?: TerminalStore;
   /** Test seam for injecting fake Web Locks / BroadcastChannel without a browser. */
@@ -130,11 +135,14 @@ export function createDevServer(host: DevServerHost): DevServer {
     append(new TextEncoder().encode(`\n${error instanceof Error ? error.message : String(error)}\n`));
   }
 
-  async function command(preferredTargetId?: string): Promise<ResolvedStart | undefined> {
+  async function command(
+    preferredTargetId?: string,
+    ensureSetup = false,
+  ): Promise<ResolvedStart | undefined> {
     const selectionAtStart = selectionGeneration;
     const [detected, modules] = await Promise.all([
       detectWorkspaceTargets(host.files),
-      host.runtime.filesystem.resolvePath(`${PROJECT_ROOT}/node_modules`),
+      ensureSetup ? undefined : host.runtime.filesystem.resolvePath(`${PROJECT_ROOT}/node_modules`),
     ]);
     setTargets(detected.targets);
     setDefaultTargetId(detected.defaultTargetId);
@@ -172,50 +180,94 @@ export function createDevServer(host: DevServerHost): DevServer {
     return `(cd ${shellWord(host.shell.cwd)} && ${script})`;
   }
 
+  async function finishSetup(handle: TerminalHandle, script: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => {
+      cancelled.reject(signal.reason);
+      handle.interrupt();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const status = await Promise.race([handle.submit(anchoredCommand(script)), cancelled.promise]);
+      signal.throwIfAborted();
+      if (status !== 0) throw new Error(`Dependency installation failed with exit status ${status}.`);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
   /** One run of `script` in the visible `dev` terminal tab, streaming output live and honoring Ctrl-C. */
   async function openTerminalRun(
     terminals: TerminalStore,
     script: string,
     signal: AbortSignal,
+    setup?: string,
   ): Promise<Run> {
     const tabId = ensureDevTerminal(terminals);
-    if (!tabId) return { done: Promise.resolve(), interrupt() {} };
     const waited = await terminals.waitForHandle(tabId, signal);
-    if (signal.aborted) return { done: Promise.resolve(), interrupt() {} };
-    if (!waited.ok) {
-      if (waited.reason === "failed") {
-        throw new Error(waited.message ?? "Dev terminal failed to start.");
-      }
-      return { done: Promise.resolve(), interrupt() {} };
-    }
+    signal.throwIfAborted();
+    if (!waited.ok) throw new Error(waited.message ?? "Dev terminal closed before starting the command.");
     const { handle } = waited;
-    if (terminals.handle(tabId) !== handle) {
-      if (terminals.stateOf(tabId) === "failed") {
-        throw new Error("Dev terminal failed to start.");
-      }
-      return { done: Promise.resolve(), interrupt() {} };
-    }
+    if (terminals.handle(tabId) !== handle)
+      throw new Error("Dev terminal closed before starting the command.");
 
+    if (setup !== undefined) {
+      const stopOutput = terminals.subscribeOutput(tabId, append);
+      await finishSetup(handle, setup, signal).finally(stopOutput);
+    }
+    signal.throwIfAborted();
+    if (terminals.handle(tabId) !== handle) {
+      throw new Error("Dev terminal closed before starting the command.");
+    }
+    return submitDevRun(terminals, tabId, handle, script, signal);
+  }
+
+  function submitDevRun(
+    terminals: TerminalStore,
+    tabId: string,
+    handle: TerminalHandle,
+    script: string,
+    signal: AbortSignal,
+  ): Run {
+    const ready = Promise.withResolvers<boolean>();
+    let listening = false;
     let interrupted = false;
     let settled = false;
     const unsubscribeOutput = terminals.subscribeOutput(tabId, append);
+    const receipt = host.readiness.watch(() => {
+      listening = true;
+      ready.resolve(true);
+    });
+    const interrupt = () => {
+      if (settled || interrupted) return;
+      interrupted = true;
+      receipt.dispose();
+      ready.resolve(false);
+      handle.interrupt();
+    };
+    const reportFailure = (error: unknown) => {
+      if (!interrupted && !signal.aborted) report(error);
+    };
     const done = handle
-      .submit(anchoredCommand(script))
-      .catch((error: unknown) => {
-        if (!interrupted && !signal.aborted) report(error);
-      })
+      .submit(anchoredCommand(receipt.command(script)))
+      .then(
+        (status) => {
+          if (status !== 0 && !listening)
+            reportFailure(new Error("The dev command exited before it was ready."));
+          return ready.resolve(status === 0);
+        },
+        (error: unknown) => {
+          ready.resolve(false);
+          return reportFailure(error);
+        },
+      )
       .finally(() => {
         settled = true;
+        receipt.dispose();
         unsubscribeOutput();
       });
-    return {
-      done,
-      interrupt() {
-        if (settled) return;
-        interrupted = true;
-        handle.interrupt();
-      },
-    };
+    return { ready: ready.promise, done, interrupt };
   }
 
   /** Headless fallback when no `TerminalStore` is attached. */
@@ -238,6 +290,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       .then(() => shell.dispose())
       .catch(report);
     return {
+      ready: Promise.resolve(true),
       done,
       interrupt() {
         if (!over) shell.interrupt();
@@ -266,10 +319,13 @@ export function createDevServer(host: DevServerHost): DevServer {
     };
     const process = await restartingProcess({
       script: start.script,
+      setup: start.setup,
       rerun: start.rerun,
       signal,
-      open: (script) =>
-        host.terminals ? openTerminalRun(host.terminals, script, signal) : openHeadlessRun(script),
+      open: (script, setup) => {
+        if (host.terminals) return openTerminalRun(host.terminals, script, signal, setup);
+        return openHeadlessRun(setup ? `${setup} && ${script}` : script);
+      },
       // Only what a person changed through the file service: what the server writes itself, or
       // anything else a program writes, must never restart it.
       onSourceEdit: (listener) =>
@@ -285,7 +341,9 @@ export function createDevServer(host: DevServerHost): DevServer {
       throw error;
     });
     return {
+      ready: process.ready,
       command: process.command,
+      setup: host.terminals && start.setup ? "complete" : undefined,
       targetId: start.targetId,
       // It ended without being asked to: its last output says why, and the pane keeps it.
       exited: process.exited.catch(report).finally(() => {
@@ -312,6 +370,7 @@ export function createDevServer(host: DevServerHost): DevServer {
     },
     command,
     targetId: (start) => start.targetId,
+    needsSetup: (start) => start.setup !== undefined,
     spawn,
   });
   const [state, setState] = createSignal(line.state());
@@ -343,6 +402,7 @@ export function createDevServer(host: DevServerHost): DevServer {
       setSelectedTargetId(id);
     },
     start: () => line.start(),
+    startAndWait: (signal, requireSetup) => line.startAndWait(signal, requireSetup),
     stop() {
       runToken++;
       setRunningTargetId(undefined);

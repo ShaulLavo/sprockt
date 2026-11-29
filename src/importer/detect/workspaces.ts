@@ -1,7 +1,7 @@
 // Monorepo workspace pattern parsing, Bun-compatible glob matching, and prefix-guided
 // directory discovery for `package.json` `workspaces` and `pnpm-workspace.yaml`.
 import { joinPath, normalizePath } from "../../lib/fs/path.ts";
-import type { ProjectFs } from "../../lib/fs/types.ts";
+import type { ProjectReader } from "../../lib/fs/types.ts";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", ".sprockt", "dist", "build", ".next", ".nuxt"]);
 const MAX_BRACE_EXPANSIONS = 256;
@@ -498,7 +498,7 @@ function maxTraversalDepth(compiled: CompiledWorkspacePatterns): number {
 
 /** Walks only directories reachable by positive workspace patterns (honoring explicit paths at any depth). */
 export async function findWorkspaceDirsInFs(
-  fs: ProjectFs,
+  fs: ProjectReader,
   root: string,
   patterns: readonly string[],
 ): Promise<string[]> {

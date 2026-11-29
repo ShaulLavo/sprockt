@@ -1,20 +1,69 @@
 import { describe, expect, test } from "bun:test";
 import {
-  createWorkspaceMeta,
   deriveGitHubWorkspaceName,
+  normalizeWorkspaceName,
+  parseMeta,
+  readMetaFile,
+  serializeMeta,
+  type WorkspaceMeta,
+} from "./metadata";
+import {
+  createWorkspaceMeta,
   deriveUploadFolderName,
   formatRelativeTime,
   isPlaceholderWorkspaceName,
   mergeDerivedWorkspaceName,
-  normalizeWorkspaceName,
   packageJsonName,
-  parseWorkspaceMeta,
-  serializeWorkspaceMeta,
   updateWorkspaceMetaName,
   zipFilename,
 } from "./workspace-meta";
 
 describe("workspace metadata", () => {
+  test("disk readers agree on the saved name and validate startup intent field by field", async () => {
+    const raw = JSON.stringify({
+      name: "My  Project",
+      createdAt: "2026-11-25T18:00:00.000Z",
+      lastOpened: "invalid",
+      state: "importing",
+      source: { kind: "github", owner: "acme", repo: "demo", ref: "feature/x", commit: 42 },
+      detected: { framework: "vite", packageManager: "bogus", devScript: "dev", port: 5173 },
+      pendingImport: {
+        install: { command: "bun", args: ["install", 123] },
+        dev: { command: "bun", args: ["run", "dev"] },
+        port: 65536,
+      },
+    });
+    const expected = {
+      name: "My  Project",
+      template: "github",
+      created: "2026-11-25T18:00:00.000Z",
+      lastOpened: "2026-11-25T18:00:00.000Z",
+      state: "importing",
+      source: { kind: "github", owner: "acme", repo: "demo", ref: "feature/x", subdir: "" },
+      detected: { framework: "vite", devScript: "dev", port: 5173 },
+      pendingImport: { install: undefined, dev: { command: "bun", args: ["run", "dev"] }, port: undefined },
+    } satisfies WorkspaceMeta;
+    expect(parseMeta(raw)).toEqual(expected);
+    const bytes = new TextEncoder().encode(raw);
+    expect(await readMetaFile({ readFile: async () => bytes })).toEqual(expected);
+  });
+
+  test("keeps a valid startup plan and unfinished marker through a metadata name repair", () => {
+    const raw = JSON.stringify({
+      state: "importing",
+      template: "hono",
+      pendingImport: { dev: { command: "bun", args: ["run", "--cwd", "apps/web", "dev"] }, port: 3000 },
+    });
+    const renamed = updateWorkspaceMetaName(parseMeta(raw), "Workspace");
+    expect(renamed).toMatchObject({
+      name: "Workspace",
+      state: "importing",
+      template: "hono",
+      pendingImport: { dev: { command: "bun", args: ["run", "--cwd", "apps/web", "dev"] }, port: 3000 },
+    });
+    expect(parseMeta(serializeMeta(renamed))).toEqual(renamed);
+  });
+
   test("creates, serializes, and parses workspace.json cleanly", () => {
     const now = new Date("2026-11-25T18:00:00.000Z");
     const meta = createWorkspaceMeta({ name: "  my   app  ", template: "vite-react", now });
@@ -24,16 +73,17 @@ describe("workspace metadata", () => {
       created: "2026-11-25T18:00:00.000Z",
       lastOpened: "2026-11-25T18:00:00.000Z",
     });
-    expect(parseWorkspaceMeta(serializeWorkspaceMeta(meta))).toEqual(meta);
+    expect(parseMeta(serializeMeta(meta))).toEqual(meta);
   });
 
-  test("rejects malformed or incomplete metadata", () => {
-    expect(parseWorkspaceMeta("{broken")).toBeUndefined();
-    expect(parseWorkspaceMeta("[]")).toBeUndefined();
-    expect(
-      parseWorkspaceMeta(JSON.stringify({ name: "   ", created: "2026-11-25T00:00:00Z" })),
-    ).toBeUndefined();
-    expect(parseWorkspaceMeta(JSON.stringify({ name: "app" }))).toBeUndefined();
+  test("rejects unreadable JSON and recovers individual fields from partial records", () => {
+    expect(parseMeta("{broken")).toBeUndefined();
+    expect(parseMeta("[]")).toBeUndefined();
+    expect(parseMeta(JSON.stringify({ name: "   ", created: "2026-11-25T00:00:00Z" }))).toEqual({
+      created: "2026-11-25T00:00:00Z",
+      lastOpened: "2026-11-25T00:00:00Z",
+    });
+    expect(parseMeta(JSON.stringify({ name: "app" }))).toEqual({ name: "app" });
   });
 
   test("normalizes names and truncates long input", () => {
@@ -54,7 +104,7 @@ describe("workspace metadata", () => {
   });
 
   test("parses incomplete state, createdAt fallback, and preserves extra fields on rename", () => {
-    const imported = parseWorkspaceMeta(
+    const imported = parseMeta(
       JSON.stringify({
         name: "bash-web",
         createdAt: "2026-11-25T18:00:00.000Z",
@@ -72,18 +122,20 @@ describe("workspace metadata", () => {
     });
 
     const renamed = updateWorkspaceMetaName(
-      JSON.stringify({
-        name: "old",
-        template: "github",
-        created: "2026-11-25T18:00:00.000Z",
-        lastOpened: "2026-11-25T18:00:00.000Z",
-        detected: { framework: "vite" },
-      }),
+      parseMeta(
+        JSON.stringify({
+          name: "old",
+          template: "github",
+          created: "2026-11-25T18:00:00.000Z",
+          lastOpened: "2026-11-25T18:00:00.000Z",
+          detected: { framework: "vite" },
+        }),
+      ),
       "new-name",
     );
-    expect(renamed.meta.name).toBe("new-name");
-    expect(renamed.meta.defaultName).toBeUndefined();
-    expect(JSON.parse(renamed.json)).toMatchObject({
+    expect(renamed.name).toBe("new-name");
+    expect(renamed.defaultName).toBeUndefined();
+    expect(renamed).toMatchObject({
       name: "new-name",
       detected: { framework: "vite" },
     });
@@ -123,7 +175,7 @@ describe("workspace metadata", () => {
   });
 
   test("falls back to GitHub source when workspace.json lacks a name and only flags explicit placeholders", () => {
-    const parsed = parseWorkspaceMeta(
+    const parsed = parseMeta(
       JSON.stringify({
         created: "2026-11-25T18:00:00.000Z",
         source: { kind: "github", owner: "acme", repo: "mono", ref: "main", subdir: "apps/web" },
@@ -138,23 +190,24 @@ describe("workspace metadata", () => {
     // Newly seeded blank workspaces mark `defaultName: true`; explicit rename clears it.
     const seededBlank = createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true });
     expect(isPlaceholderWorkspaceName(seededBlank)).toBe(true);
-    const explicitRename = updateWorkspaceMetaName(serializeWorkspaceMeta(seededBlank), "workspace");
-    expect(isPlaceholderWorkspaceName(explicitRename.meta)).toBe(false);
-    expect(JSON.parse(explicitRename.json).defaultName).toBeUndefined();
+    const explicitRename = updateWorkspaceMetaName(seededBlank, "workspace");
+    expect(isPlaceholderWorkspaceName(explicitRename)).toBe(false);
+    expect(explicitRename.defaultName).toBeUndefined();
 
-    const derived = mergeDerivedWorkspaceName(serializeWorkspaceMeta(seededBlank), "cool-app");
-    expect(derived.meta.name).toBe("cool-app");
-    expect(isPlaceholderWorkspaceName(derived.meta)).toBe(false);
-    expect(JSON.parse(derived.json).defaultName).toBeUndefined();
+    const derived = mergeDerivedWorkspaceName(seededBlank, "cool-app", new Date(), undefined);
+    expect(derived.name).toBe("cool-app");
+    expect(isPlaceholderWorkspaceName(derived)).toBe(false);
+    expect(derived.defaultName).toBeUndefined();
 
     // Merging onto an incomplete JSON object (missing `created`) fills required fields so it parses back.
     const repaired = mergeDerivedWorkspaceName(
-      JSON.stringify({ source: { kind: "share", template: "blank" }, extra: 42 }),
+      parseMeta(JSON.stringify({ source: { kind: "share", template: "blank" }, extra: 42 })),
       "recovered-app",
       new Date("2026-11-27T12:00:00.000Z"),
+      undefined,
     );
-    expect(parseWorkspaceMeta(repaired.json)).toEqual(repaired.meta);
-    expect(JSON.parse(repaired.json)).toMatchObject({
+    expect(parseMeta(serializeMeta(repaired))).toEqual(repaired);
+    expect(repaired).toMatchObject({
       name: "recovered-app",
       template: "blank",
       created: "2026-11-27T12:00:00.000Z",
@@ -164,17 +217,19 @@ describe("workspace metadata", () => {
 
     // Renaming partial metadata missing `created` preserves valid `template`, `lastOpened`, `state`, and `source`.
     const partialRenamed = updateWorkspaceMetaName(
-      JSON.stringify({
-        name: "old",
-        template: "github",
-        lastOpened: "2026-11-20T08:00:00.000Z",
-        state: "importing",
-        source: { kind: "github", owner: "acme", repo: "demo", ref: "main", subdir: "" },
-      }),
+      parseMeta(
+        JSON.stringify({
+          name: "old",
+          template: "github",
+          lastOpened: "2026-11-20T08:00:00.000Z",
+          state: "importing",
+          source: { kind: "github", owner: "acme", repo: "demo", ref: "main", subdir: "" },
+        }),
+      ),
       "renamed",
       new Date("2026-11-27T12:00:00.000Z"),
     );
-    expect(partialRenamed.meta).toEqual({
+    expect(partialRenamed).toEqual({
       name: "renamed",
       template: "github",
       created: "2026-11-27T12:00:00.000Z",
@@ -182,6 +237,6 @@ describe("workspace metadata", () => {
       state: "importing",
       source: { kind: "github", owner: "acme", repo: "demo", ref: "main", subdir: "" },
     });
-    expect(parseWorkspaceMeta(partialRenamed.json)).toEqual(partialRenamed.meta);
+    expect(parseMeta(serializeMeta(partialRenamed))).toEqual(partialRenamed);
   });
 });

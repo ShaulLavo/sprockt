@@ -11,6 +11,8 @@ import type { ServerProcess } from "./dev-server-line";
 
 /** One run of the command. */
 export interface Run {
+  /** True when the run listens or exits successfully. False when it ends before readiness. */
+  readonly ready: Promise<boolean>;
   /** Resolves when the run has ended and its output was read. Never rejects. */
   readonly done: Promise<void>;
   /** Asks the run to end. Harmless once it has. */
@@ -26,13 +28,15 @@ export interface RestartLimit {
 export const RESTART_LIMIT: RestartLimit = { restarts: 3, windowMs: 30_000 };
 
 export interface RestartingOptions {
-  /** The command for the first run, which may install first. */
+  /** The prerequisite run once before the first command. */
+  readonly setup?: string;
+  /** The command for the first run. */
   readonly script: string;
   /** The command for every run after an edit, or undefined for a command that reloads itself. */
   readonly rerun: string | undefined;
   /** Aborted when the server is no longer wanted: a run created after that is ended at once. */
   readonly signal?: AbortSignal;
-  open(script: string): Promise<Run>;
+  open(script: string, setup?: string): Promise<Run>;
   /** Calls back when a person edited the project's source. Returns the unsubscribe. */
   onSourceEdit(listener: () => void): () => void;
   /** Called before each run after the first. */
@@ -72,10 +76,18 @@ export async function restartingProcess(options: RestartingOptions): Promise<Ser
   const now = options.now ?? Date.now;
   /** When the restarts of the current window happened. */
   const recent: number[] = [];
-  let run = await options.open(options.script);
+  let run = await options.open(options.script, options.setup);
   let stopped = options.signal?.aborted ?? false;
   let changed = false;
+  const ready = Promise.withResolvers<boolean>();
   if (stopped) run.interrupt();
+  else observeReadiness(run);
+
+  function observeReadiness(current: Run): void {
+    void current.ready.then((accepted) =>
+      accepted && run === current && !stopped && !changed ? ready.resolve(true) : undefined,
+    );
+  }
 
   function mayRestart(): boolean {
     const time = now();
@@ -107,12 +119,17 @@ export async function restartingProcess(options: RestartingOptions): Promise<Ser
       run = await options.open(rerun);
       // A stop or another edit may have come while this run was being created.
       if (stopped || changed) run.interrupt();
+      else observeReadiness(run);
     }
   }
 
   return {
-    command: options.script,
-    exited: runs(options.rerun).finally(unsubscribe),
+    ready: ready.promise,
+    command: options.setup ? `${options.setup} && ${options.script}` : options.script,
+    exited: runs(options.rerun).finally(() => {
+      ready.resolve(false);
+      unsubscribe();
+    }),
     stop() {
       stopped = true;
       run.interrupt();

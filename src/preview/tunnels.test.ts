@@ -27,6 +27,7 @@ function server() {
     closed: 0,
     sinks: [] as ServerSink[],
     responses: [] as ResponseSink[],
+    signals: [] as (AbortSignal | undefined)[],
     accepts: true,
   };
   const backend: PreviewBackend = {
@@ -39,10 +40,11 @@ function server() {
         close: () => void state.closed++,
       };
     },
-    request(_port, _request, sink) {
+    request(_port, _request, sink, options) {
       if (!state.accepts) return false;
       state.requests++;
       state.responses.push(sink);
+      state.signals.push(options?.signal);
       return true;
     },
   };
@@ -351,7 +353,8 @@ test("a request reaches the server only on a yes, and the head and every chunk w
   expect(world.asked).toBe(asked + 1);
   expect(tunnels.live).toBe(0);
 
-  // The server goes on sending; none of it reaches the page.
+  expect(state.signals[0]?.aborted).toBe(true);
+  // An already queued delivery may still run after the server is cancelled.
   world.says = true;
   await stream?.data(new Uint8Array(bytes("later")));
   stream?.end();
@@ -392,4 +395,42 @@ test("a response that finished is forgotten, and revoking later does not touch i
   tunnels.revoke();
   expect(response.seen.ended).toBe(1);
   expect(response.seen.errors).toEqual([]);
+});
+
+test("a caller can cancel before authorization or while the guest response is idle", async () => {
+  const { world, authorized } = deploy();
+  const { state, backend } = server();
+  const tunnels = createTunnels(authorized);
+  const guarded = tunnels.guard(backend);
+  world.held = Promise.withResolvers<void>();
+  const queued = new AbortController();
+  const response = reader();
+  guarded.request(3000, GET, response.sink, { signal: queued.signal });
+  queued.abort();
+  world.held.resolve();
+  await settle();
+  expect(state.requests).toBe(0);
+  expect(tunnels.live).toBe(0);
+
+  const active = new AbortController();
+  guarded.request(3000, GET, response.sink, { signal: active.signal });
+  await settle();
+  expect(state.signals[0]?.aborted).toBe(false);
+  active.abort("client closed");
+  expect(state.signals[0]?.reason).toBe("client closed");
+  expect(tunnels.live).toBe(0);
+  expect(response.seen.errors).toEqual([]);
+});
+
+test("revocation aborts an idle response without waiting for another chunk", async () => {
+  const { authorized } = deploy();
+  const { state, backend } = server();
+  const tunnels = createTunnels(authorized);
+  const response = reader();
+  tunnels.guard(backend).request(3000, GET, response.sink);
+  await settle();
+  expect(state.signals[0]?.aborted).toBe(false);
+  tunnels.revoke();
+  expect(state.signals[0]?.aborted).toBe(true);
+  expect(response.seen.errors).toEqual([REVOKED]);
 });

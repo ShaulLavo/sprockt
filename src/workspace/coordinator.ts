@@ -30,9 +30,11 @@ export interface DevServerState {
   readonly command?: string;
   /** The chosen workspace target id (`apps/api:dev`), so a successor tab restarts the same app. */
   readonly targetId?: string;
+  /** Whether the required dependency setup is pending or completed for this lease. */
+  readonly setup?: "pending" | "complete";
 }
 
-export type DevServerUpdate = Pick<DevServerState, "phase" | "ports" | "command" | "targetId">;
+export type DevServerUpdate = Pick<DevServerState, "phase" | "ports" | "command" | "targetId" | "setup">;
 
 export type DevServerRole = "owner" | "follower";
 

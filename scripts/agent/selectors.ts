@@ -35,7 +35,7 @@ export const SELECTORS = {
       `[data-testid="pane-switcher"] button:has-text("${label}")`,
     themeLight: '.theme-toggle button[aria-label="Use light theme"]',
     themeDark: '.theme-toggle button[aria-label="Use dark theme"]',
-    commandPaletteButton: "button.wb-palette",
+    commandPaletteButton: "button.wb-palette:visible, button.wb-phone-search:visible",
     commandPaletteInput: '[data-testid="quick-open-input"], [role="dialog"] input',
     shareButton: '[data-testid="share-button"]',
     shareLinkInput: '[data-testid="share-link"]',
@@ -53,6 +53,7 @@ export const SELECTORS = {
   editor: {
     host: ".editor-host",
     root: '[data-testid="editor"]',
+    row: "[data-editor-virtual-row]",
     tabs: '[data-testid="editor-tabs"]',
     tab: '[data-testid="editor-tab"]',
     activeFile: '[data-testid="editor-file"]',

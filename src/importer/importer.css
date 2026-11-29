@@ -4,8 +4,8 @@
   place-items: center;
   min-height: 100%;
   padding: 24px 16px;
-  background: var(--bg, var(--surface));
-  color: var(--fg, var(--text));
+  background: var(--bg);
+  color: var(--fg);
 }
 
 .importer-card {
@@ -13,9 +13,9 @@
   gap: 16px;
   width: min(100%, 440px);
   padding: 28px;
-  border: 1px solid var(--line, var(--border));
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--bg-panel, var(--surface-raised));
+  background: var(--bg-panel);
 }
 
 .importer-title {
@@ -27,7 +27,7 @@
 
 .importer-stage {
   margin: 0;
-  color: var(--fg-muted, var(--text-muted));
+  color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -36,7 +36,7 @@
   height: 4px;
   overflow: hidden;
   border-radius: 2px;
-  background: var(--line, var(--border));
+  background: var(--line);
 }
 
 .importer-progress::after {
@@ -80,7 +80,7 @@
 
 .importer-button {
   padding: 8px 14px;
-  border: 1px solid var(--line-strong, var(--border));
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
 }
 
@@ -110,7 +110,7 @@ a.importer-button {
 }
 
 .incomplete-label {
-  color: var(--warn, var(--text-muted));
+  color: var(--warn);
 }
 
 .importer-button:focus-visible {

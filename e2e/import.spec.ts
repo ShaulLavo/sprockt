@@ -99,6 +99,106 @@ test("imports a repository into a new workspace and opens it", async ({ page }) 
   await expect(page).not.toHaveURL(/\/github\//);
 });
 
+test("an install-only import keeps its first-open plan until installation succeeds", async ({ page }) => {
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "package.json": JSON.stringify({ name: "demo", dependencies: { "local-demo": "file:./vendor" } }),
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await expect.poll(() => terminalText(page)).toMatch(/error:/i);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { install: { command: "bun" } } });
+
+  await page.evaluate(async () => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("Workspace is not ready");
+    await files.write("vendor/package.json", '{"name":"local-demo","version":"1.0.0"}');
+    await files.saved();
+  });
+  await page.reload();
+  await expectWorkspace(page);
+  await expect.poll(() => terminalText(page)).toMatch(/1 package installed/);
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+});
+
+test("first-open waits for dependency install before accepting the dev task", async ({ page }) => {
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "package.json": JSON.stringify({
+          name: "demo",
+          scripts: { dev: "bun server.ts" },
+          dependencies: { "local-demo": "file:./vendor" },
+        }),
+        "server.ts":
+          'await Bun.write("first-open-marker", "ready"); Bun.serve({port: 3000, fetch: () => new Response("<h1>First open retried</h1>", {headers: {"content-type": "text/html"}})});',
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await expect(page.getByTestId("preview-task-output")).toContainText("Dependency installation failed");
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { dev: { args: ["run", "dev"] } } });
+
+  await page.evaluate(async () => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("Workspace is not ready");
+    await files.write("vendor/package.json", '{"name":"local-demo","version":"1.0.0"}');
+    await files.write("node_modules/.keep", "");
+    await files.saved();
+  });
+  await page.reload();
+  await expectWorkspace(page);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")))
+    .toBe("ready");
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+  expect(
+    await page.evaluate(() => globalThis.sprockt?.workspace?.files.exists("node_modules/local-demo")),
+  ).toBe(true);
+});
+
+test("a missing Bun worker leaves the dev startup plan available to retry", async ({ page }) => {
+  const worker = "**/assets/worker-entry-*.js";
+  const requested = Promise.withResolvers<void>();
+  await page.route(worker, (route) => {
+    requested.resolve();
+    return route.fulfill({ status: 404 });
+  });
+  await mockGitHub(page, {
+    "/repo/acme/demo": repoInfo(),
+    "/archive/acme/demo/main": {
+      body: archive({
+        "server.ts":
+          'await Bun.write("first-open-marker", "ready"); Bun.serve({port: 3000, fetch: () => new Response("ok")});',
+      }),
+    },
+  });
+  await page.goto("/github/acme/demo");
+  await expectWorkspace(page);
+  await requested.promise;
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+  expect(await workspaceMeta(page)).toMatchObject({ pendingImport: { dev: { args: ["server.ts"] } } });
+  expect(
+    await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")),
+  ).toBeUndefined();
+
+  await page.unroute(worker);
+  await page.reload();
+  await expectWorkspace(page);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.files.read("first-open-marker")))
+    .toBe("ready");
+  await expect.poll(() => workspaceMeta(page)).not.toHaveProperty("pendingImport");
+});
+
 test("imports only the subfolder of a branch whose name has a slash", async ({ page }) => {
   await mockGitHub(page, {
     "/refs/acme/demo/feature": { json: { branches: ["feature/x"], tags: ["feature"] } },
@@ -205,20 +305,17 @@ test("a damaged share link says so", async ({ page }) => {
   await expect(page.getByTestId("share-error")).toHaveText("This share link is damaged or incomplete.");
 });
 
-test("a new fragment on the share page replaces the damaged one", async ({ page }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
-  if (!encoded.ok) throw new Error("the fixture fits in a link");
+test("a link in the original production format replaces a damaged fragment", async ({ page }) => {
+  const fragment =
+    "share=q1YqUbJSSspJzMtW0lFKU7KKjlbKSM3JydcrqShR0lHKyIzJU4rViVZKysxLLKrUS0kEiToG6Doq6RjGxtYCAA";
   await page.goto("/s#share=not-a-real-link");
   await expect(page.getByTestId("share-error")).toBeVisible();
-  await page.evaluate((fragment) => {
-    location.hash = fragment;
-  }, encoded.fragment);
+  await page.evaluate((hash) => {
+    location.hash = hash;
+  }, fragment);
   await expectWorkspace(page);
   await expect(page.getByTestId("file-tree")).toContainText("hello.txt");
+  expect(await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("hello.txt"))).toBe("hi\n");
 });
 
 test("when a workspace cannot start, the boot error shows and nothing throws", async ({
@@ -336,10 +433,8 @@ test("imports a repository with 1,500 files without exhausting Waffle's filesyst
   await expectWorkspace(page);
   await expect(page.getByTestId("file-tree")).toContainText("packages");
   const files = await page.evaluate(() => globalThis.sprockt?.workspace?.files.list());
-  expect(files).toHaveLength(1500);
-  expect(files).toContain("package.json");
-  expect(files).toContain("packages/pkg-0/file-0.ts");
-  expect(files).toContain("packages/pkg-29/file-1497.ts");
+  // First-open installation may create bun.lock before the explorer is inspected.
+  expect(files?.filter((path) => path !== "bun.lock").toSorted()).toEqual(Object.keys(largeRepo).toSorted());
 });
 
 test("Retry clears stale directories so a directory can become a file on a newer commit", async ({
@@ -683,11 +778,7 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
 test("cancelling a share restore after IndexedDB opens still persists the incomplete marker for landing cleanup", async ({
   page,
 }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
+  const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
   await page.addInitScript(() => {
@@ -842,11 +933,7 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
 test("a cancelled share restore settling during a failing starter Retry still refreshes on landing", async ({
   page,
 }) => {
-  const encoded = await encodeShareFragment({
-    templateId: "blank",
-    files: [{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }],
-    deleted: [],
-  });
+  const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
   await page.addInitScript(() => {
@@ -1142,7 +1229,7 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
     },
   });
 
-  const proxiedPaths: string[] = [];
+  const proxiedRequests: { readonly path: string; readonly cacheControl?: string }[] = [];
   const directGitHubRequests: string[] = [];
   await page.route("https://github.com/**", (route) => {
     directGitHubRequests.push(route.request().url());
@@ -1154,7 +1241,10 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
   });
   await page.route("**/api/github/**", async (route) => {
     const reqUrl = route.request().url();
-    proxiedPaths.push(new URL(reqUrl).pathname);
+    proxiedRequests.push({
+      path: new URL(reqUrl).pathname,
+      cacheControl: route.request().headers()["cache-control"],
+    });
     const response = await proxy(new Request(reqUrl, { method: route.request().method() }));
     await route.fulfill({
       status: response.status,
@@ -1177,8 +1267,23 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
   await runInTerminal(page, `bun install && bun -e 'console.log(require("release-demo").greeting)'`);
   await expect.poll(() => terminalText(page)).toContain("hello-from-release-tgz");
   expect(directGitHubRequests).toEqual([]);
-  expect(proxiedPaths).toContain("/api/github/release/acme/release-demo/v1.0.0/release-demo-1.0.0.tgz");
-  expect(proxyUpstreamCalls).toEqual([releaseUrl, cdnUrl]);
+  const expectedPath = "/api/github/release/acme/release-demo/v1.0.0/release-demo-1.0.0.tgz";
+  expect(new Set(proxiedRequests.map(({ path }) => path))).toEqual(new Set([expectedPath]));
+  expect(new Set(proxyUpstreamCalls)).toEqual(new Set([releaseUrl, cdnUrl]));
+
+  proxiedRequests.length = 0;
+  await runInTerminal(page, "bun install --no-cache && echo release-refreshed");
+  await expect.poll(() => terminalText(page)).toMatch(/^release-refreshed$/m);
+  expect(proxiedRequests).toContainEqual({ path: expectedPath, cacheControl: "no-cache" });
+
+  proxiedRequests.length = 0;
+  await runInTerminal(
+    page,
+    `bun -e 'await fetch(${JSON.stringify(releaseUrl)}, { headers: { accept: "application/vnd.bun.install-tarball" } }).catch(() => console.log("direct-fetch-failed"))'`,
+  );
+  await expect.poll(() => terminalText(page)).toMatch(/^direct-fetch-failed$/m);
+  expect(directGitHubRequests).toEqual([releaseUrl]);
+  expect(proxiedRequests).toEqual([]);
 });
 
 async function holdMetaNameLock(page: Page, workspaceId: string): Promise<void> {

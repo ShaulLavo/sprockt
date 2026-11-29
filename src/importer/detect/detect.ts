@@ -1,5 +1,5 @@
 import { joinPath, normalizePath } from "../../lib/fs/path.ts";
-import type { ProjectFs } from "../../lib/fs/types.ts";
+import type { ProjectReader } from "../../lib/fs/types.ts";
 import { decodeUtf8 } from "../../lib/bytes.ts";
 import {
   findWorkspaceDirsInFs,
@@ -330,7 +330,10 @@ export function detectProject(files: ProjectFiles): ProjectDetection {
 }
 
 /** Reads only the files detection needs from `fs`, rooted at `root`. */
-export async function detectProjectTargetsInFs(fs: ProjectFs, root = ""): Promise<ProjectTargetsDetection> {
+export async function detectProjectTargetsInFs(
+  fs: ProjectReader,
+  root = "",
+): Promise<ProjectTargetsDetection> {
   const top = await fs.readdir(root);
   const srcDir = top.find((entry) => entry.name === "src" && entry.kind === "directory");
   const nested = srcDir ? await fs.readdir(joinPath(root, "src")) : [];
@@ -370,13 +373,13 @@ export async function detectProjectTargetsInFs(fs: ProjectFs, root = ""): Promis
   });
 }
 
-export async function detectProjectInFs(fs: ProjectFs, root = ""): Promise<ProjectDetection> {
+export async function detectProjectInFs(fs: ProjectReader, root = ""): Promise<ProjectDetection> {
   return (await detectProjectTargetsInFs(fs, root)).detection;
 }
 
 /** The UTF-8 text of each existing file in `paths`, read in parallel. */
 async function readTexts(
-  fs: ProjectFs,
+  fs: ProjectReader,
   root: string,
   paths: readonly string[],
 ): Promise<Map<string, string>> {

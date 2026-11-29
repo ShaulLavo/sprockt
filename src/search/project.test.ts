@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
-import { BATCH_SIZE, MAX_MATCHES, matchInPage, searchProject, type FileMatches } from "./project";
+import { projectSearchSummaryText } from "./copy";
+import { BATCH_SIZE, MAX_MATCHES, searchProject, type FileMatcher, type FileMatches } from "./project";
 import { createWorkerMatcher } from "./worker-matcher";
-import type { SearchQuery } from "./text";
+import { matchBytes, type SearchQuery } from "./text";
 
 const encoder = new TextEncoder();
+const matchInPage: FileMatcher = async (bytes, query, limit) => matchBytes(bytes, query, limit);
 
 function fakeFiles(contents: Record<string, string | Uint8Array>, delays: Record<string, number> = {}) {
   const read: string[] = [];
@@ -25,13 +27,14 @@ function fakeFiles(contents: Record<string, string | Uint8Array>, delays: Record
 
 const query = (text: string): SearchQuery => ({ text, caseSensitive: false, wholeWord: false, regex: false });
 
-async function run(files: ReturnType<typeof fakeFiles>, text: string, include = "", exclude = "") {
+async function run(files: Parameters<typeof searchProject>[0], text: string, include = "", exclude = "") {
   const found: FileMatches[] = [];
   const summary = await searchProject(files, {
     query: query(text),
     include,
     exclude,
     signal: new AbortController().signal,
+    match: matchInPage,
     onFile: (result) => found.push(result),
   });
   return { found, summary };
@@ -44,7 +47,7 @@ test("results stream in path order even when reads finish out of order", async (
     ["a.ts", 2],
     ["b.ts", 1],
   ]);
-  expect(summary).toEqual({ kind: "done", files: 2, matches: 3, truncated: false });
+  expect(summary).toEqual({ kind: "done", files: 2, matches: 3 });
 });
 
 test("include and exclude globs narrow the files, and binary files are skipped", async () => {
@@ -65,6 +68,7 @@ test("an invalid regular expression is reported without reading files", async ()
     include: "",
     exclude: "",
     signal: new AbortController().signal,
+    match: matchInPage,
     onFile: () => {},
   });
   expect(summary.kind).toBe("invalid");
@@ -79,18 +83,46 @@ test("an aborted search stops delivering and says so", async () => {
     include: "",
     exclude: "",
     signal: lifetime.signal,
+    match: matchInPage,
     onFile: (result) => found.push(result),
   });
   lifetime.abort();
   expect(await running).toEqual({ kind: "aborted" });
   expect(found).toEqual([]);
+  expect(files.read).toEqual([]);
 });
 
-test("the match cap truncates the results", async () => {
-  const files = fakeFiles({ "a.txt": "x\n".repeat(MAX_MATCHES + 10) });
+test("the match cap limits delivered results and preserves skips in the same batch", async () => {
+  const files = fakeFiles({
+    "a.txt": "x\n".repeat(MAX_MATCHES + 10),
+    "b.txt": new Uint8Array(3 * 1024 * 1024),
+  });
   const { found, summary } = await run(files, "x");
   expect(found[0]?.matches).toHaveLength(MAX_MATCHES);
-  expect(summary).toEqual({ kind: "done", files: 1, matches: MAX_MATCHES, truncated: true });
+  expect(summary).toEqual({
+    kind: "partial",
+    files: 1,
+    matches: MAX_MATCHES,
+    matchLimitReached: true,
+    skipped: { tooLarge: 1, unknownSize: 0, unreadable: 0 },
+  });
+  expect(projectSearchSummaryText(summary)).toBe(
+    `Search stopped at ${MAX_MATCHES} results. Skipped files (1 too large).`,
+  );
+});
+
+test("exactly the match cap is complete if the whole scan fit", async () => {
+  const files = fakeFiles({ "a.txt": "x\n".repeat(MAX_MATCHES), "b.txt": "none" });
+  const { summary } = await run(files, "x");
+  expect(summary).toEqual({ kind: "done", files: 1, matches: MAX_MATCHES });
+});
+
+test("the match cap leaves later batches unsearched", async () => {
+  const otherFiles = Array.from({ length: BATCH_SIZE }, (_, index) => [`b${index}.txt`, "none"]);
+  const files = fakeFiles({ "a.txt": "x\n".repeat(MAX_MATCHES), ...Object.fromEntries(otherFiles) });
+  const { summary } = await run(files, "x");
+  expect(files.read).toHaveLength(BATCH_SIZE);
+  expect(summary).toMatchObject({ kind: "partial", matchLimitReached: true, matches: MAX_MATCHES });
 });
 
 test("reads stay one batch ahead of delivery when an early file is slow", async () => {
@@ -111,12 +143,13 @@ test("reads stay one batch ahead of delivery when an early file is slow", async 
     include: "",
     exclude: "",
     signal: new AbortController().signal,
+    match: matchInPage,
     onFile: () => {},
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(reads).toBeLessThanOrEqual(BATCH_SIZE);
   gate.resolve();
-  expect(await running).toEqual({ kind: "done", files: 200, matches: 200, truncated: false });
+  expect(await running).toEqual({ kind: "done", files: 200, matches: 200 });
 });
 
 test("cancelling stops a regular expression that backtracks for ever, without freezing the caller", async () => {
@@ -201,39 +234,60 @@ test("a worker that fails with matches pending ends the search instead of report
   expect((await running).kind).toBe("failed");
 });
 
-test("a file over the size limit is skipped without being read", async () => {
+test("a file over the size limit is reported without being read", async () => {
   const big = new Uint8Array(3 * 1024 * 1024).fill(0x61);
   const files = fakeFiles({ "big.min.js": big, "small.js": "a" });
-  const found: FileMatches[] = [];
-  await searchProject(files, {
-    query: query("a"),
-    include: "",
-    exclude: "",
-    signal: new AbortController().signal,
-    onFile: (result) => found.push(result),
-  });
+  const { found, summary } = await run(files, "a");
   expect(found.map((result) => result.path)).toEqual(["small.js"]);
   expect(files.read).toEqual(["small.js"]);
+  expect(summary).toMatchObject({ kind: "partial", skipped: { tooLarge: 1 } });
 });
 
-test("a file whose size cannot be looked up is still read and searched", async () => {
+test("size and read failures leave a partial result and preserve matches from other files", async () => {
+  const read: string[] = [];
   const files = {
-    list: async () => ["a.txt", "b.txt", "big.txt"],
-    size: async (path: string): Promise<number | undefined> => {
-      if (path === "a.txt") throw new Error("stat failed");
-      return undefined;
+    list: async () => ["failed-stat", "missing-size", "failed-read", "missing-read", "grew", "small"],
+    async size(path: string) {
+      if (path === "failed-stat") throw new Error("stat failed");
+      if (path === "missing-size") return undefined;
+      return 3;
     },
-    readBytes: async (path: string) =>
-      path === "big.txt" ? new Uint8Array(3 * 1024 * 1024).fill(0x68) : encoder.encode("hit"),
+    async readBytes(path: string) {
+      read.push(path);
+      if (path === "failed-read") throw new Error("read failed");
+      if (path === "missing-read") return undefined;
+      if (path === "grew") return new Uint8Array(3 * 1024 * 1024).fill(0x68);
+      return encoder.encode("hit");
+    },
   };
   const found: FileMatches[] = [];
-  await searchProject(files, {
+  const summary = await searchProject(files, {
     query: query("hit"),
     include: "",
     exclude: "",
     signal: new AbortController().signal,
+    match: matchInPage,
     onFile: (result) => found.push(result),
   });
-  // Unknown sizes are read; the byte count still keeps the 3 MiB file out.
-  expect(found.map((result) => result.path)).toEqual(["a.txt", "b.txt"]);
+  expect(read).toEqual(["failed-read", "grew", "missing-read", "small"]);
+  expect(found.map((result) => result.path)).toEqual(["small"]);
+  expect(summary).toEqual({
+    kind: "partial",
+    files: 1,
+    matches: 1,
+    matchLimitReached: false,
+    skipped: { tooLarge: 1, unknownSize: 2, unreadable: 2 },
+  });
+});
+
+test("the summary distinguishes a complete zero-match search from one with only skipped files", async () => {
+  const files = {
+    list: async () => ["vanished.txt"],
+    size: async () => 3,
+    readBytes: async () => undefined,
+  };
+  const partial = await run(files, "hit");
+  const complete = await run(files, "hit", "*.ts");
+  expect(projectSearchSummaryText(partial.summary)).toBe("0 results. Skipped files (1 unreadable).");
+  expect(projectSearchSummaryText(complete.summary)).toBe("No matching text");
 });

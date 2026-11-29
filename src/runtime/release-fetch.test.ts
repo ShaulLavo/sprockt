@@ -1,14 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  createRuntimeFetch,
-  parseGitHubReleaseTarballUrl,
-  rewriteGitHubReleaseTarballUrl,
-} from "./release-fetch";
-
-const TARBALL_INIT: RequestInit = {
-  method: "GET",
-  headers: [["accept", "application/vnd.bun.install-tarball"]],
-};
+import { parseGitHubReleaseTarballUrl, rewriteGitHubReleaseTarballUrl } from "./release-fetch";
 
 describe("parseGitHubReleaseTarballUrl", () => {
   test("parses valid public tagged GitHub Release .tgz URLs, including slash tags", () => {
@@ -53,90 +44,21 @@ describe("parseGitHubReleaseTarballUrl", () => {
   });
 });
 
-describe("rewriteGitHubReleaseTarballUrl and createRuntimeFetch", () => {
-  test("rewrites unauthenticated bun install tarball fetches to Sprockt's same-origin proxy", () => {
-    const rewritten = rewriteGitHubReleaseTarballUrl(
-      "https://github.com/ShaulLavo/workbench/releases/download/v0.1.17/shaulavo-workbench-core-0.1.17.tgz",
-      TARBALL_INIT,
-      { origin: "https://sprockt.dev" },
-    );
-    expect(rewritten).toBe(
-      "https://sprockt.dev/api/github/release/ShaulLavo/workbench/v0.1.17/shaulavo-workbench-core-0.1.17.tgz",
-    );
+const releaseUrl = "https://github.com/acme/demo/releases/download/packages/v1+build/demo-1.0.0.tgz";
+
+test("rewrites a tagged package tarball to the same-origin proxy without credentials", () => {
+  expect(rewriteGitHubReleaseTarballUrl({ kind: "tarball", url: releaseUrl })).toEqual({
+    url: "/api/github/release/acme/demo/packages/v1%2Bbuild/demo-1.0.0.tgz",
+    credentials: "omit",
   });
+});
 
-  test("ignores ordinary fetches, metadata fetches, POSTs, latest URLs, and authenticated requests", () => {
-    const url = "https://github.com/acme/demo/releases/download/v1.0.0/demo-1.0.0.tgz";
-    const config = { origin: "https://sprockt.dev" };
-    expect(rewriteGitHubReleaseTarballUrl(url, { method: "GET" }, config)).toBeUndefined();
-    expect(
-      rewriteGitHubReleaseTarballUrl(
-        "https://github.com/acme/demo/releases/latest/download/demo.tgz",
-        TARBALL_INIT,
-        config,
-      ),
-    ).toBeUndefined();
-    expect(
-      rewriteGitHubReleaseTarballUrl(
-        url,
-        { method: "GET", headers: { accept: "application/vnd.npm.install-v1+json" } },
-        config,
-      ),
-    ).toBeUndefined();
-    expect(
-      rewriteGitHubReleaseTarballUrl(
-        url,
-        { method: "POST", headers: { accept: "application/vnd.bun.install-tarball" } },
-        config,
-      ),
-    ).toBeUndefined();
-    expect(
-      rewriteGitHubReleaseTarballUrl(
-        url,
-        {
-          method: "GET",
-          headers: { accept: "application/vnd.bun.install-tarball", authorization: "Bearer secret" },
-        },
-        config,
-      ),
-    ).toBeUndefined();
-  });
-
-  test("routes tagged GitHub release downloads through releaseFetch (HTTP cache) and other URLs through baseFetch", async () => {
-    const baseSeen: { url: string; init: RequestInit }[] = [];
-    const releaseSeen: { url: string; init: RequestInit }[] = [];
-    const runtimeFetch = createRuntimeFetch({
-      origin: "https://sprockt.dev",
-      baseFetch: async (url, init) => {
-        baseSeen.push({ url, init });
-        return new Response("ok");
-      },
-      releaseFetch: async (url, init) => {
-        releaseSeen.push({ url, init });
-        return new Response("release");
-      },
-    });
-
-    await runtimeFetch(
-      "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
-      TARBALL_INIT,
-    );
-    await runtimeFetch("https://registry.npmjs.org/react/-/react-19.3.1.tgz", TARBALL_INIT);
-
-    expect(releaseSeen.map((entry) => entry.url)).toEqual([
-      "https://sprockt.dev/api/github/release/ShaulLavo/waffle/programs-v0.0.23/waffle-base-0.0.23.tgz",
-    ]);
-    expect(baseSeen.map((entry) => entry.url)).toEqual([
-      "https://registry.npmjs.org/react/-/react-19.3.1.tgz",
-    ]);
-    expect(releaseSeen[0]?.init).toBe(TARBALL_INIT);
-    expect(baseSeen[0]?.init).toBe(TARBALL_INIT);
-
-    // `bun install --no-cache` passes `; no-cache` on Accept: bypass the browser HTTP cache too.
-    await runtimeFetch(
-      "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
-      { method: "GET", headers: [["accept", "application/vnd.bun.install-tarball; no-cache"]] },
-    );
-    expect(releaseSeen[1]?.init.cache).toBe("reload");
-  });
+test("leaves metadata and mutable release URLs to Bun", () => {
+  expect(rewriteGitHubReleaseTarballUrl({ kind: "metadata", url: releaseUrl })).toBeUndefined();
+  expect(
+    rewriteGitHubReleaseTarballUrl({
+      kind: "tarball",
+      url: "https://github.com/acme/demo/releases/latest/download/demo.tgz",
+    }),
+  ).toBeUndefined();
 });

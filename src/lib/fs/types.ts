@@ -47,3 +47,5 @@ export interface FileEntry {
 }
 
 export const DEFAULT_FILE_MODE = 0o644;
+
+export type ProjectReader = Pick<ProjectFs, "readFile" | "readdir">;

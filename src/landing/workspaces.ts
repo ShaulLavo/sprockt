@@ -1,13 +1,12 @@
 // Lightweight workspace discovery, rename, retry, and deletion for the landing page.
 // Cold landing performs only indexedDB.databases() and loads zero Waffle modules;
 // warm landing uses only Waffle's fs/ storage modules so waffle/runtime.ts stays unloaded.
-import type { WorkspaceSource } from "../workspace/metadata";
 import {
-  parseWorkspaceMeta,
+  parseMeta,
   WORKSPACE_META_PATH,
   type WorkspaceMeta,
-  type WorkspaceState,
-} from "../workspace/workspace-meta";
+  type WorkspaceSource,
+} from "../workspace/metadata";
 import {
   hasWorkspaceHints,
   mergeStoredWorkspaceMeta,
@@ -44,7 +43,7 @@ export interface StoredWorkspaceSummary {
   readonly template: string;
   readonly created?: string;
   readonly lastOpened?: string;
-  readonly state?: WorkspaceState;
+  readonly state?: WorkspaceMeta["state"];
   readonly source?: WorkspaceSource;
   readonly meta?: WorkspaceMeta;
   readonly openInOtherTab: boolean;
@@ -127,7 +126,7 @@ export function listStoredWorkspaces(): Promise<StoredWorkspaceSummary[]> {
           // Re-read the hint after async disk inspection so a name adopted in another tab during
           // the probe is never overwritten by a stale pre-probe snapshot.
           const hint = readWorkspaceHint(id);
-          const meta = outcome.rawMeta ? parseWorkspaceMeta(outcome.rawMeta) : undefined;
+          const meta = parseMeta(outcome.rawMeta);
           if (meta) {
             const merged = mergeStoredWorkspaceMeta(id, meta, hint);
             saveWorkspaceHint(id, merged);

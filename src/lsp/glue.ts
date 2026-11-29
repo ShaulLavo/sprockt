@@ -29,8 +29,9 @@ export type GuestServer = {
 
 const STDERR_TAIL_BYTES = 4096;
 
+const idleStatus: LspServerStatus = { state: "idle", errorCount: 0, warningCount: 0 };
 const IDLE_LSP_STATUS: Subscribable<LspServerStatus> = {
-  getSnapshot: () => ({ state: "idle", errorCount: 0, warningCount: 0 }),
+  getSnapshot: () => idleStatus,
   subscribe: () => () => {},
 };
 
@@ -93,19 +94,7 @@ export type LanguageServerHost = {
   onStart?(kill: () => void): void;
 };
 
-/** One pool for the page, so a file switch reuses the running server. */
-let pool = new LspConnectionPool();
-
-/**
- * Stops every language server now instead of after the pool's 30 s idle grace, for example when
- * the app closes a project. Plugins created afterwards start fresh servers.
- */
-export function disposeLanguageServers(): void {
-  pool.dispose();
-  pool = new LspConnectionPool();
-}
-
-export function createSprocktLspAdapter(
+function createSprocktLspAdapter(
   runtime: Runtime,
   server: GuestServer,
   host: LanguageServerHost,
@@ -123,7 +112,6 @@ export function createSprocktLspAdapter(
         end: { line: zeroLine, character: zeroChar },
       });
     },
-    dispose: disposeLanguageServers,
   };
 }
 
@@ -132,8 +120,9 @@ export function createGuestLanguageServerPlugin(
   name: string,
   server: GuestServer,
   host: LanguageServerHost,
-): LanguageServerPlugin {
-  return createWorkbenchLspPlugin({
+): { plugin: LanguageServerPlugin; dispose(): void } {
+  const pool = new LspConnectionPool();
+  const plugin = createWorkbenchLspPlugin({
     adapter: createSprocktLspAdapter(runtime, server, host),
     languageId: name,
     name,
@@ -146,4 +135,5 @@ export function createGuestLanguageServerPlugin(
     },
     onConnected: host.onConnected,
   });
+  return { plugin, dispose: () => pool.dispose() };
 }

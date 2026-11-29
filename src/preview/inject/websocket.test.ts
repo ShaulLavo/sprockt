@@ -164,3 +164,13 @@ test("a socket that already closed is not ended a second time", async () => {
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(received.filter((message) => (message as { type?: string }).type === "end")).toHaveLength(1);
 });
+
+test("answers transport liveness pings without writing a WebSocket frame", async () => {
+  const { socket, received, send, say, answer } = connect();
+  send(await answer());
+  await until(() => socket.readyState === socket.OPEN);
+  say({ type: "ping" });
+  await until(() => received.length === 2);
+  expect(received[1]).toEqual({ type: "pong" });
+  expect(socket.readyState).toBe(socket.OPEN);
+});

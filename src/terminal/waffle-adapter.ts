@@ -273,14 +273,6 @@ export function createWaffleTerminalBridge(
     return active && split ? [active, split] : undefined;
   }, sameSplitPair);
 
-  function runStartupCommand(sessionId: string, browserSession: BrowserSession): void {
-    if (terminals.stateOf(sessionId) !== "ready") return;
-    const command = terminals.takeCommand(sessionId);
-    if (command) {
-      void browserSession.submit(command).catch(() => {});
-    }
-  }
-
   const adapter: TerminalAdapter = {
     sessions,
     activeId,
@@ -311,8 +303,6 @@ export function createWaffleTerminalBridge(
     },
     async attach(sessionId, { initialSize, signal, onEvent }) {
       let told: TerminalSize = { columns: initialSize.cols, rows: initialSize.rows };
-      let liveSession: BrowserSession | undefined;
-
       let browserSession: BrowserSession;
       try {
         browserSession = await BrowserSession.create({
@@ -334,7 +324,6 @@ export function createWaffleTerminalBridge(
             if (state === "failed" && detail) {
               onEvent({ type: "error", message: detail });
             }
-            if (liveSession) runStartupCommand(sessionId, liveSession);
           },
         });
       } catch (error: unknown) {
@@ -350,9 +339,7 @@ export function createWaffleTerminalBridge(
         return { write: () => {}, resize: () => {}, detach: () => {} };
       }
 
-      liveSession = browserSession;
       attached.set(sessionId, { browserSession, getToldSize: () => told });
-      runStartupCommand(sessionId, browserSession);
 
       // bash-web has no historical replay stream; open ReplayGate immediately after creation.
       onEvent({ type: "ready" });
@@ -400,7 +387,10 @@ export function createWaffleTerminalBridge(
         return { screen: { columns, rows }, shell: getToldSize() };
       },
       focus: () => terminal.focus(),
-      submit: (command) => browserSession.submit(command),
+      async submit(command) {
+        await browserSession.submit(command);
+        return browserSession.lastExit;
+      },
       input: (data) => browserSession.input(data),
       interrupt: () => browserSession.interrupt(),
       isRunning: () => browserSession.running,

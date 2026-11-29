@@ -54,7 +54,7 @@ export function IncompleteImport(props: { id: string; onDeleted: () => void }) {
 
   if (!incomplete) return null;
   const retry = retryPath(props.id, incomplete);
-  const title = fill(COPY.confirm.discardTitle, { name: incomplete.name });
+  const title = fill(COPY.confirm.discardTitle, { name: incomplete.name ?? props.id });
 
   return (
     <div className="incomplete-import" data-testid="incomplete-import">

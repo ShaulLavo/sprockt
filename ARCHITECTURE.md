@@ -27,7 +27,7 @@ src/
   main.tsx            entry: mounts <App>
   app/                App
   routing/            routes (pure URL <-> Route), router (signal + history)
-  diagnostics/        debug handle
+  diagnostics/        Playwright fixture
   landing/            landing page: templates, GitHub URL bar, workspace switcher
   workbench/          the IDE frame: pane layout, status bar, boot progress
   workspace/          metadata, paths and ids
@@ -181,9 +181,9 @@ program it runs.
 
 `WorkspaceSession` (`workspace/session/index.ts`) owns `devServer` directly instead of leaving it to `PreviewPane`. Starter seeding (`templates/seed.ts`) stores a `pendingImport` plan in `/.sprockt/workspace.json` when project detection finds a dev command, while GitHub imports (`importer/ImportPage.tsx`) store one when project detection finds an install or dev command.
 
-Right after `openWorkspace` creates `devServer` and the initial terminal, it calls `runFirstOpenPlan` (`workspace/session/first-open.ts`). Under the workspace metadata lock, `runFirstOpenPlan` reads `/.sprockt/workspace.json`, skips incomplete (`state: "importing"`) or aborted sessions, starts the plan (`devServer.start()` when `plan.dev` is set, or reveals the terminal and runs `bun install` in a `dev` tab when only `plan.install` is set), and clears and flushes `pendingImport`.
+After boot, the session claims the first-open plan across tabs. The dev task accepts the plan after any required install succeeds and the Bun job listens or exits successfully. An install-only plan is accepted when `bun install` exits successfully. A separate metadata lock protects the read and the update, so renames can complete while the command starts.
 
-Because startup runs on `WorkspaceSession`, starters and imports install dependencies and start listening immediately on first open, even on a phone where the Preview pane has not been opened yet. Because `pendingImport` is cleared and flushed when consumed, a plan runs once across tabs and reloads: reloading a workspace tab requires a manual start, while reloading only the preview frame keeps the server running.
+Once the session flushes the accepted plan's removal, reloading the workspace requires a manual start. Closing before acceptance leaves the plan available to the next session. Reloading only the preview keeps the running server.
 
 ## Packages and guests
 
@@ -555,8 +555,7 @@ where the bytes live.
 
 ## Deploy
 
-- `wrangler.jsonc`: assets-only Worker, `not_found_handling: "single-page-application"` (deep
-  links get `index.html` on navigation only; a missing worker or guest still answers 404).
+- `wrangler.jsonc` serves static assets first. The Worker handles the GitHub API and serves the app shell for recognized app routes. Missing worker and guest files return 404.
 - The IDE's route is the apex `sprockt.dev` only, never a wildcard. Sprockt owns all of
   `sprockt.dev`; the bun-wasm playground is on `bun.shaulavo.dev`.
 - `wrangler.preview.jsonc`: the preview hosts, `<id>-<port>-pv.sprockt.dev`, as a second
@@ -607,7 +606,6 @@ where the bytes live.
   the worker from starting. The dev and preview servers set them in a Vite plugin for that
   reason. After the first deploy, check that Cloudflare's `304` responses carry them too.
 - Hashed files (`/assets/*`, `/guests/*`) are immutable; `/` and `index.html` are `no-store`.
-- Nothing is deployed yet.
 
 ### Before public deploy
 
@@ -633,17 +631,18 @@ where the bytes live.
   project boundary and persistence of FileService (on an in-memory filesystem), the editor's
   buffers and tabs, quick-open ranking and project search, plugin isolation, recovery, and the
   workspace turnstile.
-- **End to end**: Playwright against the production build (`vite preview`) in Chromium,
-  Firefox and WebKit, on persistent storage, each test in a fresh browser profile. Tests
-  assert outcomes; the only time limits are hang caps. The terminal draws on a canvas, so specs
-  read it through `globalThis.sprockt` (see `e2e/helpers.ts`).
+- **End to end**: Playwright runs optimized builds in Chromium, Firefox and WebKit. Each test
+  uses persistent storage in a fresh browser profile and asserts outcomes with hang caps.
+  Builds with `--mode e2e` expose the Playwright fixture at `globalThis.sprockt` while the
+  workspace is open. The fixture gives specs access to setup operations and canvas terminal
+  text (see `e2e/helpers.ts`). `agent:browser` and the iPhone smoke drive the regular build through
+  its UI.
 - **iPhone Safari**: Playwright's WebKit is not Safari. The gate for a deploy is the same boot
   flow on the iPhone simulator on the M1 Mac (slice 7).
 - **CI**: two jobs. `check` runs format, lint, the JavaScript rule, types and unit tests.
-  `browser` builds once and runs the three-browser suite. Caches: Bun's install cache, the
-  guests (keyed on `guests.lock.json`) and Playwright's browsers. The browser job builds with
-  `VITE_SPROCKT_PREVIEWS=mounted`, so `e2e/preview.spec.ts` and `e2e/hmr.spec.ts` have a
-  transport; run them locally the same way. The hot-reload test installs React and Vite from
+  `browser` runs `bun run test:e2e`, which stages the guests and builds the mounted preview
+  fixture in `dist-e2e`. The job caches Bun packages and the guests (keyed on
+  `guests.lock.json`). The hot-reload test installs React and Vite from
   the npm registry inside the browser, so it needs the network. The suite also builds the app
   twice more, without previews (`dist-previews-off`) and with isolated ones (`dist-isolated`),
   and serves all three builds on a second port, picked per browser context by a cookie
@@ -748,17 +747,7 @@ where the bytes live.
     1.4.4 guest did the same was not measured. No retry was added: a hot-reload test that
     fails with the server never coming up is this, and its failure line prints the task's
     status and last output. The cause is in bun-wasm or Waffle and has not been looked into.
-12. **A mounted response that is cut off keeps running in the server.** When the deploy takes
-    previews back, `preview/tunnels.ts` stops a streaming HTTP response (server-sent events, a
-    long download) from reaching the page and ends the page's request with an error. The
-    server's side stays open: Waffle 0.0.150's `PreviewServer.request()` returns only a
-    boolean, so there is no way to end one request. The guest keeps writing into a response
-    nobody reads until it ends it itself or the server stops. Nothing more reaches the page;
-    the cost is the server's work and one open guest connection per cut response. Waffle PR
-    652 adds `request(port, request, sink, { signal })`, which closes the guest's connection
-    on abort; once a release with it is pinned, `tunnels.ts` passes one signal per request
-    and aborts it when it cuts the response off. Mounted previews are trusted-only, so this
-    never reaches a public build.
+12. **Mounted browser cancellation stops at the Waffle router.** `tunnels.ts` passes a cancellation signal to each guest request and aborts it on deploy revocation. Waffle 0.0.159's mounted router does not forward browser-side HTTP cancellation to the guarded request.
 
 ## Parallel work map
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { navigate } from "../routing/router";
 import type { Route } from "../routing/routes";
-import { deriveGitHubWorkspaceName } from "../workspace/workspace-meta";
+import { deriveGitHubWorkspaceName } from "../workspace/metadata";
 import { saveWorkspaceHint } from "../workspace/hint";
 import { browserWorkspaceDeps, openUnlessCancelled, retryTarget } from "./browser-deps";
 import { COPY, fill } from "./copy";

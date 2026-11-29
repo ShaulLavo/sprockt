@@ -14,7 +14,7 @@ import {
   useLongPressContextMenu,
   WorkbenchPortalProvider,
 } from "@shaulavo/workbench";
-import { debugHandle } from "../diagnostics/debug";
+import { installWorkspaceFixture } from "../diagnostics/playwright-fixture";
 import { navigate } from "../routing/router";
 import { EditorPane } from "../editor/EditorPane";
 import { shouldAutoFocusEditor } from "../editor/focus-policy";
@@ -460,9 +460,10 @@ const Opened = memo(function Opened(props: {
       openWorkspace(id, frame.setStage, { takeOver, signal }),
     );
     let closed = false;
+    let removeFixture: (() => void) | undefined;
     const started = (opened: WorkspaceSession): void => {
       if (closed) return;
-      debugHandle().workspace = opened;
+      if (import.meta.env.MODE === "e2e") removeFixture = installWorkspaceFixture(opened);
       setSession(opened);
       onSession(opened);
     };
@@ -473,6 +474,7 @@ const Opened = memo(function Opened(props: {
     opening.session.then(started, failed);
     return () => {
       closed = true;
+      removeFixture?.();
       onSession(undefined);
       void opening.close();
     };

@@ -11,7 +11,7 @@ import {
   type OpenRenameOptions,
   type RenameWorkspaceDeps,
 } from "./seed";
-import { createWorkspaceMeta, parseWorkspaceMeta } from "../workspace/workspace-meta";
+import { createWorkspaceMeta } from "../workspace/workspace-meta";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -238,8 +238,7 @@ describe("seedWorkspace (via shared createWorkspaceWithFiles)", () => {
       expect(retried.meta.defaultName).toBe(true);
     }
     expect(
-      parseWorkspaceMeta(env.stores.get(storageName("blank22222"))?.files.get(WORKSPACE_META_PATH) ?? "")
-        ?.defaultName,
+      parseMeta(env.stores.get(storageName("blank22222"))?.files.get(WORKSPACE_META_PATH))?.defaultName,
     ).toBe(true);
   });
 });
@@ -247,7 +246,14 @@ describe("seedWorkspace (via shared createWorkspaceWithFiles)", () => {
 describe("renameWorkspace", () => {
   test("holds one single exclusive lock across read and write and returns busy if another tab owns it", async () => {
     const env = createFakeEnv();
-    const meta = createWorkspaceMeta({ name: "old-name", template: "vite-react" });
+    const meta = {
+      ...createWorkspaceMeta({ name: "old-name", template: "vite-react" }),
+      pendingImport: {
+        install: { command: "bun", args: ["install"] },
+        dev: { command: "bun", args: ["run", "dev"] },
+        port: 5173,
+      },
+    };
     const entry: FakeEntry = {
       files: new Map([[WORKSPACE_META_PATH, serializeMeta(meta)]]),
       locked: true,
@@ -257,7 +263,7 @@ describe("renameWorkspace", () => {
     const busyResult = await renameWorkspace("busy111111", "new-name", env.renameDeps());
     expect(busyResult).toEqual({ status: "busy" });
     expect(entry.locked).toBe(true);
-    expect(parseWorkspaceMeta(entry.files.get(WORKSPACE_META_PATH) ?? "")?.name).toBe("old-name");
+    expect(parseMeta(entry.files.get(WORKSPACE_META_PATH))?.name).toBe("old-name");
 
     entry.locked = false;
     let lockHeldDuringWrite = false;
@@ -271,7 +277,7 @@ describe("renameWorkspace", () => {
     expect(entry.locked).toBe(false);
     expect(env.openCalls).toHaveLength(2);
     expect(env.openCalls[1]?.requireExisting).toBe(true);
-    expect(parseWorkspaceMeta(entry.files.get(WORKSPACE_META_PATH) ?? "")?.name).toBe("renamed-app");
+    expect(parseMeta(entry.files.get(WORKSPACE_META_PATH))).toEqual({ ...meta, name: "renamed-app" });
   });
 
   test("returns missing without recreating a deleted workspace", async () => {

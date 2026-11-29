@@ -3,13 +3,13 @@
 These modules have no UI code. Each takes plain data or a `ProjectFs` (`src/lib/fs/types.ts`), so
 none depends on React or on Waffle directly.
 
-| Module                | Entry points                                                                                       |
-| --------------------- | -------------------------------------------------------------------------------------------------- |
-| `src/lib/fs`          | `ProjectFs`, `FileEntry`, `MemoryFs`, `collectFiles`, `writeFiles`                                 |
-| `src/lib/zip`         | `createZip`, `createZipBlob`, `zipWorkspace`, `crc32`                                              |
-| `src/importer/github` | `parseGitHubSource`, `importGitHubRepo`, `fetchRepoInfo`, `readTar`                                |
-| `src/importer/detect` | `detectProject`, `detectProjectInFs`                                                               |
-| `src/share`           | `encodeShareFragment`, `decodeShareFragment`, `diffSnapshot`, `applySnapshot`, `forkFromGitHubUrl` |
+| Module                | Entry points                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `src/lib/fs`          | `ProjectFs`, `FileEntry`, `MemoryFs`, `collectFiles`, `writeFiles`                                   |
+| `src/lib/zip`         | `createZip`, `createZipBlob`, `zipWorkspace`, `crc32`                                                |
+| `src/importer/github` | `parseGitHubSource`, `importGitHubRepo`, `fetchRepoInfo`, `readTar`                                  |
+| `src/importer/detect` | `detectProject`, `detectProjectInFs`                                                                 |
+| `src/share`           | `encodeShareFragment`, `decodeShareFragment`, `createShareLink`, `restoreShare`, `forkFromGitHubUrl` |
 
 ## `ProjectFs` and Waffle
 
@@ -53,7 +53,6 @@ abbreviated commit id.
 
 ## Share links
 
-`#share=<base64url(deflate-raw(JSON))>` holds a template id, the files changed or added since the
-template, and the files deleted. Links are capped at 16 KiB by default. Bigger snapshots get
+`#share=<base64url(deflate-raw(JSON))>` holds the project file paths and bytes. Links are capped at 16 KiB by default. Bigger snapshots get
 `{ ok: false, reason: "too-big" }`, and the UI should offer a ZIP or a GitHub fork instead.
 Decoding caps the decompressed size at 8 MiB.

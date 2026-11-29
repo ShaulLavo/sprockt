@@ -1,4 +1,6 @@
+import { expect } from "@playwright/test";
 import { SELECTORS } from "../selectors.ts";
+import { createExplorerFile, editorLines, openExplorerFile } from "../workbench-ui.ts";
 import { assertCondition, waitForWorkbenchReady, type AgentScenario } from "./types.ts";
 
 export const workbenchTabsAndExplorerScenario: AgentScenario = {
@@ -45,27 +47,20 @@ export const workbenchTabsAndExplorerScenario: AgentScenario = {
 
     await page.locator(SELECTORS.explorer.filterInput).focus();
     await page.keyboard.press("Escape");
-    await page.locator(SELECTORS.explorer.newFile).click();
-    await page.locator(SELECTORS.explorer.input).fill("notes.txt");
-    await page.locator(SELECTORS.explorer.input).press("Enter");
+    await createExplorerFile(page, "notes.txt");
     await page.waitForFunction(
       (sel) => document.querySelector(sel)?.getAttribute("aria-label")?.endsWith("notes.txt") ?? false,
       SELECTORS.editor.activeFile,
     );
-    const createdPath = await page.locator(SELECTORS.editor.activeFile).getAttribute("aria-label");
-    assertCondition(Boolean(createdPath), "Expected newly created file path in editor breadcrumb");
     await page.locator(SELECTORS.editor.root).click();
     const expectedText = "verified via agent:browser";
     await page.keyboard.type(expectedText);
-    await page.waitForFunction(
-      async ({ path, text, saveSel }) => {
-        const content = await globalThis.sprockt?.workspace?.files.read(path);
-        const saveState = document.querySelector(saveSel)?.textContent?.trim();
-        return content === text && saveState === "saved";
-      },
-      { path: createdPath ?? "notes.txt", text: expectedText, saveSel: SELECTORS.workbench.saveState },
-      { timeout: 10_000 },
-    );
+    await expect(editorLines(page)).toHaveText([expectedText]);
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect(page.locator(SELECTORS.editor.dirty)).toHaveCount(0, { timeout: args.timeoutMs });
+    await expect(page.locator(SELECTORS.workbench.saveState)).toHaveText("saved", {
+      timeout: args.timeoutMs,
+    });
     await evidence.capture(page, "created-and-typed-file");
 
     const tabCount = await page.locator(SELECTORS.editor.tab).count();
@@ -76,6 +71,11 @@ export const workbenchTabsAndExplorerScenario: AgentScenario = {
     await page.waitForTimeout(150);
     await evidence.capture(page, "command-palette-open");
     await page.keyboard.press("Escape");
+
+    await page.reload();
+    await waitForWorkbenchReady(page, args.timeoutMs);
+    await openExplorerFile(page, "notes.txt", args.timeoutMs);
+    await expect(editorLines(page)).toHaveText([expectedText]);
 
     const layout = await evidence.snapshotLayout(page);
     assertCondition(layout.overflowX === 0, `Workbench desktop overflowX=${layout.overflowX}`);

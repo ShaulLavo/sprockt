@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { detectProject, detectProjectTargets } from "../importer/detect/detect";
-import { devStart, devStartForTarget, entriesOf } from "./detect";
+import { devStart, devStartForTarget, detectWorkspaceTargets } from "./detect";
 
 function detected(files: Record<string, string>) {
   return detectProject({ paths: Object.keys(files), read: (path) => files[path] });
@@ -11,7 +11,7 @@ const SERVER = "Bun.serve({ port: 3000, fetch: () => new Response('ok') });";
 
 test("a project with a dev script runs it, installing first only when nothing is installed", () => {
   const project = detected({ "package.json": manifest({ dev: "vite" }) });
-  expect(devStart(project, false)?.script).toBe("bun install && bun run dev");
+  expect(devStart(project, false)).toMatchObject({ setup: "bun install", script: "bun run dev" });
   expect(devStart(project, true)?.script).toBe("bun run dev");
   // A dev script reloads the way its author chose: the task does not run it again.
   expect(devStart(project, false)?.rerun).toBeUndefined();
@@ -26,7 +26,8 @@ test("a server file without package.json is run as it is, and again when the sou
 test("an entry file beside a package.json installs once and then runs only the file again", () => {
   const project = detected({ "package.json": manifest({ test: "bun test" }), "server.ts": SERVER });
   expect(devStart(project, false)).toEqual({
-    script: "bun install && bun server.ts",
+    setup: "bun install",
+    script: "bun server.ts",
     rerun: "bun server.ts",
   });
   expect(devStart(project, true)).toEqual({ script: "bun server.ts", rerun: "bun server.ts" });
@@ -47,18 +48,20 @@ test("an argument with a space or a quote is passed as one shell word", () => {
   expect(devStart(project, true)?.script).toBe("bun 'my server'\\''s.ts'");
 });
 
-test("a file listing is read as directory entries, one level at a time", () => {
-  const files = ["package.json", "src/main.ts", "src/lib/util.ts", "srcs/other.ts"];
-  expect(entriesOf(files, "")).toEqual([
-    { name: "package.json", kind: "file" },
-    { name: "src", kind: "directory" },
-    { name: "srcs", kind: "directory" },
-  ]);
-  expect(entriesOf(files, "src")).toEqual([
-    { name: "main.ts", kind: "file" },
-    { name: "lib", kind: "directory" },
-  ]);
-  expect(entriesOf(files, "missing")).toEqual([]);
+test("detection reads the root and requested source directory without listing the entire tree", async () => {
+  const lookedUp: string[] = [];
+  const encoder = new TextEncoder();
+  const result = await detectWorkspaceTargets({
+    readBytes: async (path) =>
+      path === "src/server.ts" ? encoder.encode("Bun.serve({ port: 3000 });") : undefined,
+    readdir: async (path) => {
+      lookedUp.push(path);
+      if (path === "") return [{ name: "src", kind: "directory", path: "src" }];
+      return [{ name: "server.ts", kind: "file", path: "src/server.ts" }];
+    },
+  });
+  expect(lookedUp).toEqual(["", "src"]);
+  expect(result.detection.dev).toMatchObject({ command: "bun", args: ["src/server.ts"] });
 });
 
 test("monorepo targets run inside a subshell in their package directory", () => {
@@ -73,7 +76,8 @@ test("monorepo targets run inside a subshell in their package directory", () => 
   const [web] = targets;
   expect(web).toBeDefined();
   expect(devStart(detection, false)).toEqual({
-    script: "bun install && (cd apps/web && bun run dev)",
+    setup: "bun install",
+    script: "(cd apps/web && bun run dev)",
     rerun: undefined,
   });
   expect(devStart(detection, true)).toEqual({
@@ -103,7 +107,8 @@ test("selecting a root bare entry target preserves rerun and targetId", () => {
   expect(rootEntry).toBeDefined();
   if (rootEntry) {
     expect(devStartForTarget(detection, rootEntry, false)).toEqual({
-      script: "bun install && bun server.ts",
+      setup: "bun install",
+      script: "bun server.ts",
       rerun: "bun server.ts",
       targetId: "entry:server.ts",
     });

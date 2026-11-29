@@ -422,7 +422,7 @@ describe("GitHub proxy: release tarballs", () => {
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(body);
     expect(response.headers.get("content-type")).toBe("application/gzip");
-    expect(response.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=300");
     expect(response.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(calls.map((call) => call.url)).toEqual([

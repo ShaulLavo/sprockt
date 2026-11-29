@@ -338,7 +338,8 @@ async function buildReleaseResponse(
   }
   const headers = new Headers({
     "content-type": "application/gzip",
-    "cache-control": `public, max-age=${SHORT_CACHE}`,
+    // Keep the browser's five-minute HTTP cache and opt out of Bun's shared tarball cache.
+    "cache-control": `private, max-age=${SHORT_CACHE}`,
     ...SECURITY_HEADERS,
   });
   if (context.method === "HEAD") {

@@ -7,13 +7,13 @@
 
 .share-button {
   padding: 4px 12px;
-  border: 1px solid var(--line-strong, var(--border));
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
-  color: var(--fg, var(--text));
+  color: var(--fg);
 }
 
 .share-button:hover {
-  background: var(--bg-hover, var(--surface));
+  background: var(--bg-hover);
 }
 
 .share-button:focus-visible {
@@ -36,20 +36,20 @@
   width: min(360px, calc(100vw - 32px));
   margin: 0;
   padding: 10px;
-  border: 1px solid var(--line, var(--border));
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--bg-elevated, var(--surface-raised));
-  color: var(--fg-muted, var(--text-muted));
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
   font-size: 12px;
 }
 
 .share-link {
   width: 100%;
   padding: 6px 8px;
-  border: 1px solid var(--line, var(--border));
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--bg-input, var(--surface));
-  color: var(--fg, var(--text));
+  background: var(--bg-input);
+  color: var(--fg);
   font:
     12px ui-monospace,
     monospace;

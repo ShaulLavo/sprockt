@@ -170,6 +170,10 @@ export class TunnelWebSocket extends EventTarget {
 
   private receive(message: unknown): void {
     if (!message || typeof message !== "object" || !("type" in message)) return;
+    if (message.type === "ping") {
+      this.channel.port1.postMessage({ type: "pong" });
+      return;
+    }
     if (message.type === "accepted") return this.startHandshake();
     if (message.type === "data" && "chunk" in message && message.chunk instanceof Uint8Array)
       return this.data(message.chunk);

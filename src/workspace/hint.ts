@@ -2,19 +2,19 @@
 // had when it was last created, renamed, hydrated or listed here. Reactive via `hintRevision`, so
 // the title bar, boot screen and explorer update immediately when a workspace's real name is
 // hydrated from `/.sprockt/workspace.json` or `package.json`.
-import { INCOMPLETE } from "./metadata";
-import { createSignal } from "../lib/reactive";
 import {
   deriveGitHubWorkspaceName,
+  INCOMPLETE,
+  parseMeta,
+  serializeMeta,
+  type WorkspaceMeta,
+} from "./metadata";
+import { createSignal } from "../lib/reactive";
+import {
   deriveUploadFolderName,
   isPlaceholderWorkspaceName,
   mergeDerivedWorkspaceName,
   packageJsonName,
-  parsePartialWorkspaceMeta,
-  parseWorkspaceMeta,
-  serializeWorkspaceMeta,
-  type PartialWorkspaceMeta,
-  type WorkspaceMeta,
 } from "./workspace-meta";
 
 export const WORKSPACE_HINT_PREFIX = "sprockt:ws-meta:";
@@ -122,24 +122,26 @@ export function readWorkspaceHint(id: string): WorkspaceMeta | undefined {
   const fallback = fallbackHints.get(id);
   if (fallback) return fallback;
   try {
-    const raw = localStorage.getItem(WORKSPACE_HINT_PREFIX + id);
-    return raw ? parseWorkspaceMeta(raw) : undefined;
+    return parseMeta(localStorage.getItem(WORKSPACE_HINT_PREFIX + id) ?? undefined);
   } catch {
     return undefined;
   }
 }
 
 export function saveWorkspaceHint(id: string, meta: WorkspaceMeta): void {
+  const { name, template, created, lastOpened, state, defaultName, source } = meta;
+  const display = { name, template, created, lastOpened, state, defaultName, source };
+  const explicitName = name && !isPlaceholderWorkspaceName(meta);
   const pending = readPendingWorkspaceName(id);
   try {
-    localStorage.setItem(WORKSPACE_HINT_PREFIX + id, serializeWorkspaceMeta(meta));
+    localStorage.setItem(WORKSPACE_HINT_PREFIX + id, serializeMeta(display));
     fallbackHints.delete(id);
-    if (!isPlaceholderWorkspaceName(meta)) clearPendingWorkspaceName(id);
+    if (explicitName) clearPendingWorkspaceName(id);
   } catch {
-    fallbackHints.set(id, meta);
+    fallbackHints.set(id, display);
     // Keep a matching pending name in localStorage until either the full hint or workspace.json
     // is stored durably; clear it immediately only when replaced by a different explicit name.
-    if (!isPlaceholderWorkspaceName(meta) && pending !== meta.name) {
+    if (explicitName && pending !== name) {
       clearPendingWorkspaceName(id);
     }
   }
@@ -174,7 +176,7 @@ export function touchWorkspaceHint(id: string): void {
 }
 
 export interface HydrateWorkspaceNameDeps {
-  readMeta(): Promise<string | undefined>;
+  readMeta(): Promise<string | Uint8Array | undefined>;
   writeMeta?(json: string): Promise<void>;
   readPackageJson(): Promise<string | undefined>;
   readonly signal?: AbortSignal;
@@ -226,10 +228,11 @@ function createWorkspaceLock(suffix: string) {
 
 /** Serializes metadata read-modify-write per workspace within this tab and across attached tabs. */
 export const withWorkspaceMetaLock = createWorkspaceLock("meta-name");
+export const withFirstOpenLock = createWorkspaceLock("first-open");
 
 /**
- * Merges disk metadata read on the landing page with an existing browser hint, preserving a
- * pending adopted name when disk still holds a placeholder (e.g. after a transient write failure).
+ * Merges a landing disk read with a browser hint, preserving adopted names if disk has no
+ * explicit name yet.
  */
 export function mergeStoredWorkspaceMeta(
   id: string,
@@ -237,33 +240,34 @@ export function mergeStoredWorkspaceMeta(
   hint: WorkspaceMeta | undefined,
 ): WorkspaceMeta {
   const lastOpened = newerTimestamp(diskMeta.lastOpened, hint?.lastOpened) ?? diskMeta.lastOpened;
-  if (!isPlaceholderWorkspaceName(diskMeta)) return { ...diskMeta, lastOpened };
-  const candidate =
-    hint && !isPlaceholderWorkspaceName(hint) && hint.name !== id ? hint.name : readPendingWorkspaceName(id);
+  if (explicitWorkspaceName(diskMeta)) return { ...diskMeta, lastOpened };
+  const candidate = rememberedName(id, hint) ?? readPendingWorkspaceName(id);
   if (!candidate) return { ...diskMeta, lastOpened };
   const { defaultName: _placeholder, ...rest } = diskMeta;
   return { ...rest, name: candidate, lastOpened };
 }
 
-type MetaRead = { readonly ok: true; readonly raw: string | undefined } | { readonly ok: false };
+type MetaRead =
+  | { readonly ok: true; readonly disk: WorkspaceMeta | undefined; readonly readable: boolean }
+  | { readonly ok: false };
 
 async function readMetaStrict(deps: HydrateWorkspaceNameDeps): Promise<MetaRead> {
   try {
-    return { ok: true, raw: await deps.readMeta() };
+    const raw = await deps.readMeta();
+    const disk = parseMeta(raw);
+    return { ok: true, disk, readable: raw === undefined || disk !== undefined };
   } catch {
     return { ok: false };
   }
 }
 
-/** Whether `raw` is absent or a JSON object we can safely merge into without clobbering corrupt data. */
-function canMergeMetaRaw(raw: string | undefined): boolean {
-  if (raw === undefined) return true;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
-  } catch {
-    return false;
-  }
+function explicitWorkspaceName(meta: WorkspaceMeta | undefined): string | undefined {
+  return meta && !isPlaceholderWorkspaceName(meta) ? meta.name : undefined;
+}
+
+function rememberedName(id: string, hint: WorkspaceMeta | undefined): string | undefined {
+  const name = explicitWorkspaceName(hint);
+  return name === id ? undefined : name;
 }
 
 function newerTimestamp(a: string | undefined, b: string | undefined): string | undefined {
@@ -279,11 +283,10 @@ function newerTimestamp(a: string | undefined, b: string | undefined): string | 
 async function persistDerivedMeta(
   id: string,
   deps: HydrateWorkspaceNameDeps,
-  state: WorkspaceMeta["state"],
-  json: string,
+  meta: WorkspaceMeta,
 ): Promise<void> {
-  if (!deps.writeMeta || state === INCOMPLETE) return;
-  const written = await deps.writeMeta(json).then(
+  if (!deps.writeMeta || meta.state === INCOMPLETE) return;
+  const written = await deps.writeMeta(serializeMeta(meta)).then(
     () => true,
     () => false,
   );
@@ -292,33 +295,27 @@ async function persistDerivedMeta(
 
 async function deriveNameFromWorkspace(
   id: string,
-  partial: PartialWorkspaceMeta | undefined,
+  disk: WorkspaceMeta | undefined,
   deps: HydrateWorkspaceNameDeps,
 ): Promise<string | undefined> {
-  if (partial?.source?.kind === "github") {
-    return deriveGitHubWorkspaceName(partial.source.repo, partial.source.subdir);
+  if (disk?.source?.kind === "github") {
+    return deriveGitHubWorkspaceName(disk.source.repo, disk.source.subdir);
   }
   const pending = readPendingWorkspaceName(id);
   if (pending) return pending;
   return packageJsonName(await deps.readPackageJson().catch(() => undefined));
 }
 
-function hintFromPartial(
-  partial: PartialWorkspaceMeta,
-  name: string,
+function rememberOpenedWorkspace(
+  id: string,
+  disk: WorkspaceMeta,
   hint: WorkspaceMeta | undefined,
   nowIso: string,
-): WorkspaceMeta {
-  const lastOpened = newerTimestamp(newerTimestamp(partial.lastOpened, hint?.lastOpened), nowIso) ?? nowIso;
-  const source = partial.source ?? hint?.source;
-  return {
-    name,
-    template: partial.template ?? hint?.template ?? "blank",
-    created: partial.created ?? hint?.created ?? nowIso,
-    lastOpened,
-    ...(partial.state ? { state: partial.state } : {}),
-    ...(source ? { source } : {}),
-  };
+): void {
+  const lastOpened = newerTimestamp(newerTimestamp(disk.lastOpened, hint?.lastOpened), nowIso);
+  const name = disk.name ?? hint?.name;
+  const defaultName = disk.name ? disk.defaultName : hint?.defaultName;
+  saveWorkspaceHint(id, { ...disk, name, defaultName, lastOpened });
 }
 
 async function commitDerivedHydration(
@@ -333,24 +330,15 @@ async function commitDerivedHydration(
   // `pendingImport`) is never clobbered by a stale snapshot.
   const freshRead = await readMetaStrict(deps);
   if (!freshRead.ok || deps.signal?.aborted) return readWorkspaceHint(id)?.name ?? id;
-  const freshRaw = freshRead.raw;
-  const freshFile = freshRaw ? parseWorkspaceMeta(freshRaw) : undefined;
-  const freshPartial = parsePartialWorkspaceMeta(freshRaw);
-  if (freshFile && !isPlaceholderWorkspaceName(freshFile)) {
-    const lastOpened =
-      newerTimestamp(newerTimestamp(freshFile.lastOpened, latestHint?.lastOpened), nowIso) ?? nowIso;
+  const { disk, readable } = freshRead;
+  if (disk?.name && !isPlaceholderWorkspaceName(disk)) {
     clearPendingWorkspaceName(id);
-    saveWorkspaceHint(id, { ...freshFile, lastOpened });
-    return freshFile.name;
+    rememberOpenedWorkspace(id, disk, latestHint, nowIso);
+    return disk.name;
   }
-  if (freshPartial?.name && !freshPartial.defaultName) {
-    clearPendingWorkspaceName(id);
-    saveWorkspaceHint(id, hintFromPartial(freshPartial, freshPartial.name, latestHint, nowIso));
-    return freshPartial.name;
-  }
-  const { json, meta } = mergeDerivedWorkspaceName(freshRaw, derived, now, latestHint);
+  const meta = mergeDerivedWorkspaceName(disk, derived, now, latestHint);
   saveWorkspaceHint(id, meta);
-  if (canMergeMetaRaw(freshRaw)) await persistDerivedMeta(id, deps, freshPartial?.state, json);
+  if (readable) await persistDerivedMeta(id, deps, meta);
   return derived;
 }
 
@@ -371,49 +359,34 @@ export function hydrateWorkspaceName(id: string, deps: HydrateWorkspaceNameDeps)
       const hint = readWorkspaceHint(id);
       if (!metaRead.ok || deps.signal?.aborted) return hint?.name ?? id;
 
-      const rawMeta = metaRead.raw;
-      const fileMeta = rawMeta ? parseWorkspaceMeta(rawMeta) : undefined;
-      const partial = parsePartialWorkspaceMeta(rawMeta);
-
-      if (fileMeta && !isPlaceholderWorkspaceName(fileMeta)) {
-        const lastOpened =
-          newerTimestamp(newerTimestamp(fileMeta.lastOpened, hint?.lastOpened), nowIso) ?? nowIso;
+      const { disk, readable } = metaRead;
+      if (disk?.name && !isPlaceholderWorkspaceName(disk)) {
         clearPendingWorkspaceName(id);
-        saveWorkspaceHint(id, { ...fileMeta, lastOpened });
-        return fileMeta.name;
-      }
-
-      // Preserve any non-placeholder saved name on disk (along with its valid template/source/state)
-      // even if `workspace.json` lacks timestamps.
-      if (partial?.name && !partial.defaultName) {
-        clearPendingWorkspaceName(id);
-        saveWorkspaceHint(id, hintFromPartial(partial, partial.name, hint, nowIso));
-        return partial.name;
+        rememberOpenedWorkspace(id, disk, hint, nowIso);
+        return disk.name;
       }
 
       // If an earlier adoption/rename saved a real hint while disk still holds a placeholder or
       // nothing, retry persisting it to disk so clearing browser storage never loses the name.
-      if (hint && !isPlaceholderWorkspaceName(hint) && hint.name !== id) {
-        const lastOpened = newerTimestamp(hint.lastOpened, nowIso) ?? nowIso;
-        const { json, meta } = mergeDerivedWorkspaceName(rawMeta, hint.name, new Date(lastOpened), hint);
+      const hintName = rememberedName(id, hint);
+      if (hintName) {
+        const lastOpened = newerTimestamp(hint?.lastOpened, nowIso) ?? nowIso;
+        const meta = mergeDerivedWorkspaceName(disk, hintName, new Date(lastOpened), hint);
         saveWorkspaceHint(id, meta);
-        if (canMergeMetaRaw(rawMeta)) await persistDerivedMeta(id, deps, partial?.state, json);
-        return hint.name;
+        if (readable) await persistDerivedMeta(id, deps, meta);
+        return hintName;
       }
 
-      const derived = await deriveNameFromWorkspace(id, partial, deps);
+      const derived = await deriveNameFromWorkspace(id, disk, deps);
       const latestHint = readWorkspaceHint(id);
       if (deps.signal?.aborted) return latestHint?.name ?? id;
-      if (latestHint && !isPlaceholderWorkspaceName(latestHint) && latestHint.name !== id) {
-        return latestHint.name;
-      }
+      const latestName = rememberedName(id, latestHint);
+      if (latestName) return latestName;
       if (derived) return commitDerivedHydration(id, derived, latestHint, deps, now, nowIso);
 
-      if (fileMeta) {
-        const lastOpened =
-          newerTimestamp(newerTimestamp(fileMeta.lastOpened, latestHint?.lastOpened), nowIso) ?? nowIso;
-        saveWorkspaceHint(id, { ...fileMeta, lastOpened });
-        return fileMeta.name;
+      if (disk) {
+        rememberOpenedWorkspace(id, disk, latestHint, nowIso);
+        return disk.name ?? latestHint?.name ?? id;
       }
 
       return latestHint?.name ?? id;
@@ -449,8 +422,7 @@ export function adoptUploadedWorkspaceName(
   const folderName = deriveUploadFolderName(
     items.map((item) => ({ path: item.path, hasData: item.data !== undefined })),
   );
-  const currentHint = readWorkspaceHint(id);
-  const hasRealHint = currentHint && !isPlaceholderWorkspaceName(currentHint) && currentHint.name !== id;
+  const hasRealHint = rememberedName(id, readWorkspaceHint(id));
   if (!hasRealHint && folderName && !readPendingWorkspaceName(id)) {
     savePendingWorkspaceName(id, folderName);
   }
@@ -461,21 +433,13 @@ export function adoptUploadedWorkspaceName(
       const metaRead = await readMetaStrict(deps);
       if (!metaRead.ok || deps.signal?.aborted) return undefined;
 
-      const rawMeta = metaRead.raw;
-      const fileMeta = rawMeta ? parseWorkspaceMeta(rawMeta) : undefined;
-      const partial = parsePartialWorkspaceMeta(rawMeta);
-      const hint = readWorkspaceHint(id);
-
-      if (fileMeta && !isPlaceholderWorkspaceName(fileMeta)) {
+      if (explicitWorkspaceName(metaRead.disk)) {
         clearPendingWorkspaceName(id);
         return undefined;
       }
-      if (partial?.name && !partial.defaultName) {
-        clearPendingWorkspaceName(id);
-        return undefined;
-      }
-      if (hint && !isPlaceholderWorkspaceName(hint) && hint.name !== id) {
-        clearPendingIfReplacedOrDurable(id, hint.name);
+      const hintName = rememberedName(id, readWorkspaceHint(id));
+      if (hintName) {
+        clearPendingIfReplacedOrDurable(id, hintName);
         return undefined;
       }
 
@@ -485,29 +449,23 @@ export function adoptUploadedWorkspaceName(
         packageJsonName(await deps.readPackageJson().catch(() => undefined));
       if (!derived || deps.signal?.aborted) return undefined;
       const latestHint = readWorkspaceHint(id);
-      if (latestHint && !isPlaceholderWorkspaceName(latestHint) && latestHint.name !== id) {
-        clearPendingIfReplacedOrDurable(id, latestHint.name);
+      const latestName = rememberedName(id, latestHint);
+      if (latestName) {
+        clearPendingIfReplacedOrDurable(id, latestName);
         return undefined;
       }
 
       const freshRead = await readMetaStrict(deps);
       if (!freshRead.ok || deps.signal?.aborted) return undefined;
-      const freshRaw = freshRead.raw;
-      const freshFile = freshRaw ? parseWorkspaceMeta(freshRaw) : undefined;
-      const freshPartial = parsePartialWorkspaceMeta(freshRaw);
-      if (freshFile && !isPlaceholderWorkspaceName(freshFile)) {
-        clearPendingWorkspaceName(id);
-        return undefined;
-      }
-      if (freshPartial?.name && !freshPartial.defaultName) {
+      if (explicitWorkspaceName(freshRead.disk)) {
         clearPendingWorkspaceName(id);
         return undefined;
       }
 
       const now = deps.now ? deps.now() : new Date();
-      const { json, meta } = mergeDerivedWorkspaceName(freshRaw, derived, now, latestHint);
+      const meta = mergeDerivedWorkspaceName(freshRead.disk, derived, now, latestHint);
       saveWorkspaceHint(id, meta);
-      if (canMergeMetaRaw(freshRaw)) await persistDerivedMeta(id, deps, freshPartial?.state, json);
+      if (freshRead.readable) await persistDerivedMeta(id, deps, meta);
       return derived;
     },
     deps.signal,

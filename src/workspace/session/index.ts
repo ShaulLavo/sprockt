@@ -8,12 +8,13 @@ import type { PreviewTransport } from "../../preview/transport";
 import { bootWorkspace, type BootOptions, type BootStage, type WorkspaceRuntime } from "../../runtime/boot";
 import { createTerminalStore, type TerminalStore } from "../../terminal/store";
 import { createDevServer, type DevServer } from "../../tasks/dev-server";
+import { createDevProcessReadiness } from "../../tasks/process-readiness";
 import { createCommands, createStatusItems, type Commands, type StatusItems } from "./slots";
 import { hydrateWorkspaceName, type HydrateWorkspaceNameDeps } from "../hint";
 import { tearDownAll } from "../lifecycle";
 import { PROJECT_ROOT } from "../paths";
 import { withServerEnv } from "./shell-env";
-import { runFirstOpenPlan } from "./first-open";
+import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
 
 const metaDecoder = new TextDecoder();
 
@@ -68,10 +69,18 @@ function bootWorkspaceNameDeps(
   };
 }
 
+async function runFirstInstall(terminals: TerminalStore, signal: AbortSignal): Promise<FirstOpenOutcome> {
+  terminals.requestReveal();
+  const tabId = terminals.create({ title: "dev", named: true });
+  const terminal = await terminals.waitForHandle(tabId, signal);
+  if (!terminal.ok || signal.aborted || terminals.handle(tabId) !== terminal.handle) return "retry";
+  const exit = await terminal.handle.submit("bun install");
+  return exit === 0 ? "accepted" : "retry";
+}
+
 export interface WorkspaceSession extends WorkspaceRuntime {
   readonly files: FileService;
   readonly preview: PreviewTransport;
-  /** Terminal tabs; `terminals.create({ run })` opens a shell that runs a command. */
   readonly terminals: TerminalStore;
   readonly devServer: DevServer;
   /** Status bar items other slices fill (`STATUS_SLOT` in slots.ts). */
@@ -110,6 +119,7 @@ export async function openWorkspace(
   // A workspace that never opened has no identity to claim; nobody waits for one.
   opened.promise.catch(() => {});
   const preview = createPreviewTransport(id, opened.promise);
+  const readiness = createDevProcessReadiness();
   let booted: WorkspaceRuntime;
   try {
     booted = await bootWorkspace(
@@ -122,8 +132,12 @@ export async function openWorkspace(
       {
         ...options,
         // The transport learns about every port a Bun process listens on.
-        ports: {
-          listening: (port, backend) => preview.register(port, backend),
+        network: {
+          started: readiness.started,
+          listening: (port, backend) => {
+            preview.register(port, backend);
+            readiness.listening(backend);
+          },
           stopped: (port, backend) => preview.unregister(port, backend),
         },
         // Start hydrating as soon as workspace storage opens so the boot card shows the real
@@ -149,14 +163,22 @@ export async function openWorkspace(
   const files = createFileService(booted.runtime, booted.id);
   const terminals = createTerminalStore();
   const shell = withServerEnv(booted.shell, preview.serverEnv);
-  const devServer = createDevServer({ id, runtime: booted.runtime, shell, files, preview, terminals });
+  const devServer = createDevServer({
+    id,
+    runtime: booted.runtime,
+    shell,
+    files,
+    preview,
+    terminals,
+    readiness,
+  });
   const { signal } = lifecycle;
   if (!moved) terminals.create();
-  const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, (plan) => {
-    if (plan.dev) return devServer.start();
-    if (!plan.install) return;
-    terminals.requestReveal();
-    terminals.create({ title: "dev", named: true, run: "bun install" });
+  const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, async (plan) => {
+    if (plan.dev)
+      return (await devServer.startAndWait(signal, plan.install !== undefined)) ? "accepted" : "retry";
+    if (!plan.install) return "retry";
+    return runFirstInstall(terminals, signal);
   }).catch((error: unknown) => {
     if (!signal.aborted) console.error("Workspace startup failed", error);
   });

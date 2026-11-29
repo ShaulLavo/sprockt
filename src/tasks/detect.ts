@@ -7,40 +7,18 @@ import {
   type ProjectTargetsDetection,
   type WorkspaceTarget,
 } from "../importer/detect/detect";
-import type { FsDirent, ProjectFs } from "../lib/fs/types";
+import type { ProjectReader } from "../lib/fs/types";
 
 export type { WorkspaceTarget };
 
-const readOnly = (): never => {
-  throw new Error("Project detection only reads files");
-};
-
-/** The entries directly inside `directory` (`""` is the project root), from a file listing. */
-export function entriesOf(files: readonly string[], directory: string): FsDirent[] {
-  const prefix = directory ? `${directory}/` : "";
-  const kinds = new Map<string, FsDirent["kind"]>();
-  for (const file of files) {
-    if (!file.startsWith(prefix)) continue;
-    const [name, ...deeper] = file.slice(prefix.length).split("/");
-    if (name) kinds.set(name, deeper.length > 0 ? "directory" : "file");
-  }
-  return Array.from(kinds, ([name, kind]) => ({ name, kind }));
-}
-
-/** What detection needs of a filesystem, answered by the workspace's file service. */
-async function projectView(files: FileService): Promise<ProjectFs> {
-  const listing = await files.list();
-  return {
-    readFile: (path) => files.readBytes(path),
-    readdir: async (path) => entriesOf(listing, path),
-    stat: readOnly,
-    writeFile: readOnly,
-    mkdir: readOnly,
+export async function detectWorkspaceTargets(
+  files: Pick<FileService, "readBytes" | "readdir">,
+): Promise<ProjectTargetsDetection> {
+  const project: ProjectReader = {
+    readFile: files.readBytes,
+    readdir: async (path) => (await files.readdir(path)) ?? [],
   };
-}
-
-export async function detectWorkspaceTargets(files: FileService): Promise<ProjectTargetsDetection> {
-  return detectProjectTargetsInFs(await projectView(files));
+  return detectProjectTargetsInFs(project);
 }
 
 export async function detectWorkspace(files: FileService): Promise<ProjectDetection> {
@@ -52,7 +30,9 @@ export const shellWord = (word: string) =>
 
 /** How the dev-server task starts a project. */
 export interface DevStart {
-  /** The shell command for the first start, with the install in front when one is needed. */
+  /** A prerequisite that has to finish successfully before the dev command can start. */
+  readonly setup?: string;
+  /** The dev command. */
   readonly script: string;
   /**
    * What to run again when a source file changes, for a command that does not pick edits up by
@@ -91,7 +71,11 @@ export function devStart(detection: ProjectDetection, hasNodeModules: boolean): 
   if (!start || !detection.dev) return undefined;
   const install = detection.install && !hasNodeModules;
   const bareEntry = detection.devScript === undefined && detection.dev.command === "bun";
-  return { script: install ? `bun install && ${start}` : start, rerun: bareEntry ? start : undefined };
+  return {
+    ...(install ? { setup: "bun install" } : {}),
+    script: start,
+    rerun: bareEntry ? start : undefined,
+  };
 }
 
 /** How to start one chosen monorepo/workspace target (or root entry / script). */
@@ -105,7 +89,8 @@ export function devStartForTarget(
     [target.command.command].concat(target.command.args).map(shellWord).join(" ");
   const install = detection.install && !hasNodeModules;
   return {
-    script: install ? `bun install && ${start}` : start,
+    ...(install ? { setup: "bun install" } : {}),
+    script: start,
     rerun: target.bareEntry ? start : undefined,
     targetId: target.id,
   };

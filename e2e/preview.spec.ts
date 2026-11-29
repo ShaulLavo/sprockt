@@ -259,6 +259,19 @@ test("a server that writes files when it starts is started once, and edits resta
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 });
 
+test("saving again interrupts a dev restart that has not reached its listener", async ({ page }) => {
+  await newWorkspace(page);
+  await writeFile(page, "server.ts", SERVER);
+  await page.getByTestId("preview-start").click();
+  const heading = frame(page).getByRole("heading");
+  await expect(heading).toHaveText("Hello from Bun.serve");
+
+  await writeFile(page, "server.ts", 'await Bun.write("paused.txt", "yes"); setInterval(() => {}, 30000);');
+  await expect(page.getByTestId("file-tree")).toContainText("paused.txt");
+  await writeFile(page, "server.ts", SERVER.replace("Hello from Bun.serve", "Fixed after restart"));
+  await expect(heading).toHaveText("Fixed after restart");
+});
+
 test("reload, the error indicator and the viewport switch", async ({ page }) => {
   await newWorkspace(page);
   await writeFile(page, "server.ts", SERVER);
@@ -362,6 +375,23 @@ test("the Bun.serve + bun:sqlite starter starts automatically and renders", asyn
   await app.getByRole("button", { name: "Add" }).click();
   await expect(app.getByText("written from the preview")).toBeVisible();
   await expect(urlBar(page)).toHaveValue("/");
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
+});
+
+test("a starter retries first-open after the dev terminal fails before accepting the job", async ({
+  page,
+}) => {
+  const shell = "**/guests/**/shell-engine.wasm";
+  await page.route(shell, (route) => route.fulfill({ status: 503 }));
+  await page.goto("/");
+  await page.getByTestId("template-bun-sqlite").click();
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
+  await expect(page.getByTestId("preview-task-output")).toContainText(/shell|wasm|503/i);
+  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+
+  await page.unroute(shell);
+  await page.reload();
+  await expect(frame(page).getByRole("heading")).toHaveText("Bun.serve + bun:sqlite");
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 });
 
