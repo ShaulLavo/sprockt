@@ -199,7 +199,6 @@ export function createSprocktTerminalThemeSubscribable(
 interface AttachedSessionRecord {
   readonly browserSession: BrowserSession;
   readonly getToldSize: () => TerminalSize;
-  readonly submit: TerminalHandle["submit"];
 }
 
 export interface WaffleTerminalBridge {
@@ -304,8 +303,6 @@ export function createWaffleTerminalBridge(
     },
     async attach(sessionId, { initialSize, signal, onEvent }) {
       let told: TerminalSize = { columns: initialSize.cols, rows: initialSize.rows };
-      let commandStarted: (() => void) | undefined;
-
       let browserSession: BrowserSession;
       try {
         browserSession = await BrowserSession.create({
@@ -327,7 +324,6 @@ export function createWaffleTerminalBridge(
             if (state === "failed" && detail) {
               onEvent({ type: "error", message: detail });
             }
-            if (state === "running") commandStarted?.();
           },
         });
       } catch (error: unknown) {
@@ -343,16 +339,7 @@ export function createWaffleTerminalBridge(
         return { write: () => {}, resize: () => {}, detach: () => {} };
       }
 
-      const submit: TerminalHandle["submit"] = async (command, onStart) => {
-        commandStarted = onStart;
-        try {
-          await browserSession.submit(command);
-          return browserSession.lastExit;
-        } finally {
-          if (commandStarted === onStart) commandStarted = undefined;
-        }
-      };
-      attached.set(sessionId, { browserSession, getToldSize: () => told, submit });
+      attached.set(sessionId, { browserSession, getToldSize: () => told });
 
       // bash-web has no historical replay stream; open ReplayGate immediately after creation.
       onEvent({ type: "ready" });
@@ -391,7 +378,7 @@ export function createWaffleTerminalBridge(
   function bindTerminalHandle(sessionId: string, terminal: Terminal): void {
     const record = attached.get(sessionId);
     if (!record) return;
-    const { browserSession, getToldSize, submit } = record;
+    const { browserSession, getToldSize } = record;
     let disposal: Promise<void> | undefined;
     const handle: TerminalHandle = {
       lines: () => terminal.visibleLines().map((line) => line.trimEnd()),
@@ -400,7 +387,10 @@ export function createWaffleTerminalBridge(
         return { screen: { columns, rows }, shell: getToldSize() };
       },
       focus: () => terminal.focus(),
-      submit,
+      async submit(command) {
+        await browserSession.submit(command);
+        return browserSession.lastExit;
+      },
       input: (data) => browserSession.input(data),
       interrupt: () => browserSession.interrupt(),
       isRunning: () => browserSession.running,

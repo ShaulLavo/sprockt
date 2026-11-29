@@ -24,6 +24,7 @@ import {
   type WorkspaceTarget,
 } from "./detect";
 import { latestOnly } from "./latest";
+import type { DevProcessStarts } from "./process-start";
 import { affectsProject, isSourceEdit, restartingProcess, type Run } from "./restarting";
 
 export type { DevServerStatus } from "./dev-server-line";
@@ -81,6 +82,7 @@ export interface DevServerHost {
   readonly shell: ShellSettings;
   readonly files: Pick<FileService, "readdir" | "readBytes" | "subscribe" | "subscribeEdits">;
   readonly preview: Pick<PreviewTransport, "servers" | "subscribe">;
+  readonly processStarts: Pick<DevProcessStarts, "watch">;
   /** When present, dev server runs appear inside a visible `dev` terminal tab. */
   readonly terminals?: TerminalStore;
   /** Test seam for injecting fake Web Locks / BroadcastChannel without a browser. */
@@ -243,11 +245,12 @@ export function createDevServer(host: DevServerHost): DevServer {
       interrupt();
     };
     signal.addEventListener("abort", abort, { once: true });
+    const receipt = host.processStarts.watch(() => {
+      accepted = true;
+      started.resolve(true);
+    });
     const done = handle
-      .submit(anchoredCommand(script), () => {
-        accepted = true;
-        started.resolve(true);
-      })
+      .submit(anchoredCommand(receipt.command(script)))
       .then(
         (status) => started.resolve(status === 0),
         (error: unknown) => {
@@ -259,7 +262,10 @@ export function createDevServer(host: DevServerHost): DevServer {
         settled = true;
         unsubscribeOutput();
       });
-    const didStart = await started.promise.finally(() => signal.removeEventListener("abort", abort));
+    const didStart = await started.promise.finally(() => {
+      receipt.dispose();
+      signal.removeEventListener("abort", abort);
+    });
     signal.throwIfAborted();
     if (!didStart) throw new Error("The dev command exited before starting.");
     return { done, interrupt };

@@ -61,6 +61,12 @@ function fakeHost(
     },
     files,
     preview,
+    processStarts: {
+      watch(accepted: () => void) {
+        queueMicrotask(accepted);
+        return { command: (script: string) => script, dispose() {} };
+      },
+    },
     terminals,
     coordinator: {
       tabId: shared?.tabId,
@@ -80,10 +86,9 @@ function makeFakeHandle(onSubmit: (cmd: string) => Promise<void>): TerminalHandl
     lines: () => [],
     size: () => ({ screen: { columns: 80, rows: 24 }, shell: { columns: 80, rows: 24 } }),
     focus: () => {},
-    async submit(cmd, onStart) {
+    async submit(cmd) {
       handle.running = true;
       try {
-        onStart?.();
         await onSubmit(cmd);
         return 0;
       } finally {

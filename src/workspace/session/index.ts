@@ -8,6 +8,7 @@ import type { PreviewTransport } from "../../preview/transport";
 import { bootWorkspace, type BootOptions, type BootStage, type WorkspaceRuntime } from "../../runtime/boot";
 import { createTerminalStore, type TerminalStore } from "../../terminal/store";
 import { createDevServer, type DevServer } from "../../tasks/dev-server";
+import { createDevProcessStarts } from "../../tasks/process-start";
 import { createCommands, createStatusItems, type Commands, type StatusItems } from "./slots";
 import { hydrateWorkspaceName, type HydrateWorkspaceNameDeps } from "../hint";
 import { tearDownAll } from "../lifecycle";
@@ -118,6 +119,7 @@ export async function openWorkspace(
   // A workspace that never opened has no identity to claim; nobody waits for one.
   opened.promise.catch(() => {});
   const preview = createPreviewTransport(id, opened.promise);
+  const processStarts = createDevProcessStarts();
   let booted: WorkspaceRuntime;
   try {
     booted = await bootWorkspace(
@@ -130,7 +132,8 @@ export async function openWorkspace(
       {
         ...options,
         // The transport learns about every port a Bun process listens on.
-        ports: {
+        network: {
+          started: processStarts.started,
           listening: (port, backend) => preview.register(port, backend),
           stopped: (port, backend) => preview.unregister(port, backend),
         },
@@ -157,7 +160,15 @@ export async function openWorkspace(
   const files = createFileService(booted.runtime, booted.id);
   const terminals = createTerminalStore();
   const shell = withServerEnv(booted.shell, preview.serverEnv);
-  const devServer = createDevServer({ id, runtime: booted.runtime, shell, files, preview, terminals });
+  const devServer = createDevServer({
+    id,
+    runtime: booted.runtime,
+    shell,
+    files,
+    preview,
+    terminals,
+    processStarts,
+  });
   const { signal } = lifecycle;
   if (!moved) terminals.create();
   const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, async (plan) => {

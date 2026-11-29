@@ -1,11 +1,10 @@
 // Boots one workspace: a Waffle runtime on its persistent IndexedDB filesystem, with Bun, the
 // everyday command-line programs and the shell registered on it. Nothing here knows about UI.
 import { installShellCommands } from "bash-web";
-import { installBunAdapters, installBunSharedObjects } from "bun-wasm";
+import { installBunAdapters, installBunSharedObjects, type BunNetworkOptions } from "bun-wasm";
 import { createRuntime, openIdleWorkspace, type GuestLauncher, type Runtime } from "waffle";
 import { installBase } from "waffle-base";
 import { createGitPackage } from "waffle-git/program";
-import type { PreviewServer as PreviewBackend } from "waffle/browser/preview";
 import { PROJECT_ROOT, storageName } from "../workspace/paths";
 import { runtimeAssets } from "./assets";
 import { bootUntilHandedOver } from "./handover";
@@ -23,8 +22,8 @@ export interface BootOptions {
   readonly takeOver?: boolean;
   /** Aborts when the workspace is closed, also while it still waits for storage. */
   readonly signal?: AbortSignal;
-  /** Told about every port a Bun process listens on: the preview transport. */
-  readonly ports?: PortListener;
+  /** Observes Bun process launches and listening ports. */
+  readonly network?: Pick<BunNetworkOptions, "started" | "listening" | "stopped">;
   /** Called as soon as workspace storage is open, before program installation starts. */
   readonly onStorageReady?: (runtime: Runtime) => void;
 }
@@ -92,20 +91,14 @@ function createWorkspaceRuntime(id: string, takeOver: boolean, onStage: (stage: 
   });
 }
 
-/** Told when a Bun process starts or stops listening on a port, with the way to reach it. */
-export interface PortListener {
-  listening(port: number, backend: PreviewBackend): void;
-  stopped(port: number, backend: PreviewBackend): void;
-}
-
-async function installPrograms(runtime: Runtime, ports: PortListener | undefined): Promise<string> {
+async function installPrograms(runtime: Runtime, network: BootOptions["network"]): Promise<string> {
   installBunSharedObjects(runtime);
   const bun = installBunAdapters(runtime, {
     workerUrl: runtimeAssets.bunWorker,
     notificationWorkerUrl: runtimeAssets.bunNotificationWorker,
     engine: "browser",
     asset: runtimeAssets.bunGuest,
-    network: { ...ports, rewritePackageUrl: rewriteGitHubReleaseTarballUrl },
+    network: { ...network, rewritePackageUrl: rewriteGitHubReleaseTarballUrl },
   });
   const base = installBase(runtime, { launcher: programLauncher(runtimeAssets.programWorker) });
   const shell = installShellCommands(runtime, {
@@ -160,7 +153,7 @@ export async function bootWorkspace(
     await runtime.filesystem.mkdirp(PROJECT_ROOT);
     options.onStorageReady?.(runtime);
     onStage("programs");
-    const programs = await installPrograms(runtime, options.ports);
+    const programs = await installPrograms(runtime, options.network);
     await runtime.filesystem.flush();
     return programs;
   });
