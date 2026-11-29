@@ -5,6 +5,7 @@ import {
   newWorkspace,
   openFile,
   runInTerminal,
+  terminalText,
   test,
   typeInEditor,
   withoutAutosave,
@@ -34,8 +35,11 @@ test("workbench hotkeys toggle panes and Mod+Shift+P opens command mode", async 
   await expect(page.locator("#wb-slot-terminal")).toBeVisible();
 
   await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.type("echo shortcut-proe");
   await page.keyboard.press("Control+b");
+  await page.keyboard.type("b");
   await page.keyboard.press("Control+j");
+  await expect.poll(() => terminalText(page)).toMatch(/^shortcut-probe\s*$/m);
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-explorer", "open");
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
 
