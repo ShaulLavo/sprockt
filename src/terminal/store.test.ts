@@ -464,4 +464,101 @@ describe("createTerminalStore", () => {
     expect(clearedEvents.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
     clearedAbort.abort();
   });
+
+  test("suppresses DSR reply when cancelling ESC predates attach and forwards it when ESC follows attach", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+
+    // Case 1: "\x1b]0;Paint\x1b" -> attach -> "[6n" (cancelling ESC predates attach -> suppress reply).
+    const preEscId = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(preEscId);
+    harness.drivers[0]!.emitOutput("\x1b]0;Paint\x1b");
+
+    const preEscEvents: TerminalStreamEvent[] = [];
+    const preEscAbort = new AbortController();
+    await store.attachView(preEscId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: preEscAbort.signal,
+      onEvent: (event) => preEscEvents.push(event),
+    });
+    expect(preEscEvents.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
+
+    harness.drivers[0]!.emitOutput("[6n");
+    expect(preEscEvents.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;Paint\x1b\\"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b[6n"), sendReply: null },
+    ]);
+    preEscAbort.abort();
+
+    // Case 2: Both attachment points around an isolated ESC with split "[6" + "nHELLO":
+    //   View A attaches BEFORE "\x1b" -> restores Paint suppressed, receives "\x1b[6" + "nHELLO" live.
+    //   View B attaches AFTER "\x1b"  -> restores Paint suppressed, receives "\x1b[6n" suppressed + "HELLO" live.
+    const isolatedId = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(isolatedId);
+    harness.drivers[1]!.emitOutput("\x1b]0;Paint");
+
+    const beforeEvents: TerminalStreamEvent[] = [];
+    const beforeAbort = new AbortController();
+    await store.attachView(isolatedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: beforeAbort.signal,
+      onEvent: (event) => beforeEvents.push(event),
+    });
+
+    harness.drivers[1]!.emitOutput("\x1b");
+
+    const afterEvents: TerminalStreamEvent[] = [];
+    const afterAbort = new AbortController();
+    await store.attachView(isolatedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: afterAbort.signal,
+      onEvent: (event) => afterEvents.push(event),
+    });
+
+    harness.drivers[1]!.emitOutput("[6");
+    expect(beforeEvents.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;Paint\x1b\\"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b[6") },
+    ]);
+    expect(afterEvents.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;Paint\x1b\\"), sendReply: null },
+    ]);
+
+    harness.drivers[1]!.emitOutput("nHELLO");
+    expect(beforeEvents.slice(4)).toEqual([{ type: "output", data: encoder.encode("nHELLO") }]);
+    expect(afterEvents.slice(3)).toEqual([
+      { type: "output", data: encoder.encode("\x1b[6n"), sendReply: null },
+      { type: "output", data: encoder.encode("HELLO") },
+    ]);
+
+    beforeAbort.abort();
+    afterAbort.abort();
+
+    // Case 3: "\x1b]0;Paint\x1b" -> attach -> "\x1b[6n" (second ESC starts after attach -> live reply).
+    const doubleEscId = store.create();
+    harness.drivers[2]!.resolveBoot();
+    await store.waitForProcess(doubleEscId);
+    harness.drivers[2]!.emitOutput("\x1b]0;Paint\x1b");
+
+    const doubleEscEvents: TerminalStreamEvent[] = [];
+    const doubleEscAbort = new AbortController();
+    await store.attachView(doubleEscId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: doubleEscAbort.signal,
+      onEvent: (event) => doubleEscEvents.push(event),
+    });
+    harness.drivers[2]!.emitOutput("\x1b[6n");
+    expect(doubleEscEvents.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;Paint\x1b\\"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b\x18"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b[6n") },
+    ]);
+    doubleEscAbort.abort();
+  });
 });

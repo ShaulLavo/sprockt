@@ -9,6 +9,7 @@ const MAX_GROUND_CHUNK_BYTES = 4 * 1024;
 const ST_BYTES = Uint8Array.from([0x1b, 0x5c]);
 const BACKSLASH_BYTE = Uint8Array.from([0x5c]);
 const CAN_BYTE = Uint8Array.from([0x18]);
+const EMPTY_BYTES = new Uint8Array(0);
 
 type ParserState = "ground" | "escape" | "csi" | "osc" | "osc_esc" | "string" | "string_esc";
 
@@ -32,7 +33,31 @@ export interface ReplayGroundTransition {
   readonly postBoundary: Uint8Array;
 }
 
+export interface ReplayPreAttachEscSplit {
+  /** Stream byte offset of the cancelling `ESC` that ended an earlier chunk. */
+  readonly escOffset: number;
+  /** Historical sequence closed by that `ESC` (`null` if oversized and dropped). */
+  readonly closedPrefix: Uint8Array | null;
+  /**
+   * Resumed bytes (`0x1b` + incoming chunk) delivered live to waiting views that attached at or
+   * before `escOffset` (so the replacement sequence began after their attachment).
+   */
+  readonly postEscLive: Uint8Array;
+  /**
+   * Outcome of scanning `postEscLive` as a pre-attachment sequence for views that attached
+   * strictly after `escOffset`: `null` while the replacement sequence is still pending, or a
+   * `ReplayGroundTransition` once it reaches Ground or is cancelled by a later post-attach `ESC`.
+   */
+  readonly afterEscTransition: ReplayGroundTransition | null;
+}
+
 export interface ReplayRingFeedResult {
+  /**
+   * Present when the feed resolved a pre-chunk cancelling `ESC` (`osc_esc` / `string_esc`), where
+   * views attached at or before `escOffset` receive the replacement sequence live while views
+   * attached after `escOffset` keep its replies suppressed until Ground.
+   */
+  readonly preAttachEscSplit: ReplayPreAttachEscSplit | null;
   /**
    * Present when the feed began mid-sequence or mid-UTF-8 code point (`!inGround`) and crossed
    * back into `Ground` during this chunk. Callers with views in `awaitingSequenceGround` deliver
@@ -40,6 +65,11 @@ export interface ReplayRingFeedResult {
    */
   readonly groundTransition: ReplayGroundTransition | null;
 }
+
+const EMPTY_FEED_RESULT: ReplayRingFeedResult = {
+  preAttachEscSplit: null,
+  groundTransition: null,
+};
 
 function concatBytes(chunks: readonly Uint8Array[], totalLength: number): Uint8Array {
   if (chunks.length === 1) return chunks[0]!.slice();
@@ -164,7 +194,9 @@ export class TerminalReplayRing {
   private readonly records: (Uint8Array | undefined)[] = [];
   private recordHead = 0;
   private totalReplayBytes = 0;
+  private totalBytesFed = 0;
   private state: ParserState = "ground";
+  private pendingEscOffset = -1;
   private sequenceParts: Uint8Array[] = [];
   private sequenceBytes = 0;
   private overflowed = false;
@@ -178,6 +210,10 @@ export class TerminalReplayRing {
 
   get inGround(): boolean {
     return this.state === "ground" && this.pendingUtf8.length === 0;
+  }
+
+  get bytesFed(): number {
+    return this.totalBytesFed;
   }
 
   get isOverflowed(): boolean {
@@ -204,16 +240,18 @@ export class TerminalReplayRing {
   }
 
   feed(chunk: Uint8Array): ReplayRingFeedResult {
-    if (chunk.byteLength === 0) return { groundTransition: null };
+    if (chunk.byteLength === 0) return EMPTY_FEED_RESULT;
+    const chunkStartOffset = this.totalBytesFed;
+    this.totalBytesFed += chunk.byteLength;
 
-    if (this.pendingUtf8.length > 0) return this.continuePendingUtf8(chunk);
-    if (this.state !== "ground") return this.continuePendingSequence(chunk);
+    if (this.pendingUtf8.length > 0) return this.continuePendingUtf8(chunk, chunkStartOffset);
+    if (this.state !== "ground") return this.continuePendingSequence(chunk, chunkStartOffset);
 
-    this.feedFromGround(chunk, 0);
-    return { groundTransition: null };
+    this.feedFromGround(chunk, 0, chunkStartOffset);
+    return EMPTY_FEED_RESULT;
   }
 
-  private continuePendingUtf8(chunk: Uint8Array): ReplayRingFeedResult {
+  private continuePendingUtf8(chunk: Uint8Array, chunkStartOffset: number): ReplayRingFeedResult {
     const lead = this.pendingUtf8[0]!;
     let consumed = 0;
     while (consumed < chunk.byteLength && this.pendingUtf8.length < this.pendingUtf8Expected) {
@@ -224,38 +262,77 @@ export class TerminalReplayRing {
     }
     const stillIncomplete =
       this.pendingUtf8.length < this.pendingUtf8Expected && consumed === chunk.byteLength;
-    if (stillIncomplete) return { groundTransition: null };
+    if (stillIncomplete) return EMPTY_FEED_RESULT;
 
     const completed = Uint8Array.from(this.pendingUtf8);
     this.pendingUtf8.length = 0;
     this.pendingUtf8Expected = 0;
     this.pushRecord(completed);
     const postBoundary = chunk.subarray(consumed);
-    this.feedFromGround(chunk, consumed);
-    return { groundTransition: { completedSequence: completed, postBoundary } };
+    this.feedFromGround(chunk, consumed, chunkStartOffset);
+    return { preAttachEscSplit: null, groundTransition: { completedSequence: completed, postBoundary } };
   }
 
-  private continuePendingSequence(chunk: Uint8Array): ReplayRingFeedResult {
-    const scan = this.scanSequence(chunk, 0);
+  private continuePendingSequence(chunk: Uint8Array, chunkStartOffset: number): ReplayRingFeedResult {
+    const scan = this.scanSequence(chunk, 0, chunkStartOffset);
     if (scan.kind === "pending") {
       this.appendToSequence(chunk);
-      return { groundTransition: null };
+      return EMPTY_FEED_RESULT;
     }
     if (scan.kind === "cancelled") {
+      if (scan.prependEsc) return this.handlePreAttachEscSplit(chunk, scan.cancelledState);
       const prefix = chunk.subarray(0, scan.restartOffset);
-      const terminator = cancellationTerminator(scan.cancelledState, scan.prependEsc);
+      const terminator = cancellationTerminator(scan.cancelledState, false);
       const completedSequence = this.finishSequence(prefix, terminator);
-      const resumed = scan.prependEsc ? prependByte(0x1b, chunk) : chunk.subarray(scan.restartOffset);
-      this.feedFromGround(resumed, 0);
-      return { groundTransition: { completedSequence, postBoundary: resumed } };
+      const resumed = chunk.subarray(scan.restartOffset);
+      this.feedFromGround(chunk, scan.restartOffset, chunkStartOffset);
+      return { preAttachEscSplit: null, groundTransition: { completedSequence, postBoundary: resumed } };
     }
     const completedSequence = this.finishSequence(chunk.subarray(0, scan.end));
     const postBoundary = chunk.subarray(scan.end);
-    this.feedFromGround(chunk, scan.end);
-    return { groundTransition: { completedSequence, postBoundary } };
+    this.feedFromGround(chunk, scan.end, chunkStartOffset);
+    return { preAttachEscSplit: null, groundTransition: { completedSequence, postBoundary } };
   }
 
-  private feedFromGround(chunk: Uint8Array, start: number): void {
+  private handlePreAttachEscSplit(
+    chunk: Uint8Array,
+    cancelledState: Exclude<ParserState, "ground">,
+  ): ReplayRingFeedResult {
+    const escOffset = this.pendingEscOffset;
+    const terminator = cancellationTerminator(cancelledState, true);
+    const closedPrefix = this.finishSequence(EMPTY_BYTES, terminator);
+    const postEscLive = prependByte(0x1b, chunk);
+    const afterEscTransition = this.scanReplacementSequence(postEscLive, escOffset);
+    return {
+      preAttachEscSplit: { escOffset, closedPrefix, postEscLive, afterEscTransition },
+      groundTransition: null,
+    };
+  }
+
+  private scanReplacementSequence(postEscLive: Uint8Array, escOffset: number): ReplayGroundTransition | null {
+    this.state = "escape";
+    this.overflowed = false;
+    this.pendingEscOffset = -1;
+    const nextScan = this.scanSequence(postEscLive, 1, escOffset);
+    if (nextScan.kind === "pending") {
+      this.appendToSequence(postEscLive);
+      return null;
+    }
+    if (nextScan.kind === "cancelled") {
+      const prefix = postEscLive.subarray(0, nextScan.restartOffset);
+      const terminator = cancellationTerminator(nextScan.cancelledState, false);
+      const completedSequence = this.finishSequence(prefix, terminator);
+      const postBoundary = postEscLive.subarray(nextScan.restartOffset);
+      this.feedFromGround(postEscLive, nextScan.restartOffset, escOffset);
+      return { completedSequence, postBoundary };
+    }
+    const completedSequence = this.finishSequence(postEscLive.subarray(0, nextScan.end));
+    const postBoundary = postEscLive.subarray(nextScan.end);
+    this.feedFromGround(postEscLive, nextScan.end, escOffset);
+    return { completedSequence, postBoundary };
+  }
+
+  private feedFromGround(chunk: Uint8Array, start: number, baseOffset: number): void {
     let pos = start;
     while (pos < chunk.byteLength) {
       const escIdx = chunk.indexOf(0x1b, pos);
@@ -267,7 +344,8 @@ export class TerminalReplayRing {
       if (pos >= chunk.byteLength) break;
       this.state = "escape";
       this.overflowed = false;
-      const scan = this.scanSequence(chunk, pos + 1);
+      this.pendingEscOffset = -1;
+      const scan = this.scanSequence(chunk, pos + 1, baseOffset);
       if (scan.kind === "pending") {
         this.appendToSequence(chunk.subarray(pos));
         break;
@@ -281,6 +359,7 @@ export class TerminalReplayRing {
         continue;
       }
       this.commitCompleteInlineSequence(chunk.subarray(pos, scan.end));
+      this.resetSequence();
       pos = scan.end;
     }
   }
@@ -299,7 +378,7 @@ export class TerminalReplayRing {
     if (commitEnd > 0) this.pushGroundText(slice.subarray(0, commitEnd));
   }
 
-  private scanSequence(chunk: Uint8Array, start: number): SequenceScanResult {
+  private scanSequence(chunk: Uint8Array, start: number, baseOffset: number): SequenceScanResult {
     for (let i = start; i < chunk.byteLength; i += 1) {
       if (this.state === "ground") return { kind: "ground", end: i };
       const currentState = this.state;
@@ -312,6 +391,9 @@ export class TerminalReplayRing {
           ? { kind: "cancelled", restartOffset: i - 1, prependEsc: false, cancelledState: currentState }
           : { kind: "cancelled", restartOffset: 0, prependEsc: true, cancelledState: currentState };
       }
+      if (step === "osc_esc" || step === "string_esc") {
+        this.pendingEscOffset = baseOffset + i;
+      }
       this.state = step;
       if (this.state === "ground") return { kind: "ground", end: i + 1 };
     }
@@ -322,6 +404,7 @@ export class TerminalReplayRing {
     this.sequenceParts.length = 0;
     this.sequenceBytes = 0;
     this.overflowed = false;
+    this.pendingEscOffset = -1;
     this.state = "ground";
   }
 

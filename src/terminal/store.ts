@@ -11,7 +11,7 @@ import {
 } from "@shaulavo/workbench/core";
 import type { Runtime } from "waffle";
 import type { ShellSettings } from "../runtime/boot";
-import { TerminalReplayRing } from "./replay-ring";
+import { TerminalReplayRing, type ReplayGroundTransition, type ReplayRingFeedResult } from "./replay-ring";
 import type {
   SessionState,
   TerminalHandle,
@@ -117,6 +117,7 @@ export interface TerminalStore {
 
 interface AttachedViewSink {
   readonly onEvent: (event: TerminalStreamEvent) => void;
+  readonly attachedAtOffset: number;
   awaitingSequenceGround: boolean;
 }
 
@@ -198,22 +199,42 @@ function emitReplaySnapshot(ring: TerminalReplayRing, onEvent: (event: TerminalS
   onEvent({ type: "replay-complete" });
 }
 
-function deliverOutputToView(
-  view: AttachedViewSink,
-  bytes: Uint8Array,
-  transition: { readonly completedSequence: Uint8Array | null; readonly postBoundary: Uint8Array } | null,
-): void {
-  if (!view.awaitingSequenceGround) {
-    view.onEvent({ type: "output", data: bytes });
-    return;
-  }
-  if (!transition) return;
+function applyGroundTransition(view: AttachedViewSink, transition: ReplayGroundTransition): void {
   view.awaitingSequenceGround = false;
   if (transition.completedSequence) {
     view.onEvent({ type: "output", data: transition.completedSequence, sendReply: null });
   }
   if (transition.postBoundary.byteLength > 0) {
     view.onEvent({ type: "output", data: transition.postBoundary });
+  }
+}
+
+function deliverOutputToView(
+  view: AttachedViewSink,
+  bytes: Uint8Array,
+  feedResult: ReplayRingFeedResult,
+): void {
+  if (!view.awaitingSequenceGround) {
+    view.onEvent({ type: "output", data: bytes });
+    return;
+  }
+  const split = feedResult.preAttachEscSplit;
+  if (split) {
+    if (split.closedPrefix) {
+      view.onEvent({ type: "output", data: split.closedPrefix, sendReply: null });
+    }
+    if (view.attachedAtOffset <= split.escOffset) {
+      view.awaitingSequenceGround = false;
+      view.onEvent({ type: "output", data: split.postEscLive });
+      return;
+    }
+    if (split.afterEscTransition) {
+      applyGroundTransition(view, split.afterEscTransition);
+    }
+    return;
+  }
+  if (feedResult.groundTransition) {
+    applyGroundTransition(view, feedResult.groundTransition);
   }
 }
 
@@ -262,13 +283,13 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
 
   function handleOutput(entry: SessionEntry, bytes: Uint8Array): void {
     if (entry.closed || bytes.byteLength === 0) return;
-    const { groundTransition } = entry.replayRing.feed(bytes);
+    const feedResult = entry.replayRing.feed(bytes);
     const listeners = outputListeners.get(entry.id);
     if (listeners) {
       for (const listener of Array.from(listeners)) listener(bytes);
     }
     for (const view of Array.from(entry.views)) {
-      deliverOutputToView(view, bytes, groundTransition);
+      deliverOutputToView(view, bytes, feedResult);
     }
   }
 
@@ -445,6 +466,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
 
     const sink: AttachedViewSink = {
       onEvent,
+      attachedAtOffset: entry.replayRing.bytesFed,
       awaitingSequenceGround: !entry.replayRing.inGround,
     };
     entry.views.add(sink);

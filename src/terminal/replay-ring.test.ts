@@ -154,9 +154,44 @@ describe("TerminalReplayRing", () => {
     expect(splitRing.inGround).toBe(false);
     const splitRes = splitRing.feed(enc.encode("[?2004hHELLO"));
     expect(splitRing.inGround).toBe(true);
-    expect(splitRes.groundTransition!.completedSequence).toBeNull();
-    expect(dec.decode(splitRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(splitRes.groundTransition).toBeNull();
+    expect(splitRes.preAttachEscSplit).not.toBeNull();
+    expect(splitRes.preAttachEscSplit!.escOffset).toBe(4 + MAX_SEQUENCE_BUFFER_BYTES);
+    expect(splitRes.preAttachEscSplit!.closedPrefix).toBeNull();
+    expect(dec.decode(splitRes.preAttachEscSplit!.postEscLive)).toBe("\x1b[?2004hHELLO");
+    expect(dec.decode(splitRes.preAttachEscSplit!.afterEscTransition!.completedSequence!)).toBe(
+      "\x1b[?2004h",
+    );
+    expect(dec.decode(splitRes.preAttachEscSplit!.afterEscTransition!.postBoundary)).toBe("HELLO");
     expect(decodeAll(splitRing.snapshot())).toBe("\x1b[?2004hHELLO");
+  });
+
+  it("tracks cancelling ESC stream offset so pre-attach and post-attach views diverge cleanly", () => {
+    // Split across OSC -> isolated ESC -> split CSI ("[6" then "nHELLO").
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("\x1b]0;Paint"));
+    const beforeEscOffset = ring.bytesFed;
+    ring.feed(enc.encode("\x1b"));
+    const afterEscOffset = ring.bytesFed;
+    expect(ring.inGround).toBe(false);
+
+    const part1 = ring.feed(enc.encode("[6"));
+    expect(ring.inGround).toBe(false);
+    expect(part1.preAttachEscSplit).not.toBeNull();
+    expect(part1.preAttachEscSplit!.escOffset).toBe(beforeEscOffset);
+    expect(beforeEscOffset).toBeLessThan(afterEscOffset);
+    expect(dec.decode(part1.preAttachEscSplit!.closedPrefix!)).toBe("\x1b]0;Paint\x1b\\");
+    expect(dec.decode(part1.preAttachEscSplit!.postEscLive)).toBe("\x1b[6");
+    expect(part1.preAttachEscSplit!.afterEscTransition).toBeNull();
+    // Historical OSC is already committed to replay while the replacement CSI is still pending.
+    expect(decodeAll(ring.snapshot())).toBe("\x1b]0;Paint\x1b\\");
+
+    const part2 = ring.feed(enc.encode("nHELLO"));
+    expect(ring.inGround).toBe(true);
+    expect(part2.preAttachEscSplit).toBeNull();
+    expect(dec.decode(part2.groundTransition!.completedSequence!)).toBe("\x1b[6n");
+    expect(dec.decode(part2.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(ring.snapshot())).toBe("\x1b]0;Paint\x1b\\\x1b[6nHELLO");
   });
 
   it("preserves bounded sequence effects when ESC starts another sequence", () => {
