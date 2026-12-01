@@ -13,9 +13,11 @@ import {
 import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
 import { isSameOrInside, joinPath, rebase, safeRelativePath } from "./paths";
 import { ancestorsOf, localPathLocks, type LockRequest, type PathLocks } from "./path-locks";
+import { crawlPrunedProjectPaths, createProjectPathIndex } from "./path-index";
 import { createPersistence, type SaveState } from "./persistence";
 import type { DirEntry, FileChange, FileService, UploadItem, UploadResult, WriteOutcome } from "./service";
 import { isHeavyPath, sortEntries, toProjectPath } from "./tree";
+import type { WatchUpdate } from "./watch";
 
 export interface ResolvedEntry {
   readonly path: string;
@@ -45,8 +47,13 @@ export interface LookedUpEntry {
   readonly children?: ReadonlyMap<string, { readonly kind: "file" | "dir" | "socket" | "symlink" }>;
 }
 
-/** Calls back with the changed paths (relative to the filesystem root). Returns the stop. */
-export type WatchFiles = (onChange: (names: readonly (string | null)[]) => void) => () => void;
+export interface ProjectWatchCallbacks {
+  readonly onUpdate: (update: WatchUpdate) => void;
+  readonly onStateChange?: (watching: boolean) => void;
+}
+
+/** Subscribes to filesystem watch updates and session state transitions. Returns the stop function. */
+export type WatchFiles = (callbacks: ProjectWatchCallbacks) => () => void;
 
 /** The service plus what only the workspace session may do to it. */
 export interface ProjectFiles extends FileService {
@@ -431,7 +438,12 @@ export function createProjectFiles(
     };
   }
 
-  function publishEffects(effects: Partial<Effects>, edited: readonly string[]): void {
+  function publishEffects(
+    effects: Partial<Effects>,
+    edited: readonly string[],
+    kind: "content" | "structure" = "structure",
+  ): void {
+    pathIndex.noteLocalMutation(kind, edited);
     persistence.touch();
     changedProject(effects);
     // Told at once and apart from the watcher's news: this change was made through the service.
@@ -439,17 +451,22 @@ export function createProjectFiles(
   }
 
   /** Runs a change: refused when storage is gone, `saving` from now until it is flushed. */
-  async function mutate<T>(change: (effects: Effects) => Promise<T>, paths: readonly string[]): Promise<T> {
+  async function mutate<T>(
+    change: (effects: Effects) => Promise<T>,
+    paths: readonly string[],
+    kind: "content" | "structure" = "structure",
+  ): Promise<T> {
     if (revoked) throw revoked;
     const end = persistence.begin();
     const effects: Effects = { paths: Array.from(paths), moves: [], removed: [], partial: [] };
     try {
       const result = await change(effects);
-      publishEffects(effects, effects.paths);
+      publishEffects(effects, effects.paths, kind);
       return result;
     } catch (error) {
       remember(error);
-      if (effects.partial.length > 0) publishEffects({ paths: effects.partial }, effects.partial);
+      if (effects.partial.length > 0)
+        publishEffects({ paths: effects.partial }, effects.partial, "structure");
       throw error;
     } finally {
       end();
@@ -538,13 +555,11 @@ export function createProjectFiles(
     return bytes && decoder.decode(bytes);
   }
 
+  const pathIndex = createProjectPathIndex(() => crawlPrunedProjectPaths(filesystem));
+
   /** Project files without `node_modules` and `.git`. */
-  async function projectFiles(): Promise<string[]> {
-    const files = await filesystem.listFiles(PROJECT_ROOT);
-    return files.flatMap((file) => {
-      const relative = projectRelative(file);
-      return relative && !isHeavyPath(relative) ? [relative] : [];
-    });
+  function projectFiles(options?: { readonly signal?: AbortSignal }): Promise<string[]> {
+    return pathIndex.list(options);
   }
 
   /** Project paths of the files inside `absolute` when it is a directory; none for a file. */
@@ -622,21 +637,34 @@ export function createProjectFiles(
 
   // Everything that changes files without going through this service (the shell, Bun, another
   // tab) arrives here. All of it needs a flush; only project files concern the explorer.
-  const stopWatching = watch((names) => {
-    if (revoked) return;
-    persistence.touch();
-    const paths: string[] = [];
-    let reset = false;
-    for (const name of names) {
-      const path = name === null ? undefined : toProjectPath(name);
-      if (name === null) reset = true;
-      else if (path !== undefined) paths.push(path);
-    }
-    if (reset || paths.length > 0) changedProject({ paths }, reset);
+  const stopWatching = watch({
+    onStateChange(watching) {
+      if (revoked) return;
+      pathIndex.setWatchActive(watching);
+    },
+    onUpdate(update) {
+      if (revoked) return;
+      persistence.touch();
+      if (update === "resync") {
+        pathIndex.invalidate();
+        changedProject({}, true);
+        return;
+      }
+      pathIndex.noteWatchEvents(update);
+      const paths: string[] = [];
+      let reset = false;
+      for (const event of update) {
+        const path = event.name === null ? undefined : toProjectPath(event.name);
+        if (event.name === null) reset = true;
+        else if (path !== undefined) paths.push(path);
+      }
+      if (reset || paths.length > 0) changedProject({ paths }, reset);
+    },
   });
 
   return {
     revision,
+    pathRevision: pathIndex.revision,
     saveState,
     writable,
     saved: () => persistence.settled(),
@@ -667,7 +695,11 @@ export function createProjectFiles(
       return (await found(destination)) !== undefined;
     },
     write: (path, content) =>
-      mutate(() => locked([projectPath(path)], () => writeConfined(confiner(), path, content)), [path]),
+      mutate(
+        () => locked([projectPath(path)], () => writeConfined(confiner(), path, content)),
+        [path],
+        "content",
+      ),
     // The read, the comparison and the write hold the file's lock together, so a save in another
     // tab cannot land between them: the second of two overlapping saves sees the first and fails.
     // A save whose folder another tab moved or deleted meanwhile is a conflict with a deleted file.
@@ -690,6 +722,7 @@ export function createProjectFiles(
             throw error;
           }),
         [path],
+        "content",
       ),
     async writeMany(files) {
       const entries = Object.entries(files);

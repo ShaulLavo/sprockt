@@ -85,8 +85,14 @@ function memoryFilesystem() {
 function setup() {
   const memory = memoryFilesystem();
   const watcher = { emit: (_names: readonly (string | null)[]) => {} };
-  const service = createProjectFiles(memory.filesystem, (onChange) => {
-    watcher.emit = onChange;
+  const service = createProjectFiles(memory.filesystem, ({ onUpdate }) => {
+    watcher.emit = (names) => {
+      if (names.includes(null)) {
+        onUpdate("resync");
+        return;
+      }
+      onUpdate(names.map((name, index) => ({ type: "change" as const, id: BigInt(index), name })));
+    };
     return () => {};
   });
   const next = () => new Promise<FileChange>((resolve) => service.subscribe(resolve));

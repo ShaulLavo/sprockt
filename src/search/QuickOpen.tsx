@@ -16,7 +16,9 @@ const NO_COMMANDS_SUBSCRIBABLE: Subscribable<readonly PaletteCommand[]> = create
 const NO_PATHS: readonly string[] = [];
 
 export interface QuickOpenProps {
-  readonly files: Pick<FileService, "list" | "revision">;
+  readonly files: Pick<FileService, "list" | "revision"> & {
+    readonly pathRevision?: FileService["pathRevision"];
+  };
   /** Open tabs, offered first while the query is empty. */
   readonly recent: Subscribable<readonly string[]>;
   readonly onOpen: (path: string, location: { line?: number; column?: number }) => void;
@@ -131,7 +133,7 @@ function Dialog(props: QuickOpenProps) {
   // A listing that landed after Enter was pressed asks for the pick once the results include it.
   const [submitLanded, setSubmitLanded] = useState(0);
   const [session] = useState(createQuickOpenSession);
-  const revision = useSubscribable(props.files.revision);
+  const revision = useSubscribable(props.files.pathRevision ?? props.files.revision);
   const recent = useSubscribable(props.recent);
   const commands = useSubscribable(props.commands ?? NO_COMMANDS_SUBSCRIBABLE);
   const input = useRef<HTMLInputElement>(null);
@@ -159,6 +161,7 @@ function Dialog(props: QuickOpenProps) {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     const landed = (request: number, list: readonly string[]): void => {
       const outcome = session.finishListing(request);
       if (!outcome.accept) return;
@@ -167,10 +170,11 @@ function Dialog(props: QuickOpenProps) {
     };
     const request = session.beginListing();
     // Only the newest listing lands, and none after the dialog closed.
-    void props.files.list().then(
+    void props.files.list({ signal: controller.signal }).then(
       (list) => landed(request, list),
       () => session.failListing(request),
     );
+    return () => controller.abort();
   }, [props.files, revision, session]);
 
   useEffect(() => {

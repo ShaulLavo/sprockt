@@ -24,6 +24,7 @@ function makeHarness(overrides?: {
 }) {
   const writable = createSubscribable(true);
   const revision = createSubscribable(0);
+  const pathRevision = createSubscribable(0);
   const saveState = createSubscribable<"saved" | "saving" | "failed">("saved");
   const listeners = new Set<(change: FileChange) => void>();
   const tabs = new Map<string, boolean>((overrides?.openTabs ?? []).map((t) => [t.path, Boolean(t.unsaved)]));
@@ -61,6 +62,7 @@ function makeHarness(overrides?: {
     },
     subscribeEdits: () => () => {},
     revision,
+    pathRevision,
     saveState,
     saved: async () => {},
     writable,

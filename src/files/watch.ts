@@ -29,6 +29,8 @@ export interface WatchSession {
 export interface WatchLoopOptions {
   open(signal: AbortSignal): Promise<WatchSession>;
   onUpdate(update: WatchUpdate): void;
+  /** Called immediately when a watch session opens (`true`) and when it ends (`false`). */
+  onStateChange?(watching: boolean): void;
   signal: AbortSignal;
   /**
    * Also resync after the first open, for a listener that takes its first inventory only once
@@ -79,11 +81,15 @@ async function pump(session: WatchSession, options: WatchLoopOptions): Promise<b
 /** One watch from open to end; see `pump` for what the result means. A throw means it failed. */
 async function runSession(options: WatchLoopOptions, reopened: boolean): Promise<boolean> {
   const session = await options.open(options.signal);
+  let active = false;
   try {
+    active = true;
+    options.onStateChange?.(true);
     // Registered first, then reconciled: a change in between is seen by one or the other.
     if (reopened || options.resyncOnFirstOpen) options.onUpdate("resync");
     return await pump(session, options);
   } finally {
+    if (active) options.onStateChange?.(false);
     session.close();
   }
 }
@@ -135,7 +141,10 @@ async function openSession(runtime: Runtime, signal: AbortSignal): Promise<Watch
 export function watchFilesystemEvents(
   runtime: Runtime,
   onUpdate: (update: WatchUpdate) => void,
-  options: { readonly resyncOnFirstOpen?: boolean } = {},
+  options: {
+    readonly resyncOnFirstOpen?: boolean;
+    readonly onStateChange?: (watching: boolean) => void;
+  } = {},
 ): () => void {
   const lifetime = new AbortController();
   void runWatchLoop({
@@ -145,17 +154,4 @@ export function watchFilesystemEvents(
     signal: lifetime.signal,
   });
   return () => lifetime.abort();
-}
-
-/**
- * Calls `onChange` with the paths of every change, relative to the filesystem root; `[null]`
- * means "something, anywhere". Returns the function that stops watching.
- */
-export function watchFilesystem(
-  runtime: Runtime,
-  onChange: (names: readonly (string | null)[]) => void,
-): () => void {
-  return watchFilesystemEvents(runtime, (update) =>
-    onChange(update === "resync" ? [null] : update.map((event) => event.name)),
-  );
 }

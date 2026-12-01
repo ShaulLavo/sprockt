@@ -33,7 +33,12 @@ function session(steps: Step[], log: string[], stop: () => void): WatchSession {
 /** Runs the loop over `sessions`, in order; an Error entry is an open that fails. */
 async function run(
   sessions: (Step[] | Error)[],
-  options: { delays?: number[]; backoffMs?: readonly number[]; resyncOnFirstOpen?: boolean } = {},
+  options: {
+    delays?: number[];
+    backoffMs?: readonly number[];
+    resyncOnFirstOpen?: boolean;
+    recordState?: boolean;
+  } = {},
 ): Promise<string[]> {
   const lifetime = new AbortController();
   const log: string[] = [];
@@ -42,6 +47,9 @@ async function run(
     signal: lifetime.signal,
     backoffMs: options.backoffMs ?? [0],
     resyncOnFirstOpen: options.resyncOnFirstOpen,
+    onStateChange: options.recordState
+      ? (watching) => log.push(watching ? "watching:true" : "watching:false")
+      : undefined,
     async sleep(ms) {
       options.delays?.push(ms);
     },
@@ -107,4 +115,29 @@ test("a watch that keeps overflowing backs off further each time, and a healthy 
     backoffMs: [10, 20, 40],
   });
   expect(delays.slice(0, 5)).toEqual([10, 20, 40, 10, 20]);
+});
+
+test("onStateChange reports true right after open and false immediately on overflow, close, or error", async () => {
+  const log = await run([[overflow], [new Error("revoked")], [events("workspace/a.ts")]], {
+    resyncOnFirstOpen: true,
+    recordState: true,
+  });
+  expect(log).toEqual([
+    "open",
+    "watching:true",
+    "resync",
+    "watching:false",
+    "close",
+    "open",
+    "watching:true",
+    "resync",
+    "watching:false",
+    "close",
+    "open",
+    "watching:true",
+    "resync",
+    "names workspace/a.ts",
+    "watching:false",
+    "close",
+  ]);
 });
