@@ -73,6 +73,7 @@ function useEditorShortcuts(
   store: EditorStore,
   hotkeys: EditorHotkeyScope,
   pane: RefObject<HTMLElement | null>,
+  editorBody: RefObject<HTMLDivElement | null>,
   editor: RefObject<Editor | undefined>,
 ) {
   useEffect(() => {
@@ -88,6 +89,7 @@ function useEditorShortcuts(
     };
     const cleanups = [
       hotkeys.attachEditorPane(pane.current),
+      hotkeys.attachEditorSurface(editorBody.current),
       hotkeys.onRoot(SPROCKT_HOTKEY.save, save),
       hotkeys.onRoot(SPROCKT_HOTKEY.quickOpen, () => store.setQuickOpen(true)),
       hotkeys.onRoot(SPROCKT_HOTKEY.commandPalette, () => store.setQuickOpen(true, ">")),
@@ -104,7 +106,7 @@ function useEditorShortcuts(
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
-  }, [store, hotkeys, pane, editor]);
+  }, [store, hotkeys, pane, editorBody, editor]);
 
   // Closing or reloading the page with unsaved edits asks first; the text is kept and autosaved.
   useEffect(() => {
@@ -250,8 +252,9 @@ export function EditorPane(props: { store: EditorStore; hotkeys: EditorHotkeySco
   const { store } = props;
   const workspace = useWorkspace();
   const pane = useRef<HTMLElement>(null);
+  const editorBody = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor>(undefined);
-  useEditorShortcuts(store, props.hotkeys, pane, editor);
+  useEditorShortcuts(store, props.hotkeys, pane, editorBody, editor);
   useAutosaveTriggers(store);
   const saveShortcut = props.hotkeys.adapter.formatHint(SPROCKT_HOTKEY.save);
   const commands = useSaveCommands(store, workspace.commands, saveShortcut);
@@ -291,7 +294,7 @@ export function EditorPane(props: { store: EditorStore; hotkeys: EditorHotkeySco
           <TabBar store={store} />
           <Crumbs path={displayedName} />
           <ConflictBar store={store} />
-          <div className="editor-body">
+          <div ref={editorBody} className="editor-body">
             <EditorView store={store} onEditor={onEditor} />
           </div>
         </div>

@@ -43,7 +43,7 @@ export function buildSprocktBindings(platform: SprocktPlatform): readonly Bindin
       keys: mac ? "Mod+Alt+ArrowRight" : "Control+PageDown",
       command: SPROCKT_HOTKEY.nextTab,
     },
-    { keys: "Mod+F", command: SPROCKT_HOTKEY.find, context: "EditorPane" },
+    { keys: "Mod+F", command: SPROCKT_HOTKEY.find, context: "EditorPane && !EditorSurface" },
   ];
   if (mac) {
     // macOS also keeps Control+S available for saving in text fields.
@@ -90,9 +90,11 @@ export interface SprocktHotkeys {
   readonly dispatcher: BrowserDispatcher;
   readonly rootNode: FocusNode<KeyboardEvent>;
   readonly editorPaneNode: FocusNode<KeyboardEvent>;
+  readonly editorSurfaceNode: FocusNode<KeyboardEvent>;
   readonly adapter: HotkeyAdapter;
   attachRoot(element: Element | null): () => void;
   attachEditorPane(element: Element | null): () => void;
+  attachEditorSurface(element: Element | null): () => void;
   onRoot(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
   onEditorPane(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
   dispose(): void;
@@ -117,6 +119,7 @@ export function createSprocktHotkeys(
   });
   const rootNode = dispatcher.createNode({ context: "Workbench" });
   const editorPaneNode = dispatcher.createNode({ parent: rootNode, context: "EditorPane" });
+  const editorSurfaceNode = dispatcher.createNode({ parent: editorPaneNode, context: "EditorSurface" });
   const doc = resolveDocument(root);
   const detachDocumentRoot = doc?.documentElement
     ? dispatcher.attachElement(rootNode, doc.documentElement)
@@ -157,12 +160,14 @@ export function createSprocktHotkeys(
 
   let detachRootEl: (() => void) | undefined;
   let detachEditorEl: (() => void) | undefined;
+  let detachSurfaceEl: (() => void) | undefined;
 
   return {
     platform,
     dispatcher,
     rootNode,
     editorPaneNode,
+    editorSurfaceNode,
     adapter,
     attachRoot(element) {
       detachRootEl?.();
@@ -180,12 +185,22 @@ export function createSprocktHotkeys(
         detachEditorEl = undefined;
       };
     },
+    attachEditorSurface(element) {
+      detachSurfaceEl?.();
+      detachSurfaceEl = element ? dispatcher.attachElement(editorSurfaceNode, element) : undefined;
+      return () => {
+        detachSurfaceEl?.();
+        detachSurfaceEl = undefined;
+      };
+    },
     onRoot: (command, handler) => rootNode.handle(command, ({ source }) => handler(source)),
     onEditorPane: (command, handler) => editorPaneNode.handle(command, ({ source }) => handler(source)),
     dispose() {
+      detachSurfaceEl?.();
       detachEditorEl?.();
       detachRootEl?.();
       detachDocumentRoot();
+      editorSurfaceNode.remove();
       editorPaneNode.remove();
       rootNode.remove();
       dispatcher.dispose();

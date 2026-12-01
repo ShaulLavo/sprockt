@@ -103,4 +103,72 @@ describe("TerminalReplayRing", () => {
     expect(dec.decode(res.groundTransition!.postBoundary)).toBe("DONE");
     expect(decodeAll(ring.snapshot())).toBe("\x1bPq#0;2;0;0;0\x1b\\DONE");
   });
+
+  it("keeps split multi-byte UTF-8 code points whole across chunk boundaries and eviction", () => {
+    const ring = new TerminalReplayRing();
+    const euro = enc.encode("é!"); // [0xc3, 0xa9, 0x21]
+    const first = ring.feed(Uint8Array.from([0x41, euro[0]!])); // "A" + lead byte of é
+    expect(first.groundTransition).toBeNull();
+    expect(ring.inGround).toBe(false);
+    expect(decodeAll(ring.snapshot())).toBe("A");
+
+    const second = ring.feed(euro.subarray(1)); // continuation byte + "!"
+    expect(ring.inGround).toBe(true);
+    expect(second.groundTransition).not.toBeNull();
+    expect(dec.decode(second.groundTransition!.completedSequence!)).toBe("é");
+    expect(dec.decode(second.groundTransition!.postBoundary)).toBe("!");
+    expect(decodeAll(ring.snapshot())).toBe("Aé!");
+
+    // At 4 KiB ground chunk boundaries and 256 KiB eviction, no retained record may start with a
+    // UTF-8 continuation byte.
+    const evictRing = new TerminalReplayRing(MAX_REPLAY_BYTES, MAX_SEQUENCE_BUFFER_BYTES);
+    const padded = `${"x".repeat(4095)}é${"y".repeat(4095)}😀`;
+    for (let i = 0; i < 40; i += 1) {
+      evictRing.feed(enc.encode(padded));
+    }
+    const snap = evictRing.snapshot();
+    expect(snap.length).toBeGreaterThan(0);
+    for (const record of snap) {
+      expect(record[0]! & 0xc0).not.toBe(0x80);
+    }
+    expect(decodeAll(snap)).not.toContain("\ufffd");
+  });
+
+  it("preserves a new escape sequence when ESC cancels an oversized OSC", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES)}`));
+    expect(ring.inGround).toBe(false);
+    expect(ring.isOverflowed).toBe(true);
+
+    const res = ring.feed(enc.encode("\x1b[?2004hHELLO"));
+    expect(ring.inGround).toBe(true);
+    expect(ring.isOverflowed).toBe(false);
+    expect(res.groundTransition).not.toBeNull();
+    expect(res.groundTransition!.completedSequence).toBeNull();
+    expect(dec.decode(res.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(decodeAll(ring.snapshot())).toBe("\x1b[?2004hHELLO");
+
+    // Also when the cancelling ESC sits at the end of the previous chunk.
+    const splitRing = new TerminalReplayRing();
+    splitRing.feed(enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES)}\x1b`));
+    expect(splitRing.inGround).toBe(false);
+    const splitRes = splitRing.feed(enc.encode("[?2004hHELLO"));
+    expect(splitRing.inGround).toBe(true);
+    expect(splitRes.groundTransition!.completedSequence).toBeNull();
+    expect(dec.decode(splitRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(decodeAll(splitRing.snapshot())).toBe("\x1b[?2004hHELLO");
+  });
+
+  it("releases evicted byte arrays from the backing records array immediately", () => {
+    const ring = new TerminalReplayRing(MAX_REPLAY_BYTES, MAX_SEQUENCE_BUFFER_BYTES);
+    const record = enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES - 6)}\x07`);
+    for (let i = 0; i < 64; i += 1) {
+      ring.feed(record);
+    }
+    expect(ring.retainedBytes).toBeLessThanOrEqual(MAX_REPLAY_BYTES);
+    const backing = (ring as unknown as { records: (Uint8Array | undefined)[] }).records;
+    const referencedBytes = backing.reduce((sum, entry) => sum + (entry?.byteLength ?? 0), 0);
+    expect(referencedBytes).toBe(ring.retainedBytes);
+    expect(referencedBytes).toBeLessThanOrEqual(MAX_REPLAY_BYTES);
+  });
 });

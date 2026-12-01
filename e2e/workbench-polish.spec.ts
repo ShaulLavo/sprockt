@@ -65,13 +65,24 @@ test("workbench hotkeys toggle panes and Mod+Shift+P opens command mode", async 
     "data-active",
     "true",
   );
+  const findWidget = page.locator(
+    ".sg-find-widget, [data-singapore-find], input[aria-label*='Find' i], input[placeholder*='Find' i]",
+  );
   await page.locator('[data-testid="editor-tab"][data-path="first.ts"] [role="tab"]').focus();
   await pressMod(page, "Mod+f");
-  await expect(
-    page.locator(
-      ".sg-find-widget, [data-singapore-find], input[aria-label*='Find' i], input[placeholder*='Find' i]",
-    ),
-  ).toBeVisible();
+  await expect(findWidget).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(findWidget).toBeHidden();
+
+  // Inside Singapore's text surface, Mod+F reaches Singapore directly so pressing it twice toggles Find.
+  await page.getByTestId("editor").click();
+  await expect.poll(() => editorHasFocus(page)).toBe(true);
+  await pressMod(page, "Mod+f");
+  await expect(findWidget).toBeVisible();
+  await page.getByTestId("editor").click();
+  await expect.poll(() => editorHasFocus(page)).toBe(true);
+  await pressMod(page, "Mod+f");
+  await expect(findWidget).toBeHidden();
 });
 
 test("closing a dirty tab opens the Sheet & Biro save dialog and tab context menu closes others", async ({

@@ -1,7 +1,6 @@
-// Ground-aligned terminal replay ring with a bounded ECMA-48 sequence-boundary tracker.
-// Ensures late-attaching views (live, exited, or boot-failed) always start and end replay at a
-// known ECMA-48 Ground boundary, never replaying introducer-less fragments of evicted or oversized
-// escape sequences.
+// Ground-aligned terminal replay ring with a bounded ECMA-48 sequence-boundary tracker and
+// UTF-8 code-point preservation. Ensures late-attaching views (live, exited, or boot-failed)
+// always start and end replay at a known ECMA-48 Ground and UTF-8 code-point boundary.
 
 export const MAX_REPLAY_BYTES = 256 * 1024;
 export const MAX_SEQUENCE_BUFFER_BYTES = 64 * 1024;
@@ -9,10 +8,16 @@ const MAX_GROUND_CHUNK_BYTES = 4 * 1024;
 
 type ParserState = "ground" | "escape" | "csi" | "osc" | "osc_esc" | "string" | "string_esc";
 
+type SequenceScanResult =
+  | { readonly kind: "pending" }
+  | { readonly kind: "ground"; readonly end: number }
+  | { readonly kind: "cancelled"; readonly restartOffset: number; readonly prependEsc: boolean };
+
 export interface ReplayGroundTransition {
   /**
-   * The complete buffered sequence (`<= 64 KiB`) that returned the parser to `Ground`, or `null`
-   * when an oversized (`> 64 KiB`) sequence was dropped.
+   * The complete buffered sequence (`<= 64 KiB`) or completed UTF-8 code point that returned the
+   * parser to `Ground`, or `null` when an oversized (`> 64 KiB`) or ESC-cancelled sequence was
+   * dropped.
    */
   readonly completedSequence: Uint8Array | null;
   /** Remaining bytes from the incoming chunk starting strictly at `Ground`. */
@@ -21,9 +26,9 @@ export interface ReplayGroundTransition {
 
 export interface ReplayRingFeedResult {
   /**
-   * Present when the feed began mid-sequence (`state !== "ground"`) and crossed back into `Ground`
-   * during this chunk. Callers with views in `awaitingSequenceGround` deliver `completedSequence`
-   * (with `sendReply: null`) before forwarding `postBoundary` as normal live output.
+   * Present when the feed began mid-sequence or mid-UTF-8 code point (`!inGround`) and crossed
+   * back into `Ground` during this chunk. Callers with views in `awaitingSequenceGround` deliver
+   * `completedSequence` (with `sendReply: null`) before forwarding `postBoundary` as live output.
    */
   readonly groundTransition: ReplayGroundTransition | null;
 }
@@ -39,24 +44,73 @@ function concatBytes(chunks: readonly Uint8Array[], totalLength: number): Uint8A
   return out;
 }
 
+function prependByte(prefix: number, rest: Uint8Array): Uint8Array {
+  const out = new Uint8Array(1 + rest.byteLength);
+  out[0] = prefix;
+  out.set(rest, 1);
+  return out;
+}
+
+function utf8LeadLength(byte: number): number {
+  if (byte >= 0xc2 && byte <= 0xdf) return 2;
+  if (byte >= 0xe0 && byte <= 0xef) return 3;
+  if (byte >= 0xf0 && byte <= 0xf4) return 4;
+  return 1;
+}
+
+function isValidUtf8Continuation(lead: number, position: number, byte: number): boolean {
+  if (position === 1 && lead === 0xe0) return byte >= 0xa0 && byte <= 0xbf;
+  if (position === 1 && lead === 0xed) return byte >= 0x80 && byte <= 0x9f;
+  if (position === 1 && lead === 0xf0) return byte >= 0x90 && byte <= 0xbf;
+  if (position === 1 && lead === 0xf4) return byte >= 0x80 && byte <= 0x8f;
+  return byte >= 0x80 && byte <= 0xbf;
+}
+
+function matchesUtf8Prefix(slice: Uint8Array, start: number, len: number): boolean {
+  const lead = slice[start]!;
+  for (let k = 1; k < len; k += 1) {
+    if (!isValidUtf8Continuation(lead, k, slice[start + k]!)) return false;
+  }
+  return true;
+}
+
+function trailingIncompleteUtf8Length(slice: Uint8Array): number {
+  const maxCheck = Math.min(3, slice.byteLength);
+  for (let len = 1; len <= maxCheck; len += 1) {
+    const start = slice.byteLength - len;
+    const expected = utf8LeadLength(slice[start]!);
+    if (expected > len && matchesUtf8Prefix(slice, start, len)) return len;
+  }
+  return 0;
+}
+
+function utf8SafeSplitEnd(slice: Uint8Array, offset: number, maxEnd: number): number {
+  if (maxEnd >= slice.byteLength) return slice.byteLength;
+  const incomplete = trailingIncompleteUtf8Length(slice.subarray(offset, maxEnd));
+  if (incomplete > 0 && maxEnd - incomplete > offset) return maxEnd - incomplete;
+  return maxEnd;
+}
+
 function stepEscapeState(byte: number): ParserState {
   if (byte === 0x18 || byte === 0x1a) return "ground";
-  if (byte === 0x1b) return "escape";
-  if (byte < 0x20 || byte === 0x7f) return "escape";
-  if (byte >= 0x20 && byte <= 0x2f) return "escape";
+  if (byte < 0x20 || byte === 0x7f || (byte >= 0x20 && byte <= 0x2f)) return "escape";
   if (byte === 0x5b) return "csi"; // [
   if (byte === 0x5d) return "osc"; // ]
   if (byte === 0x50 || byte === 0x58 || byte === 0x5e || byte === 0x5f) return "string"; // P X ^ _
-  if (byte >= 0x30 && byte <= 0x7e) return "ground";
   return "ground";
 }
 
-function stepParserState(state: ParserState, byte: number): ParserState {
-  if (state === "ground") return byte === 0x1b ? "escape" : "ground";
-  if (state === "escape") return stepEscapeState(byte);
+function stepSequenceByte(
+  state: Exclude<ParserState, "ground">,
+  byte: number,
+): ParserState | "cancel_current" | "cancel_previous" {
+  if (state === "escape") {
+    if (byte === 0x1b) return "cancel_current";
+    return stepEscapeState(byte);
+  }
   if (state === "csi") {
+    if (byte === 0x1b) return "cancel_current";
     if (byte === 0x18 || byte === 0x1a) return "ground";
-    if (byte === 0x1b) return "escape";
     if (byte >= 0x40 && byte <= 0x7e) return "ground";
     return "csi";
   }
@@ -67,7 +121,7 @@ function stepParserState(state: ParserState, byte: number): ParserState {
   }
   if (state === "osc_esc") {
     if (byte === 0x5c) return "ground"; // ST: ESC \
-    return stepEscapeState(byte);
+    return "cancel_previous";
   }
   if (state === "string") {
     if (byte === 0x18 || byte === 0x1a) return "ground";
@@ -76,19 +130,21 @@ function stepParserState(state: ParserState, byte: number): ParserState {
   }
   // string_esc
   if (byte === 0x5c) return "ground"; // ST: ESC \
-  return stepEscapeState(byte);
+  return "cancel_previous";
 }
 
 export class TerminalReplayRing {
   private readonly maxReplayBytes: number;
   private readonly maxSequenceBytes: number;
-  private readonly records: Uint8Array[] = [];
+  private readonly records: (Uint8Array | undefined)[] = [];
   private recordHead = 0;
   private totalReplayBytes = 0;
   private state: ParserState = "ground";
   private sequenceParts: Uint8Array[] = [];
   private sequenceBytes = 0;
   private overflowed = false;
+  private pendingUtf8: number[] = [];
+  private pendingUtf8Expected = 0;
 
   constructor(maxReplayBytes = MAX_REPLAY_BYTES, maxSequenceBytes = MAX_SEQUENCE_BUFFER_BYTES) {
     this.maxReplayBytes = maxReplayBytes;
@@ -96,7 +152,7 @@ export class TerminalReplayRing {
   }
 
   get inGround(): boolean {
-    return this.state === "ground";
+    return this.state === "ground" && this.pendingUtf8.length === 0;
   }
 
   get isOverflowed(): boolean {
@@ -113,7 +169,7 @@ export class TerminalReplayRing {
 
   snapshot(): readonly Uint8Array[] {
     if (this.recordHead >= this.records.length) return [];
-    return this.records.slice(this.recordHead);
+    return this.records.slice(this.recordHead) as Uint8Array[];
   }
 
   clear(): void {
@@ -125,24 +181,51 @@ export class TerminalReplayRing {
   feed(chunk: Uint8Array): ReplayRingFeedResult {
     if (chunk.byteLength === 0) return { groundTransition: null };
 
-    let pos = 0;
-    let groundTransition: ReplayGroundTransition | null = null;
+    if (this.pendingUtf8.length > 0) return this.continuePendingUtf8(chunk);
+    if (this.state !== "ground") return this.continuePendingSequence(chunk);
 
-    if (this.state !== "ground") {
-      const end = this.advanceUntilGround(chunk, 0);
-      if (end < 0) {
-        this.appendToSequence(chunk);
-        return { groundTransition: null };
-      }
-      const suffix = chunk.subarray(0, end);
-      const completedSequence = this.finishSequence(suffix);
-      const postBoundary = chunk.subarray(end);
-      groundTransition = { completedSequence, postBoundary };
-      pos = end;
+    this.feedFromGround(chunk, 0);
+    return { groundTransition: null };
+  }
+
+  private continuePendingUtf8(chunk: Uint8Array): ReplayRingFeedResult {
+    const lead = this.pendingUtf8[0]!;
+    let consumed = 0;
+    while (consumed < chunk.byteLength && this.pendingUtf8.length < this.pendingUtf8Expected) {
+      const byte = chunk[consumed]!;
+      if (!isValidUtf8Continuation(lead, this.pendingUtf8.length, byte)) break;
+      this.pendingUtf8.push(byte);
+      consumed += 1;
     }
+    const stillIncomplete =
+      this.pendingUtf8.length < this.pendingUtf8Expected && consumed === chunk.byteLength;
+    if (stillIncomplete) return { groundTransition: null };
 
-    this.feedFromGround(chunk, pos);
-    return { groundTransition };
+    const completed = Uint8Array.from(this.pendingUtf8);
+    this.pendingUtf8.length = 0;
+    this.pendingUtf8Expected = 0;
+    this.pushRecord(completed);
+    const postBoundary = chunk.subarray(consumed);
+    this.feedFromGround(chunk, consumed);
+    return { groundTransition: { completedSequence: completed, postBoundary } };
+  }
+
+  private continuePendingSequence(chunk: Uint8Array): ReplayRingFeedResult {
+    const scan = this.scanSequence(chunk, 0);
+    if (scan.kind === "pending") {
+      this.appendToSequence(chunk);
+      return { groundTransition: null };
+    }
+    if (scan.kind === "cancelled") {
+      this.resetSequence();
+      const resumed = scan.prependEsc ? prependByte(0x1b, chunk) : chunk.subarray(scan.restartOffset);
+      this.feedFromGround(resumed, 0);
+      return { groundTransition: { completedSequence: null, postBoundary: resumed } };
+    }
+    const completedSequence = this.finishSequence(chunk.subarray(0, scan.end));
+    const postBoundary = chunk.subarray(scan.end);
+    this.feedFromGround(chunk, scan.end);
+    return { groundTransition: { completedSequence, postBoundary } };
   }
 
   private feedFromGround(chunk: Uint8Array, start: number): void {
@@ -151,28 +234,64 @@ export class TerminalReplayRing {
       const escIdx = chunk.indexOf(0x1b, pos);
       const textEnd = escIdx < 0 ? chunk.byteLength : escIdx;
       if (textEnd > pos) {
-        this.pushGroundText(chunk.subarray(pos, textEnd));
+        this.consumeGroundText(chunk.subarray(pos, textEnd), escIdx < 0);
         pos = textEnd;
       }
       if (pos >= chunk.byteLength) break;
       this.state = "escape";
       this.overflowed = false;
-      const seqEnd = this.advanceUntilGround(chunk, pos + 1);
-      if (seqEnd < 0) {
+      const scan = this.scanSequence(chunk, pos + 1);
+      if (scan.kind === "pending") {
         this.appendToSequence(chunk.subarray(pos));
         break;
       }
-      this.commitCompleteInlineSequence(chunk.subarray(pos, seqEnd));
-      pos = seqEnd;
+      if (scan.kind === "cancelled") {
+        this.resetSequence();
+        pos = scan.restartOffset;
+        continue;
+      }
+      this.commitCompleteInlineSequence(chunk.subarray(pos, scan.end));
+      pos = scan.end;
     }
   }
 
-  private advanceUntilGround(chunk: Uint8Array, start: number): number {
-    for (let i = start; i < chunk.byteLength; i += 1) {
-      this.state = stepParserState(this.state, chunk[i]!);
-      if (this.state === "ground") return i + 1;
+  private consumeGroundText(slice: Uint8Array, atChunkEnd: boolean): void {
+    let commitEnd = slice.byteLength;
+    if (atChunkEnd) {
+      const incompleteLen = trailingIncompleteUtf8Length(slice);
+      if (incompleteLen > 0) {
+        commitEnd = slice.byteLength - incompleteLen;
+        const tail = slice.subarray(commitEnd);
+        this.pendingUtf8 = Array.from(tail);
+        this.pendingUtf8Expected = utf8LeadLength(tail[0]!);
+      }
     }
-    return -1;
+    if (commitEnd > 0) this.pushGroundText(slice.subarray(0, commitEnd));
+  }
+
+  private scanSequence(chunk: Uint8Array, start: number): SequenceScanResult {
+    for (let i = start; i < chunk.byteLength; i += 1) {
+      if (this.state === "ground") return { kind: "ground", end: i };
+      const step = stepSequenceByte(this.state, chunk[i]!);
+      if (step === "cancel_current") {
+        return { kind: "cancelled", restartOffset: i, prependEsc: false };
+      }
+      if (step === "cancel_previous") {
+        return i > 0
+          ? { kind: "cancelled", restartOffset: i - 1, prependEsc: false }
+          : { kind: "cancelled", restartOffset: 0, prependEsc: true };
+      }
+      this.state = step;
+      if (this.state === "ground") return { kind: "ground", end: i + 1 };
+    }
+    return { kind: "pending" };
+  }
+
+  private resetSequence(): void {
+    this.sequenceParts.length = 0;
+    this.sequenceBytes = 0;
+    this.overflowed = false;
+    this.state = "ground";
   }
 
   private appendToSequence(slice: Uint8Array): void {
@@ -191,9 +310,7 @@ export class TerminalReplayRing {
     const wasOverflowed = this.overflowed;
     const exceedsCap = this.sequenceBytes + suffix.byteLength > this.maxSequenceBytes;
     if (wasOverflowed || exceedsCap) {
-      this.sequenceParts.length = 0;
-      this.sequenceBytes = 0;
-      this.overflowed = false;
+      this.resetSequence();
       return null;
     }
     if (suffix.byteLength > 0) {
@@ -201,9 +318,7 @@ export class TerminalReplayRing {
       this.sequenceBytes += suffix.byteLength;
     }
     const complete = concatBytes(this.sequenceParts, this.sequenceBytes);
-    this.sequenceParts.length = 0;
-    this.sequenceBytes = 0;
-    this.overflowed = false;
+    this.resetSequence();
     this.pushRecord(complete);
     return complete;
   }
@@ -216,7 +331,8 @@ export class TerminalReplayRing {
   private pushGroundText(slice: Uint8Array): void {
     let offset = 0;
     while (offset < slice.byteLength) {
-      const end = Math.min(offset + MAX_GROUND_CHUNK_BYTES, slice.byteLength);
+      const maxEnd = Math.min(offset + MAX_GROUND_CHUNK_BYTES, slice.byteLength);
+      const end = utf8SafeSplitEnd(slice, offset, maxEnd);
       this.pushRecord(slice.subarray(offset, end).slice());
       offset = end;
     }
@@ -228,6 +344,7 @@ export class TerminalReplayRing {
     this.totalReplayBytes += record.byteLength;
     while (this.totalReplayBytes > this.maxReplayBytes && this.recordHead < this.records.length) {
       const dropped = this.records[this.recordHead]!;
+      this.records[this.recordHead] = undefined;
       this.recordHead += 1;
       this.totalReplayBytes -= dropped.byteLength;
     }

@@ -127,7 +127,6 @@ interface SessionEntry {
   state: SessionState;
   toldSize: TerminalSize;
   closed: boolean;
-  exitCode?: number;
   failureMessage?: string;
   browserSession?: ManagedBrowserSession;
   process?: TerminalProcess;
@@ -286,13 +285,12 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       return;
     }
     if (nextState === "exited") {
-      entry.exitCode = entry.browserSession?.lastExit ?? 0;
       entry.process = undefined;
       updateEntryState(entry, "exited");
       resolveWaiters(entry.id, { ok: false, reason: "exited" });
       for (const view of Array.from(entry.views)) {
         view.awaitingSequenceGround = false;
-        view.onEvent({ type: "exit", exitCode: entry.exitCode });
+        view.onEvent({ type: "exit", exitCode: null });
       }
       return;
     }
@@ -435,7 +433,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (entry.state === "exited" || !entry.process) {
       emitReplaySnapshot(entry.replayRing, onEvent);
-      onEvent({ type: "exit", exitCode: entry.exitCode ?? 0 });
+      onEvent({ type: "exit", exitCode: null });
       return NOOP_ATTACHMENT;
     }
 

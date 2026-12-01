@@ -120,6 +120,7 @@ export type SprocktHotkeyCommandId = (typeof SPROCKT_HOTKEY)[keyof typeof SPROCK
 export interface EditorHotkeyScope {
   readonly adapter: { formatHint(commandId: string): string | undefined };
   attachEditorPane(element: Element | null): () => void;
+  attachEditorSurface(element: Element | null): () => void;
   onRoot(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
   onEditorPane(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
 }

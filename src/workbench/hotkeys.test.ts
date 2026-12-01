@@ -113,6 +113,16 @@ describe("createSprocktHotkeys", () => {
     ).toBe(true);
     expect(findCalls).toBe(1);
 
+    // Inside Singapore's text surface, Mod+F yields to Singapore so its own Find toggle runs.
+    hotkeys.dispatcher.focus(hotkeys.editorSurfaceNode);
+    expect(
+      hotkeys.dispatcher.handleKey(
+        createKeyInput({ key: "f", code: "KeyF", modifiers: { meta: true } }),
+        fakeEvent,
+      ),
+    ).toBe(false);
+    expect(findCalls).toBe(1);
+
     // Ghostty keymap hints reflect active bindings and omit unbound terminal.paste.
     expect(hotkeys.adapter.formatHint("terminal.copy")).toBeDefined();
     expect(hotkeys.adapter.formatHint("terminal.paste")).toBeUndefined();

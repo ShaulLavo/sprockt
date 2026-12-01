@@ -24,6 +24,7 @@ interface FakeSessionDriver {
   resolveBoot(): void;
   rejectBoot(error: Error): void;
   emitOutput(text: string): void;
+  emitBytes(bytes: Uint8Array): void;
   emitState(state: "starting" | "ready" | "running" | "exited" | "failed", detail?: string): void;
 }
 
@@ -61,6 +62,7 @@ function createFakeSessionHarness() {
       resolveBoot: () => boot.resolve(session),
       rejectBoot: (error: Error) => boot.reject(error),
       emitOutput: (text: string) => options.onOutput?.(encoder.encode(text)),
+      emitBytes: (bytes: Uint8Array) => options.onOutput?.(bytes),
       emitState: (state, detail) => options.onState?.(state, detail),
     };
     drivers.push(driver);
@@ -343,5 +345,71 @@ describe("createTerminalStore", () => {
     expect(replayed.endsWith("TAIL")).toBe(true);
     expect(replayed.length).toBeLessThanOrEqual(MAX_REPLAY_BYTES);
     abort.abort();
+  });
+
+  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+
+    // Mid-UTF-8 attach: lead byte arrives before attach, continuation + "!" after attach.
+    const utf8Id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(utf8Id);
+    const euroBang = encoder.encode("é!");
+    harness.drivers[0]!.emitBytes(Uint8Array.from([0x41, euroBang[0]!]));
+
+    const utf8Events: TerminalStreamEvent[] = [];
+    const utf8Abort = new AbortController();
+    await store.attachView(utf8Id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: utf8Abort.signal,
+      onEvent: (event) => utf8Events.push(event),
+    });
+    expect(utf8Events.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(utf8Events[1]!)).toBe("A");
+
+    harness.drivers[0]!.emitBytes(euroBang.subarray(1));
+    expect(utf8Events.slice(3)).toEqual([
+      { type: "output", data: encoder.encode("é"), sendReply: null },
+      { type: "output", data: encoder.encode("!") },
+    ]);
+
+    // Exited session emits null exitCode (bash-web does not report shell exit status on exited).
+    harness.drivers[0]!.emitState("exited");
+    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: null });
+    utf8Abort.abort();
+
+    const reattachEvents: TerminalStreamEvent[] = [];
+    const reattachAbort = new AbortController();
+    await store.attachView(utf8Id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: reattachAbort.signal,
+      onEvent: (event) => reattachEvents.push(event),
+    });
+    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: null });
+    reattachAbort.abort();
+
+    // Oversized OSC cancelled by ESC [ ? 2004 h HELLO delivers the CSI + HELLO intact.
+    const oscId = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(oscId);
+    harness.drivers[1]!.emitOutput(`\x1b]0;${"a".repeat(64 * 1024)}`);
+
+    const oscEvents: TerminalStreamEvent[] = [];
+    const oscAbort = new AbortController();
+    await store.attachView(oscId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: oscAbort.signal,
+      onEvent: (event) => oscEvents.push(event),
+    });
+    expect(oscEvents.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
+
+    harness.drivers[1]!.emitOutput("\x1b[?2004hHELLO");
+    expect(oscEvents.slice(2)).toEqual([{ type: "output", data: encoder.encode("\x1b[?2004hHELLO") }]);
+    oscAbort.abort();
   });
 });
