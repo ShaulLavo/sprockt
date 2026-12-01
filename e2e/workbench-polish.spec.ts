@@ -269,11 +269,23 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await expect(page.locator(".wb-terminal-header")).toBeVisible();
   await expect(page.locator(".wb-terminal-stage")).toBeHidden();
 
-  // Dragging down from collapsed hides the terminal completely and persists "hidden".
+  // Dragging down from collapsed and returning within Workbench's 4px threshold (3px) keeps
+  // both live preview and release state as "collapsed".
   const collapsedAgain = await termSplitter.boundingBox();
   if (!collapsedAgain) throw new Error("collapsed terminal splitter not found for hide drag");
   const hx = collapsedAgain.x + collapsedAgain.width / 2;
   const hy = collapsedAgain.y + collapsedAgain.height / 2;
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  await page.mouse.move(hx, hy + 28, { steps: 4 });
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
+  await page.mouse.move(hx, hy + 3, { steps: 4 });
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "collapsed");
+  await page.mouse.up();
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "collapsed");
+  await expect(page.locator(".wb-terminal-header")).toBeVisible();
+
+  // Dragging down past the threshold and releasing hides the terminal completely and persists "hidden".
   await page.mouse.move(hx, hy);
   await page.mouse.down();
   await page.mouse.move(hx, hy + 28, { steps: 4 });

@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { LAYOUT_LIMITS } from "@shaulavo/workbench/core";
+import { DRAG_THRESHOLD_PX, LAYOUT_LIMITS } from "@shaulavo/workbench/core";
 import {
   applyGlobalPaneGeometry,
   DEFAULT_LAYOUT,
-  DRAG_THRESHOLD_PX,
   isOpen,
   parseLayout,
   resolveTerminalState,

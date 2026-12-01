@@ -1,13 +1,15 @@
 // The desktop pane layout as plain data: persisted sizes, open flags, 3-state terminal visibility,
 // and conversion to/from `@shaulavo/workbench/core`'s `GlobalPaneGeometry`.
-import { LAYOUT_LIMITS, type GlobalPaneGeometry, type SplitterId } from "@shaulavo/workbench/core";
+import {
+  DRAG_THRESHOLD_PX,
+  LAYOUT_LIMITS,
+  type GlobalPaneGeometry,
+  type SplitterId,
+} from "@shaulavo/workbench/core";
 import type { SplitterChangeMeta } from "@shaulavo/workbench";
 
 /** A drag handle between two panes, named after the pane it resizes. */
 export type Splitter = SplitterId;
-
-/** Minimum pointer movement before a collapsed terminal drag hides the tab strip. */
-export const DRAG_THRESHOLD_PX = 3;
 
 /** The panes a phone shows one at a time. */
 export type PhonePane = "files" | "code" | "preview" | "terminal";
