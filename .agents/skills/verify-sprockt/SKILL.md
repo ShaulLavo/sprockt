@@ -9,15 +9,15 @@ Sprockt is a React 19 + Vite client IDE running Waffle, `bun-wasm`, `bash-web`, 
 
 ## Launch
 
-Build the app once with mounted previews enabled for local verification:
+Build the app once with port-agnostic local isolated previews enabled for local verification:
 
 ```bash
-VITE_SPROCKT_PREVIEWS=mounted bun run build
+VITE_SPROCKT_PREVIEW_DOMAIN=localhost bun run build
 ```
 
-For the automated suite, run `bun run test:e2e`. Playwright builds its fixtures with `--mode e2e` and serves the mounted build from `dist-e2e/`.
+For the automated suite, run `bun run test:e2e`. Playwright builds one isolated-preview fixture with `--mode e2e` and serves it from `dist-e2e/` via `vite preview --host localhost`.
 
-When you run `bun run agent:browser` without `--url`, the CLI allocates a free loopback port on `127.0.0.1`, starts a private throwaway `vite preview` server serving `dist/` with the required COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`), writes server stdout and stderr to `server.log`, and stops only its own process when the run finishes.
+When you run `bun run agent:browser` without `--url`, the CLI allocates a free loopback port on `localhost`, starts a private throwaway `vite preview --host localhost` server serving `dist/` with isolated preview subdomain middleware and the required COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`), writes server stdout and stderr to `server.log`, and stops only its own process when the run finishes.
 
 Pass `--url <URL>` to check a deployed preview (for example `https://y78x.shaulavo.dev`) or a live server already running on another port. Writing scenarios refuse `sprockt.dev` and `*.sprockt.dev` URLs by default, including redirects to those hosts. Only `look` and `readOnly: true` scenarios run against production hosts without opt-in.
 

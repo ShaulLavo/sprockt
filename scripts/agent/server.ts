@@ -124,17 +124,17 @@ export async function startThrowawayPreviewServer(
   const distIndex = resolve(repoRoot, "dist", "index.html");
   if (!existsSync(distIndex)) {
     throw new Error(
-      `Built app not found at ${distIndex}. Build first with:\n  VITE_SPROCKT_PREVIEWS=mounted bun run build`,
+      `Built app not found at ${distIndex}. Build first with:\n  VITE_SPROCKT_PREVIEW_DOMAIN=localhost bun run build`,
     );
   }
   if (signal?.aborted) throw new Error("Preview server startup aborted by signal");
   const port = await allocateLoopbackPort();
   if (signal?.aborted) throw new Error("Preview server startup aborted by signal");
-  const url = `http://127.0.0.1:${port}`;
+  const url = `http://localhost:${port}`;
   const chunks: string[] = [];
   const child = spawn(
     "bunx",
-    ["vite", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    ["vite", "preview", "--host", "localhost", "--port", String(port), "--strictPort"],
     {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "pipe"],

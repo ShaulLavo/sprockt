@@ -39,9 +39,8 @@ src/
   search/             quick open (fuzzy file finder) and project search, run in the page
   terminal/           Ghostty + bash-web session
     pane/             TerminalPanel
-  preview/            PreviewTransport seam; the mounted transport, its service worker and the
-                      client script for previewed pages; the isolated transport, the workspace's
-                      preview identity and the new-tab page
+  preview/            PreviewTransport seam; isolated preview transport, workspace preview identity,
+                      new-tab wrapper page, and one-release retirement of legacy /__preview/ workers
     pane/             PreviewPane and its toolbar
   templates/          (slice 1) starter catalog and file sets
   importer/           (slice 4) GitHub import, install and dev-script detection, share links
@@ -244,49 +243,19 @@ port 5173 are routed apart.
 
 | Build                                                       | Transport  |
 | ----------------------------------------------------------- | ---------- |
-| `vite dev`, or a build with `VITE_SPROCKT_PREVIEWS=mounted` | `mounted`  |
-| any other build that names `VITE_SPROCKT_PREVIEW_DOMAIN`    | `isolated` |
+| `vite dev`, or any build with `VITE_SPROCKT_PREVIEW_DOMAIN` | `isolated` |
 | any other build                                             | none       |
 
-A build that names a preview domain and also asks for `mounted` is refused: naming the domain
-says the build is public, and a public build must never be mounted. A domain that is not a
-plain host name fails the build too.
+A domain that is not a plain host name fails the build. Local builds (`vite dev`, `agent:browser`,
+and E2E) use port-agnostic `VITE_SPROCKT_PREVIEW_DOMAIN=localhost`; production builds pin a fixed
+public domain such as `VITE_SPROCKT_PREVIEW_DOMAIN=sprockt.dev`.
 
-**Only `isolated` separates previewed code from the IDE, from other workspaces and from other
-servers.** `mounted` separates nothing and is for trusted code only: development, the test
-build and the owner's private preview.
-
-- `mounted` (`preview/mounted.ts`, `preview/sw.ts`): Waffle's `PreviewRouter` plus
-  `waffle/browser/service-worker`, serving `/__preview/<workspace>/<port>/` on the IDE's own
-  origin. A mounted preview shares the IDE's origin, so the previewed code can read the
-  workbench's storage and every workspace's, and can send its frame or a new tab to any
-  address of ours. **It is for trusted code only, and it isolates nothing**: not a workspace
-  from another, not a server from another, not the IDE from either. A service worker cannot
-  change that: it sees a page load only when the address it goes to is in its scope, and never
-  learns for certain who started one. It exists under `vite dev` and in a build made with
-  `VITE_SPROCKT_PREVIEWS=mounted` (the test build in CI, the owner's private preview). A
-  public build does not set that, and cannot: see the table above.
-  A build without mounted previews (one with none, or with isolated ones) also takes down what
-  a build with them left on the origin: every page removes the preview worker's registration
-  when it loads and tells the worker to stop answering (`preview/retire.ts`), and where the
-  worker's file was it publishes one that serves nothing and removes itself
-  (`preview/sw-off.ts`). Otherwise a tab of the earlier build that is still open would keep
-  answering `/__preview/…` through the old worker.
-  The worker itself decides from what lasts, never from memory (`preview/retirement.ts`): the
-  browser stops an idle worker and starts it again with nothing remembered, and an unregistered
-  worker stays in charge of pages it already controls. So retiring sets a flag in the origin's
-  cache storage, which the worker reads whenever it starts; and a build with previews publishes
-  `/preview-mode.json`, which the worker asks for before every request and every socket it
-  would answer. No earlier answer is trusted, however recent: a page that is still open gets
-  nothing more from the workspace after the deploy changed, not only a page that loads. A
-  request is answered only from a question asked after it arrived; requests that arrive while
-  one is out share the next one. A deploy that has no such file retires the worker on the
-  spot. A deploy that cannot be asked (offline, a server error) is not served for either, and
-  does not retire the worker: it serves again when the deploy says it may.
 - `isolated` (`preview/isolated.ts`, on bun-wasm's `RootPreviews` from
   `bun-wasm/preview-origins`): each server gets an origin of its own,
-  `https://<id>-<port>-pv.sprockt.dev`, which is what keeps a previewed project away from the
-  IDE's storage, cookies and service workers. **This is the transport of a public build.**
+  `<scheme>://<id>-<port>-pv.<domain>`, separating previewed code from the IDE's storage, cookies,
+  and service workers, and from other workspaces. Every build also ships a one-release transition
+  cleanup (`preview/retire.ts` + `preview/sw-off.ts` at `/preview-sw.js`) to unregister any legacy
+  `/__preview/` service worker left by earlier builds.
 
 `tabUrl` exists because an isolated preview opened directly in a tab cannot reach the IDE in
 every browser and has to go through a page on our origin.
@@ -361,99 +330,18 @@ What an isolated preview does not do (bun-wasm's limits, and ours on top):
 - A server that redirects into another tab's preview, or two frames on one address that both
   show documents the origin cannot read, can miss or share a "loaded" report.
 
-How the mounted transport works:
-
-- **Routing by workspace.** One service worker is registered for `/__preview/`. It keeps one
-  Waffle router per workspace and tags every request it passes to a tab with the workspace
-  (`preview/host-protocol.ts`). A tab answers only for the workspace it has open and declines
-  anything else at once. Tabs also tell the worker which workspace they host, so it asks the
-  right tab first; that list only orders the asking and is rebuilt when the worker restarts.
-- **Where the worker can tell who asks, the page decides, not the address**
-  (`preview/boundary.ts`). This is defence in depth for trusted code, not a boundary: it keeps
-  an honest project's stray link or redirect out of another server and out of the IDE, and it
-  stops nothing a page does on purpose. A previewed page's own requests name it as their
-  client, and are served by the one server it was loaded from: that workspace and that port.
-  Its request for another workspace's mount, or another server's in its own workspace, is
-  refused (403), however the address is spelled. A page load has no client yet, so the page
-  that started it is taken from its referrer when there is one. A request with no previewed
-  page behind it (the pane pointing its frame at a server, a tab a person opened, a page load
-  that sent no referrer) goes where its address says, and a page load to an address outside
-  `/__preview/` never reaches the worker at all. A page's WebSocket reaches its own server's
-  port and no other, though the page names the port itself.
-- **Live streams stay under the deploy's word** (`preview/tunnels.ts`). The worker asks the
-  deploy before it hands a request or a socket to the tab that runs the server, and is out of
-  it afterwards; a handoff can also arrive late, after the deploy changed. So that tab asks
-  too: every server it registers is wrapped, and nothing is passed on without a yes that was
-  asked after it arrived. That covers the handoff itself (the server sees no request and no
-  connection before it), every frame of a socket in either direction, and the head and every
-  chunk of a response. What waits together shares one question. On a no, or when the deploy
-  cannot be asked, every live socket is ended on both sides and every response is cut off
-  (Known gaps, 12, for the server's side of a response). The worker also tells the tabs when
-  it is retired or refuses a request (`revoke`), so idle streams end then and not at their
-  next frame, and a stream whose question was out at that moment is ended too. A page that
-  closes its socket lets go of the server's connection at once, even while a question is out.
-  A tab of the old build that nobody tells, with sockets that carry nothing, keeps those idle
-  sockets open until their next frame.
-- **Every question has a deadline** (`preview/retirement.ts`, `MODE_DEADLINE_MS`). The whole
-  question, from the request for `/preview-mode.json` to the end of its body, is bounded and
-  then aborted. A question that runs out is no answer, which is never a yes: the worker does
-  not serve, and the tab ends its live streams.
-- **Requests outside the mount.** A previewed page asks for `/src/main.tsx` or `/@vite/client`
-  at the root of our origin. The worker sees which page asked and sends the request to that
-  page's server. Redirects in answer to such requests follow the same rules as any other.
-- **Paths stay on their server.** A path from the URL bar is resolved against the server's own
-  root, as a browser resolves it, before the mount is put in front (`preview/paths.ts`): `..`
-  segments, written out or encoded, stop at that root and cannot reach another port's mount,
-  another workspace's or the IDE. A redirect is resolved the same way, against the path that
-  was asked for, and rewritten to the same place under the mount (`mountedRedirect`). A
-  redirect only ever leads to the same server or away to another site. The server's loopback
-  name for itself (`http://localhost:3000/…`) is its own mount. A loopback address with
-  another port means another server of the workspace, or the person's own machine if followed
-  as written: that redirect is not passed on (403). An address on the IDE's own origin,
-  written in full or without its scheme, is a path on the server like any other, so it can
-  show neither the IDE nor another mount. A redirect to another site passes as the server
-  wrote it.
-- **Isolation headers.** Every response carries the opener, embedder and resource policies
-  (`preview/isolation.ts`), so a preview opened in its own tab is cross-origin isolated like
-  the framed one and has `SharedArrayBuffer`.
-- **The client script.** The worker adds `/preview-client.js` to every HTML response, right
-  after `<head>` (`preview/html.ts`). The tag is spliced into the response's bytes, which are
-  never decoded and encoded again, so a chunk that ends inside a character loses nothing. The
-  script gives the page a `WebSocket` that reaches its own server: the worker hands it a byte
-  channel, and `preview/websocket-frames.ts` speaks the WebSocket protocol over it. That is
-  what makes hot reload work. Frames that arrive while the handshake is being checked wait
-  until the socket is open, and so does the end of the channel if it comes meanwhile, so a
-  server that answers, sends, closes and hangs up at once is heard in that order. A page that
-  is reloaded or removed ends its sockets, because
-  the server learns that only from the channel. It also reports the page's location and
-  errors to the pane and takes "reload" and "go to" from it (`preview/bridge.ts`,
-  `window.postMessage`). And it keeps the page's links and
-  forms inside the preview (`preview/inject/navigation.ts`, the rule in `mounting.ts`): an
-  address is resolved where the page is on its server, put under that server's mount, and
-  written back with the element's own attribute functions (a form control named `action`
-  hides `form.action`); `form.submit()` is covered as well as the submit event; a `_top` or
-  `_parent` target becomes the preview's own frame; and what would still land anywhere on our
-  origin outside the page's own server's mount (the IDE's pages, another workspace's mount,
-  another server's), or on a loopback address, is not followed at all.
-- **Does this page take commands?** The pane asks instead of guessing from the order of
-  messages and load events, which differs between browsers (`preview/greeting.ts`): every
-  document that finishes loading gets a numbered `hello`, and only an answer with that number
-  makes the pane send "reload" and "go to" as messages. A document that says nothing (an
-  image, a download, the worker's refusal) is steered by the frame's address.
-- **The pane** (`preview/pane/PreviewPane.tsx`) keeps its own back and forward list
-  (`preview/history.ts`). A frame's browser history is shared with the IDE page, so stepping
-  through it could walk the IDE itself back. Its toolbar is the panes' header band with the
-  shared icon buttons; the port picker and the viewport switch appear once a server listens.
-  With no server, the pane says so and, when the project has something to start (the task keeps
-  that current as files change), offers the one primary button that starts it.
-- **The two scripts** (`/preview-sw.js`, `/preview-client.js`) are built as classic scripts by
-  `preview/vite-plugin.ts`: a service worker has to sit at a fixed path above its scope, and
-  module service workers are not available in every browser we support.
-
-What a mounted preview cannot do, and an isolated origin can: run an app whose client router
-owns `/` (the page lives under `/__preview/…`), load cross-origin files that send no CORP or
-CORS header (the IDE is cross-origin isolated and its frames have to be too), and keep cookies
-and storage apart from the IDE's.
+- **The pane** (`preview/pane/PreviewPane.tsx`) wraps `@shaulavo/workbench/preview` over
+  `createWafflePreviewAdapter` (`preview/pane/waffle-adapter.ts`). Its toolbar shows the port
+  picker and viewport switch once a server listens, and offers **Start dev server** when a
+  project is startable.
+- **Vite plugin** (`preview/vite-plugin.ts`): `isolatedPreviewHosts()` is registered first in
+  `vite.config.ts` (before `crossOriginIsolation()` and `githubProxy()`) so `*.localhost`
+  subdomains route exclusively to `worker/preview.ts` (`handlePreviewHostRequest`) backed by
+  `node_modules/bun-wasm/dist/package/preview-origin`. `previewScripts()` serves `/preview-frame`,
+  `/preview-frame.js`, and `/preview-sw.js` in `vite dev`, emits them in `generateBundle`, and
+  rewrites `/preview-frame` to `/preview-frame.html` in `vite preview`. Vite's default localhost
+  CORS allowlist is disabled (`cors: false`) so preview origins never gain CORS access to IDE
+  responses.
 
 **Dev server task** (`tasks/dev-server.ts`). The pane's start button asks the importer's
 project detection (`importer/detect`, through `tasks/detect.ts`) what starts this project: a
@@ -640,20 +528,14 @@ where the bytes live.
 - **iPhone Safari**: Playwright's WebKit is not Safari. The gate for a deploy is the same boot
   flow on the iPhone simulator on the M1 Mac (slice 7).
 - **CI**: two jobs. `check` runs format, lint, the JavaScript rule, types and unit tests.
-  `browser` runs `bun run test:e2e`, which stages the guests and builds the mounted preview
-  fixture in `dist-e2e`. The job caches Bun packages and the guests (keyed on
-  `guests.lock.json`). The hot-reload test installs React and Vite from
-  the npm registry inside the browser, so it needs the network. The suite also builds the app
-  twice more, without previews (`dist-previews-off`) and with isolated ones (`dist-isolated`),
-  and serves all three builds on a second port, picked per browser context by a cookie
-  (`scripts/serve-builds.ts`). `e2e/previews-off.spec.ts` moves a browser from one build to
-  another, as a deploy does under open tabs. `e2e/isolated-preview.spec.ts` runs on the
-  isolated build: its preview domain is that server's own `localhost:<port>`, browsers
-  resolve every name under `localhost` to the machine, and the server answers those names
-  with the Worker that serves the real hosts (`worker/preview.ts`). Those tests read a
-  previewed page through a probe their server adds and `window.postMessage`
-  (`e2e/preview-probe.ts`), never through Playwright's frames: its Firefox driver does not
-  see every cross-origin frame.
+  `browser` runs `bun run test:e2e`, which stages the guests and makes one isolated E2E build in
+  `dist-e2e` (`VITE_SPROCKT_PREVIEW_DOMAIN=localhost`) served by `vite preview --host localhost`.
+  The job caches Bun packages and the guests (keyed on `guests.lock.json`). The hot-reload test
+  installs React and Vite from the npm registry inside the browser, so it needs the network.
+  Browsers resolve `*.localhost` to the local server, where `isolatedPreviewHosts()` answers
+  preview origins with `worker/preview.ts`. Preview E2E specs read previewed pages through a probe
+  and `window.postMessage` (`e2e/preview-probe.ts`), never through Playwright's frames, because
+  Playwright's Firefox driver does not see every cross-origin frame.
 
 ## Known gaps
 
@@ -766,6 +648,6 @@ wiring (the import, the entry on `WorkspaceSession`, the pane in the layout).
 | 2   | File tree                          | `src/explorer/**`, `src/files/**`, `e2e/files.spec.ts`                                                                   | Create, rename, delete, upload, ZIP download, dirty markers, lazy directories (`walk`), a hardened watcher (overflow, rebind; see bun-wasm `web/src/workspace-watch.ts`).                                                                                                                                   |
 | 3   | Editor                             | `src/editor/**`, `src/search/**`, `e2e/editor.spec.ts`                                                                   | Tabs, Cmd+P quick open, Cmd+F, Cmd+Shift+F project search (ripgrep is installed), syntax highlighting packages, reload of clean buffers on external change, conflict marker for dirty ones.                                                                                                                 |
 | 4   | GitHub import and share links      | `src/importer/**`, `src/share/**`, `src/routing/routes.ts`, `src/app/App.tsx`, `e2e/import.spec.ts`                      | `/github/...` importer (tarball fetch, subdir filter), automatic `bun install`, dev-script detection, `/s/` snapshot links.                                                                                                                                                                                 |
-| 5   | Preview                            | `src/preview/**`, `src/tasks/**`, the service worker entry, `e2e/preview.spec.ts`                                        | `mounted` transport keyed by workspace and port (development builds only), URL bar, back, forward, reload, port picker, open in new tab, mobile and desktop viewport, error indicator, HMR.                                                                                                                 |
+| 5   | Preview                            | `src/preview/**`, `src/tasks/**`, `worker/preview.ts`, `e2e/isolated-preview.spec.ts`                                    | Isolated subdomain previews (`<id>-<port>-pv.<domain>`), URL bar, back, forward, reload, port picker, open in new tab, mobile and desktop viewport, error indicator, HMR.                                                                                                                                   |
 | 6   | Workbench layout and terminal tabs | `src/workbench/**`, `src/workspace/session/index.ts`, `src/terminal/**`, `src/styles.css`, `e2e/layout.spec.ts`          | Resizable panes, the phone pane switcher, multiple terminal tabs (`TerminalStore`), design tokens as CSS custom properties.                                                                                                                                                                                 |
 | 7   | Tabs, E2E and CI                   | `e2e/helpers.ts`, `e2e/tabs.spec.ts`, `playwright.config.ts`, `.github/**`, `src/workspace/coordinator.ts`, `scripts/**` | Dev-server ownership across tabs, the iPhone simulator smoke, CI speed and caches, moving the guest pin.                                                                                                                                                                                                    |

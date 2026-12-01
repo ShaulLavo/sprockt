@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { editorText, expect, newWorkspace, openFile, test, writeFile } from "./helpers";
+import { expectPreviewText, PROBE } from "./preview-probe";
 import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 // A phone has no Ctrl+S: edits are saved by themselves a moment after typing stops, and the ⋯ menu
@@ -87,16 +88,16 @@ test.describe("on a phone", () => {
     const server = [
       'import { readFileSync } from "node:fs";',
       'const title = readFileSync("title.html", "utf8").trim();',
-      'const html = "<!doctype html><html><head><title>T</title></head><body><h1>" + title + "</h1></body></html>";',
-      'Bun.serve({ port: 3000, fetch: () => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) });',
+      'const html = "<!doctype html><html><head><title>T</title><script src=\\"/probe.js\\"></script></head><body><h1>" + title + "</h1></body></html>";',
+      'Bun.serve({ port: 3000, fetch: (req) => new URL(req.url).pathname === "/probe.js" ? new Response(Bun.file("probe.js"), { headers: { "content-type": "text/javascript" } }) : new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) });',
     ].join("\n");
+    await writeFile(page, "probe.js", PROBE);
     await writeFile(page, "title.html", "Before");
     await writeFile(page, "server.ts", server);
 
     await pane(page, "Preview").tap();
     await page.getByTestId("preview-start").tap();
-    const heading = page.frameLocator("[data-testid=wb-preview-iframe]").getByRole("heading");
-    await expect(heading).toHaveText("Before");
+    await expectPreviewText(page, "h1", "Before");
 
     await pane(page, "Files").tap();
     await openFile(page, "title.html");
@@ -107,7 +108,7 @@ test.describe("on a phone", () => {
     await expect.poll(() => fileText(page, "title.html")).toBe(typed);
 
     await pane(page, "Preview").tap();
-    await expect(heading).toHaveText(typed.trim());
+    await expectPreviewText(page, "h1", typed.trim());
   });
 });
 

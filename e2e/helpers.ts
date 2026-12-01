@@ -20,14 +20,22 @@ async function workbenchState(page: Page): Promise<string> {
     const port = document.querySelector<HTMLSelectElement>("[data-testid=wb-preview-port-select]");
     const task = document.querySelector("[data-testid=preview-task]");
     const output = document.querySelector("[data-testid=preview-task-output]")?.textContent ?? "";
+    let frameAt: string | undefined;
+    let frameHeading: string | null | undefined;
+    try {
+      frameAt = frame?.contentWindow?.location.href;
+      frameHeading = frame?.contentDocument?.querySelector("h1")?.textContent;
+    } catch {
+      frameAt = "cross-origin";
+    }
     const preview = [
       `task=${task?.getAttribute("data-status")}`,
       // A dev server that never listened says why in the end of its output.
       `task-output=${JSON.stringify(output.slice(-400))}`,
       `preview-port=${port?.value}`,
       `frame-src=${frame?.getAttribute("src")}`,
-      `frame-at=${frame?.contentWindow?.location.href}`,
-      `frame-heading=${frame?.contentDocument?.querySelector("h1")?.textContent}`,
+      `frame-at=${frameAt}`,
+      `frame-heading=${frameHeading}`,
     ];
     return parts.concat(preview).join(" ");
   });

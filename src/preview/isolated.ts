@@ -19,17 +19,18 @@ import {
   previewOrigins,
   type PreviewOrigins,
 } from "./isolated-origins";
+import { resolveRuntimePreviewDomain } from "./kind";
 import type { PreviewBackend, PreviewServer, PreviewTransport } from "./transport";
 
 export interface IsolatedPreviewOptions {
-  /** The domain every preview host ends with: `sprockt.dev`, or `localhost:<port>` in tests. */
+  /** The domain every preview host ends with: `sprockt.dev`, or `localhost` / `localhost:<port>`. */
   readonly domain: string;
   /** The workspace's preview identity (identity.ts). Asked for once, when it is first needed. */
   identity(): Promise<string>;
 }
 
 export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions): PreviewTransport {
-  const config: PreviewOriginConfig = { domain: options.domain };
+  const config: PreviewOriginConfig = { domain: resolveRuntimePreviewDomain(options.domain, location.port) };
   const ideOrigin = location.origin;
   /** Servers of this tab whose origin is attached, so a frame can load them. */
   const listed = new Map<number, PreviewBackend>();
@@ -117,8 +118,6 @@ export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions):
 
   return {
     kind: "isolated",
-    // The page's script is the preview origin's own, not ours: it reports, and takes no commands.
-    takesCommands: false,
     serverEnv: previewHostEnv(config),
     async whenReady() {
       if (!navigator.serviceWorker)
@@ -146,7 +145,6 @@ export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions):
     tabUrl: (port, path) => framePage(ideOrigin, named().url(port, path)),
     locate: (href) => origins?.locate(href),
     watch,
-    onReloadNeeded: () => () => {},
     async dispose() {
       disposed = true;
       listeners.clear();

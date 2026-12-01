@@ -67,16 +67,14 @@ test("a new tab goes through a page of the IDE's origin that takes the preview i
   expect(page.searchParams.get("url")).toBe(preview);
 });
 
-test("a page's report of where it is becomes the pane's location message", () => {
+test("a page's report of where it is becomes the pane's location report", () => {
   const href = "https://id-5173-pv.sprockt.dev/about";
   const type = "bunwasm-preview-frame";
   expect(placeReport({ type, event: "commit", href, title: "About" })).toEqual({
-    source: "sprockt-preview",
-    type: "location",
     href,
     title: "About",
   });
-  expect(placeReport({ type, event: "load", href })).toMatchObject({ type: "location", href, title: "" });
+  expect(placeReport({ type, event: "load", href })).toEqual({ href, title: "" });
   // The service worker answering in the server's place names no place the page is at.
   expect(placeReport({ type, event: "error", href, transient: true })).toBeUndefined();
 });

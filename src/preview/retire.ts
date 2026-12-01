@@ -1,13 +1,23 @@
-// A build without previews takes down the preview service worker that an earlier build on this
-// origin registered. Without this, a tab of the earlier build that is still open keeps
-// answering navigations to `/__preview/…` through that worker after the new build is live.
-//
-// The worker is told, unregistered, and flagged as retired in the origin's cache storage. The
-// flag is what a worker reads when the browser starts it again for a page it still controls:
-// being told lasts only as long as that worker's memory (retirement.ts).
-import { PREVIEWS_OFF } from "./host-protocol";
+// Self-contained one-release transition helper: removes any legacy same-origin `/__preview/`
+// service worker left by an earlier build on this origin.
 import { PREVIEW_PREFIX } from "./paths";
-import { retiredFlag, type RetiredFlag } from "./retirement";
+
+export const PREVIEWS_OFF = "previews-off";
+export const RETIRED_CACHE = "sprockt-preview-worker";
+export const RETIRED_KEY = "/__preview/__retired";
+
+export interface RetiredFlagSetter {
+  set(): Promise<void>;
+}
+
+function defaultRetiredFlag(storage: CacheStorage | undefined): RetiredFlagSetter {
+  return {
+    async set() {
+      const cache = await storage?.open(RETIRED_CACHE);
+      await cache?.put(RETIRED_KEY, new Response("retired"));
+    },
+  };
+}
 
 type Registration = Pick<
   ServiceWorkerRegistration,
@@ -29,11 +39,11 @@ async function retire(registration: Registration): Promise<void> {
   await registration.unregister();
 }
 
-/** Removes this origin's preview worker, if a build before this one left one. Resolves with how many. */
+/** Removes this origin's legacy preview worker, if an earlier build left one. Resolves with how many. */
 export async function retirePreviewWorker(
   container: WorkerRegistrations | undefined = navigator.serviceWorker,
   origin: string = location.origin,
-  flag: Pick<RetiredFlag, "set"> = retiredFlag(globalThis.caches),
+  flag: RetiredFlagSetter = defaultRetiredFlag(globalThis.caches),
 ): Promise<number> {
   if (!container) return 0;
   const scope = `${origin}${PREVIEW_PREFIX}/`;

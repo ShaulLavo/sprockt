@@ -21,11 +21,9 @@ test("the domain cannot break out of its attribute", () => {
 test("only a build with isolated previews publishes the page's script", () => {
   expect(Object.keys(publishedEntries("isolated"))).toEqual(["/preview-sw.js", "/preview-frame.js"]);
   expect(Object.keys(publishedEntries("none"))).toEqual(["/preview-sw.js"]);
-  expect(Object.keys(publishedEntries("mounted"))).toEqual(["/preview-sw.js", "/preview-client.js"]);
 });
 
-test("a build without mounted previews puts the inert worker where the routing one was", () => {
+test("every build puts the inert retirement worker at /preview-sw.js", () => {
   expect(publishedEntries("isolated")["/preview-sw.js"]).toBe("src/preview/sw-off.ts");
   expect(publishedEntries("none")["/preview-sw.js"]).toBe("src/preview/sw-off.ts");
-  expect(publishedEntries("mounted")["/preview-sw.js"]).toBe("src/preview/sw.ts");
 });
