@@ -11,6 +11,7 @@ import {
   withoutAutosave,
   writeFile,
 } from "./helpers";
+import { clickInPreview, expectPreviewText, PROBE } from "./preview-probe";
 
 async function pressMod(page: Page, shortcut: string): Promise<void> {
   const mac = await page.evaluate(() => /mac/i.test(`${navigator.platform} ${navigator.userAgent}`));
@@ -240,6 +241,8 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await expect(termSplitter).toHaveAttribute("data-dragging", "true");
   await page.mouse.move(cx, cy - 160, { steps: 6 });
   await expect(page.locator('[data-wb-pane="terminal"]')).toHaveAttribute("data-open", "true");
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
+  await expect(page.locator(".wb-terminal-stage")).toBeVisible();
   await termSplitter.evaluate(
     (el, [x, y]) => {
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
@@ -264,7 +267,25 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await expect(termSplitter).not.toHaveAttribute("data-dragging", "true");
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "collapsed");
   await expect(page.locator(".wb-terminal-header")).toBeVisible();
-  await page.getByTestId("wb-term-collapse").click();
+  await expect(page.locator(".wb-terminal-stage")).toBeHidden();
+
+  // Dragging down from collapsed hides the terminal completely and persists "hidden".
+  const collapsedAgain = await termSplitter.boundingBox();
+  if (!collapsedAgain) throw new Error("collapsed terminal splitter not found for hide drag");
+  const hx = collapsedAgain.x + collapsedAgain.width / 2;
+  const hy = collapsedAgain.y + collapsedAgain.height / 2;
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  await page.mouse.move(hx, hy + 28, { steps: 4 });
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
+  await page.mouse.up();
+  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
+  await expect(page.locator(".wb-terminal-header")).toBeHidden();
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("sprockt:layout:v1") ?? "{}").terminalState),
+  ).toBe("hidden");
+
+  await page.getByTestId("activity-terminal").click();
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
 
   // Repeated Home presses are idempotent (minimum open size, never toggling closed) on all 3
@@ -517,4 +538,187 @@ test.describe("mobile and hybrid touch tab activation", () => {
     await expect.poll(() => editorText(page)).toBe("export const beta = 2;\n");
     await expect.poll(() => editorHasFocus(page)).toBe(false);
   });
+});
+
+test("project search Escape dismissal, streaming progress/error preservation, and Quick Open IME guard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  await writeFile(page, "a-hit.ts", "export const needle = 'first';\n");
+  await writeFile(page, "b-slow.ts", "export const needle = 'second';\n");
+
+  // Finding 1: Escape closes project search from query (populated and empty), while composing Escape does not.
+  await pressMod(page, "Mod+Shift+f");
+  const searchPanel = page.getByTestId("search-panel");
+  await expect(searchPanel).toBeVisible();
+  const queryInput = searchPanel.locator("[data-wb-filter-field] input").first();
+  await queryInput.fill("needle");
+  await expect(searchPanel.locator(".wb-search-row").first()).toBeVisible();
+
+  await queryInput.evaluate((input) => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }));
+  });
+  await expect(searchPanel).toBeVisible();
+
+  await queryInput.focus();
+  await page.keyboard.press("Escape");
+  await expect(searchPanel).toHaveCount(0);
+
+  await pressMod(page, "Mod+Shift+f");
+  await expect(searchPanel).toBeVisible();
+  await queryInput.focus();
+  await page.keyboard.press("Escape");
+  await expect(searchPanel).toHaveCount(0);
+
+  // Finding 2: Arrived streaming matches remain visible while later batches are pending and after a late error.
+  await page.evaluate(() => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("workspace files missing");
+    const originalList = files.list.bind(files);
+    const originalSize = files.size.bind(files);
+    const originalReadBytes = files.readBytes.bind(files);
+    let releaseBatch2: (() => void) | undefined;
+    const filler = Array.from({ length: 15 }, (_, index) => `f-${String(index).padStart(2, "0")}.ts`);
+    const pad = Array.from({ length: 15 }, (_, index) => `z-pad-${String(index).padStart(2, "0")}.ts`);
+    const syntheticPaths = ["a-hit.ts"].concat(filler, ["z-slow.ts"], pad, ["zz-fail.ts"]);
+    Object.assign(window, {
+      sprocktReleaseBatch2: () => releaseBatch2?.(),
+      sprocktRestoreSearchFiles: () => {
+        files.list = originalList;
+        files.size = originalSize;
+        files.readBytes = originalReadBytes;
+      },
+    });
+    files.list = async () => syntheticPaths;
+    files.size = async (path: string) => (path === "a-hit.ts" ? originalSize(path) : 16);
+    files.readBytes = (path: string) => {
+      if (path === "a-hit.ts") return originalReadBytes(path);
+      if (path === "z-slow.ts") {
+        return new Promise<Uint8Array | undefined>((resolve) => {
+          releaseBatch2 = () => resolve(new Uint8Array(0));
+        });
+      }
+      if (path === "zz-fail.ts") {
+        throw new Error("simulated batch failure");
+      }
+      return Promise.resolve(new Uint8Array(0));
+    };
+  });
+
+  await pressMod(page, "Mod+Shift+f");
+  await expect(searchPanel).toBeVisible();
+  await queryInput.fill("needle");
+  await expect(searchPanel.locator(".wb-search-row")).toHaveCount(1);
+  await expect(searchPanel.getByTestId("wb-search-progress")).toBeVisible();
+
+  await page.evaluate(() =>
+    (window as unknown as { sprocktReleaseBatch2: () => void }).sprocktReleaseBatch2(),
+  );
+  await expect(searchPanel.getByRole("alert")).toContainText("simulated batch failure");
+  await expect(searchPanel.locator(".wb-search-row")).toHaveCount(1);
+  await page.evaluate(() =>
+    (window as unknown as { sprocktRestoreSearchFiles: () => void }).sprocktRestoreSearchFiles(),
+  );
+  await queryInput.focus();
+  await page.keyboard.press("Escape");
+  await expect(searchPanel).toHaveCount(0);
+
+  // Finding 5: Composing Enter while Quick Open is still listing files must not open a file once listing resolves.
+  await page.evaluate(() => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (!files) throw new Error("workspace files missing");
+    const originalList = files.list.bind(files);
+    let releaseList: (() => void) | undefined;
+    Object.assign(window, {
+      sprocktReleaseList: () => releaseList?.(),
+      sprocktRestoreList: () => {
+        files.list = originalList;
+      },
+    });
+    files.list = () =>
+      new Promise<readonly string[]>((resolve, reject) => {
+        releaseList = () => {
+          originalList().then(resolve, reject);
+        };
+      });
+  });
+
+  await pressMod(page, "Mod+p");
+  const paletteInput = page.locator('[role="dialog"] input').first();
+  await expect(paletteInput).toBeVisible();
+  await paletteInput.fill("b-slow.ts");
+  await paletteInput.evaluate((input) => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  });
+  await page.evaluate(() => (window as unknown as { sprocktReleaseList: () => void }).sprocktReleaseList());
+  await expect(page.locator('[role="dialog"] [role="option"]', { hasText: "b-slow.ts" })).toBeVisible();
+  await expect(page.locator('[data-testid="editor-tab"][data-path="b-slow.ts"]')).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { sprocktRestoreList: () => void }).sprocktRestoreList());
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-testid="editor-tab"][data-path="b-slow.ts"]')).toBeVisible();
+});
+
+test("resizing across the phone breakpoint keeps the preview iframe mounted with live state", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  await writeFile(page, "probe.js", PROBE);
+  await writeFile(
+    page,
+    "probe-server.ts",
+    [
+      "Bun.serve({",
+      "  port: 3000,",
+      "  fetch(request) {",
+      '    if (new URL(request.url).pathname === "/probe.js") {',
+      '      return new Response(Bun.file("probe.js"), { headers: { "content-type": "text/javascript" } });',
+      "    }",
+      '    return new Response("<!doctype html><html><head><script src=\'/probe.js\'></script></head><body><h1>Live</h1><button id=inc onclick=\\"this.textContent=String(Number(this.textContent)+1)\\">0</button></body></html>", { headers: { "content-type": "text/html" } });',
+      "  },",
+      "});",
+    ].join("\n"),
+  );
+  await runInTerminal(page, "bun probe-server.ts");
+  await expectPreviewText(page, "button", "0");
+  await clickInPreview(page, "button");
+  await expectPreviewText(page, "button", "1");
+
+  await page.evaluate(() => {
+    const iframe = document.querySelector<HTMLIFrameElement>("[data-testid=wb-preview-iframe]");
+    if (!iframe) throw new Error("preview iframe missing");
+    let loads = 0;
+    iframe.addEventListener("load", () => {
+      loads += 1;
+    });
+    Object.assign(window, {
+      sprocktProbeIframe: iframe,
+      sprocktProbeIframeLoads: () => loads,
+    });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId("mobile-pane-preview").click();
+  await expectPreviewText(page, "button", "1");
+  expect(
+    await page.evaluate(() => ({
+      sameNode:
+        document.querySelector("[data-testid=wb-preview-iframe]") ===
+        (window as unknown as { sprocktProbeIframe: HTMLIFrameElement }).sprocktProbeIframe,
+      loads: (window as unknown as { sprocktProbeIframeLoads: () => number }).sprocktProbeIframeLoads(),
+    })),
+  ).toEqual({ sameNode: true, loads: 0 });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectPreviewText(page, "button", "1");
+  expect(
+    await page.evaluate(() => ({
+      sameNode:
+        document.querySelector("[data-testid=wb-preview-iframe]") ===
+        (window as unknown as { sprocktProbeIframe: HTMLIFrameElement }).sprocktProbeIframe,
+      loads: (window as unknown as { sprocktProbeIframeLoads: () => number }).sprocktProbeIframeLoads(),
+    })),
+  ).toEqual({ sameNode: true, loads: 0 });
 });

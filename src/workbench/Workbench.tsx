@@ -1,15 +1,20 @@
-// The IDE frame built over `@shaulavo/workbench`'s `WorkbenchShell`, `DesktopSplitGrid`, and
-// `MobilePaneShell`. Desktop: title bar, activity bar, Explorer | Editor | Preview over Terminal,
-// and status bar. Phone: single-pane shell with bottom WAI-ARIA tablist switcher.
+// The IDE frame built over `@shaulavo/workbench`'s `WorkbenchShell` and responsive `DesktopSplitGrid`.
+// Desktop: title bar, activity bar, Explorer | Editor | Preview over Terminal, and status bar.
+// Phone: single-pane view with bottom WAI-ARIA tablist switcher keeping all four pane subtrees mounted.
 import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
-import { createDerivedSubscribable, createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
+import {
+  createDerivedSubscribable,
+  createSubscribable,
+  type GlobalPaneGeometry,
+  type Subscribable,
+} from "@shaulavo/workbench/core";
 import {
   DesktopSplitGrid,
-  MobilePaneShell,
   useSubscribable,
   useViewportMode,
   WorkbenchShell,
-  type MobilePaneItem,
+  type DesktopMobilePaneTab,
+  type SplitterChangeMeta,
 } from "@shaulavo/workbench";
 import { installWorkspaceFixture } from "../diagnostics/playwright-fixture";
 import { navigate } from "../routing/router";
@@ -35,11 +40,13 @@ import { focusPane } from "./focus";
 import { createSprocktHotkeys, SPROCKT_HOTKEY, type SprocktHotkeys } from "./hotkeys";
 import {
   isOpen,
+  resolveTerminalState,
   setOpen,
   setTerminalState,
   toggleTerminalCollapsed,
   type PhonePane,
   type Splitter,
+  type TerminalState,
 } from "./layout";
 import { createLayoutStore, type LayoutStore } from "./layout-store";
 import { trackPresence } from "./presence";
@@ -55,21 +62,26 @@ interface FrameState {
   readonly layout: LayoutStore;
   readonly stage: Subscribable<BootStage>;
   readonly rootElement: Subscribable<HTMLElement | null>;
+  readonly previewTerminalState: Subscribable<TerminalState | undefined>;
   setStage(stage: BootStage): void;
   setRootElement(element: HTMLElement | null): void;
+  setPreviewTerminalState(state: TerminalState | undefined): void;
 }
 
 function createFrame(workspaceId: string): FrameState {
   applyStoredTheme();
   const stage = createSubscribable<BootStage>("storage");
   const rootElement = createSubscribable<HTMLElement | null>(null);
+  const previewTerminalState = createSubscribable<TerminalState | undefined>(undefined);
   const layout = createLayoutStore(workspaceId);
   return {
     layout,
     stage,
     rootElement,
+    previewTerminalState,
     setStage: (next) => stage.set(next),
     setRootElement: (next) => rootElement.set(next),
+    setPreviewTerminalState: (next) => previewTerminalState.set(next),
   };
 }
 
@@ -247,8 +259,32 @@ function PanesBody(props: {
   const { frame, panes, shellMode, keyboardOpen } = props;
   const activePane = useSubscribable(frame.layout.activePane);
   const terminalState = useSubscribable(frame.layout.terminalState);
+  const previewTerminalState = useSubscribable(frame.previewTerminalState);
   const dirty = useSubscribable(panes.editor.dirty);
   const phone = shellMode === "phone";
+  const effectiveTerminalState = previewTerminalState ?? terminalState;
+
+  const handlePreviewGeometry = useCallback(
+    (pane: Splitter, next: GlobalPaneGeometry | undefined, meta?: SplitterChangeMeta) => {
+      if (pane !== "terminal") return;
+      if (!next) {
+        frame.setPreviewTerminalState(undefined);
+        return;
+      }
+      frame.setPreviewTerminalState(
+        resolveTerminalState(frame.layout.terminalState.getSnapshot(), next.terminalOpen, pane, meta),
+      );
+    },
+    [frame],
+  );
+
+  const handleCommitGeometry = useCallback(
+    (pane: Splitter, next: GlobalPaneGeometry, meta: SplitterChangeMeta) => {
+      if (pane === "terminal") frame.setPreviewTerminalState(undefined);
+      frame.layout.commitPaneGeometry(pane, next, meta);
+    },
+    [frame],
+  );
 
   const explorerNode = (
     <PaneSlot name="files" surface="wb-explorer">
@@ -270,8 +306,8 @@ function PanesBody(props: {
       <TerminalPanel
         scheme={colorScheme}
         hotkeys={panes.hotkeys.adapter}
-        collapsed={terminalState === "collapsed" && !phone}
-        shown={phone ? activePane === "terminal" : terminalState !== "hidden"}
+        collapsed={effectiveTerminalState === "collapsed" && !phone}
+        shown={phone ? activePane === "terminal" : effectiveTerminalState !== "hidden"}
         onToggleCollapsed={panes.toggleTerminalCollapsed}
         onOpenFile={(path, location) =>
           panes.explorerStore.open(path, { ...location, focus: shouldAutoFocusEditor() })
@@ -280,52 +316,28 @@ function PanesBody(props: {
     </PaneSlot>
   );
 
-  if (phone) {
-    const mobilePanes: readonly MobilePaneItem[] = [
-      {
-        id: "files",
-        label: ui.panels.files,
-        icon: <Icon name="files" />,
-        content: explorerNode,
-        keepMounted: true,
-      },
-      {
-        id: "code",
-        label: ui.panels.code,
-        icon: <Icon name="code" />,
-        badge: dirty ? "•" : undefined,
-        content: editorNode,
-        keepMounted: true,
-      },
-      {
-        id: "preview",
-        label: ui.panels.preview,
-        icon: <Icon name="globe" />,
-        content: previewNode,
-        keepMounted: true,
-      },
-      {
-        id: "terminal",
-        label: ui.panels.terminal,
-        icon: <Icon name="terminal" />,
-        content: terminalNode,
-        keepMounted: true,
-      },
-    ];
-    return (
-      <MobilePaneShell
-        panes={mobilePanes}
-        activePane={activePane}
-        onSelectPane={frame.layout.setMobileActivePane}
-        keyboardOpen={keyboardOpen}
-        switcherLabel={ui.workbench.panes}
-      />
-    );
-  }
+  const mobileTabs: readonly DesktopMobilePaneTab[] = [
+    { id: "files", slot: "explorer", label: ui.panels.files, icon: <Icon name="files" /> },
+    {
+      id: "code",
+      slot: "editor",
+      label: ui.panels.code,
+      icon: <Icon name="code" />,
+      badge: dirty ? "•" : undefined,
+    },
+    { id: "preview", slot: "preview", label: ui.panels.preview, icon: <Icon name="globe" /> },
+    { id: "terminal", slot: "terminal", label: ui.panels.terminal, icon: <Icon name="terminal" /> },
+  ];
 
   return (
     <DesktopSplitGrid
       layout={frame.layout}
+      mode={shellMode}
+      mobileTabs={mobileTabs}
+      keyboardOpen={keyboardOpen}
+      switcherLabel={ui.workbench.panes}
+      onPreviewGeometry={handlePreviewGeometry}
+      onCommitGeometry={handleCommitGeometry}
       explorer={explorerNode}
       editor={editorNode}
       preview={previewNode}
@@ -433,6 +445,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
   const shellMode = useViewportMode();
   const stage = useSubscribable(frame.stage);
   const layout = useSubscribable(frame.layout.layout);
+  const previewTerminalState = useSubscribable(frame.previewTerminalState);
   const activePane = useSubscribable(frame.layout.activePane);
   const [ready, setReady] = useState<ReadyWorkspace>();
   const [elsewhere, setElsewhere] = useState<boolean>();
@@ -499,7 +512,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
         data-pane={activePane}
         data-explorer={layout.explorerOpen ? "open" : "closed"}
         data-preview={layout.previewOpen ? "open" : "closed"}
-        data-terminal={layout.terminalState}
+        data-terminal={previewTerminalState ?? layout.terminalState}
         enableToastHost={false}
         onKeyboardInsetChange={handleKeyboardInsetChange}
         titleBar={

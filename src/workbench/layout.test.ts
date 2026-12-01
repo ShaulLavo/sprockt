@@ -3,8 +3,10 @@ import { LAYOUT_LIMITS } from "@shaulavo/workbench/core";
 import {
   applyGlobalPaneGeometry,
   DEFAULT_LAYOUT,
+  DRAG_THRESHOLD_PX,
   isOpen,
   parseLayout,
+  resolveTerminalState,
   serializeLayout,
   setOpen,
   toggleTerminalCollapsed,
@@ -67,11 +69,36 @@ describe("3-state terminal transitions", () => {
     const collapsed = toggleTerminalCollapsed(DEFAULT_LAYOUT);
     const geom = toGlobalPaneGeometry(collapsed);
     expect(geom.terminalOpen).toBe(false);
-    expect(applyGlobalPaneGeometry(collapsed, { ...geom, explorerWidthPx: 300 })).toEqual({
+    expect(
+      applyGlobalPaneGeometry(collapsed, { ...geom, explorerWidthPx: 300 }, "explorer", {
+        source: "drag",
+        dragGrowthPx: 68,
+      }),
+    ).toEqual({
       ...collapsed,
       explorer: 300,
     });
-    expect(applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: true }).terminalState).toBe("open");
+    expect(
+      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: true }, "terminal", {
+        source: "drag",
+        dragGrowthPx: 140,
+      }).terminalState,
+    ).toBe("open");
+    expect(
+      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: false }, "terminal", {
+        source: "drag",
+        dragGrowthPx: -DRAG_THRESHOLD_PX,
+      }).terminalState,
+    ).toBe("hidden");
+    expect(
+      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: false }, "terminal", {
+        source: "drag",
+        dragGrowthPx: -(DRAG_THRESHOLD_PX - 1),
+      }).terminalState,
+    ).toBe("collapsed");
+    expect(resolveTerminalState("collapsed", false, "terminal", { source: "drag", dragGrowthPx: 0 })).toBe(
+      "collapsed",
+    );
     expect(applyGlobalPaneGeometry(DEFAULT_LAYOUT, { ...geom, terminalOpen: false }).terminalState).toBe(
       "hidden",
     );

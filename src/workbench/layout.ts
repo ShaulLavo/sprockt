@@ -1,9 +1,13 @@
 // The desktop pane layout as plain data: persisted sizes, open flags, 3-state terminal visibility,
 // and conversion to/from `@shaulavo/workbench/core`'s `GlobalPaneGeometry`.
 import { LAYOUT_LIMITS, type GlobalPaneGeometry, type SplitterId } from "@shaulavo/workbench/core";
+import type { SplitterChangeMeta } from "@shaulavo/workbench";
 
 /** A drag handle between two panes, named after the pane it resizes. */
 export type Splitter = SplitterId;
+
+/** Minimum pointer movement before a collapsed terminal drag hides the tab strip. */
+export const DRAG_THRESHOLD_PX = 3;
 
 /** The panes a phone shows one at a time. */
 export type PhonePane = "files" | "code" | "preview" | "terminal";
@@ -78,20 +82,35 @@ export function toGlobalPaneGeometry(layout: PaneLayout): GlobalPaneGeometry {
   };
 }
 
-function resolveTerminalState(previous: TerminalState, terminalOpen: boolean): TerminalState {
+export function resolveTerminalState(
+  previous: TerminalState,
+  terminalOpen: boolean,
+  pane?: Splitter,
+  meta?: SplitterChangeMeta,
+): TerminalState {
   if (terminalOpen) return "open";
-  if (previous === "collapsed") return "collapsed";
+  if (previous === "collapsed") {
+    if (pane === "terminal" && meta?.source === "drag" && (meta.dragGrowthPx ?? 0) <= -DRAG_THRESHOLD_PX) {
+      return "hidden";
+    }
+    return "collapsed";
+  }
   return "hidden";
 }
 
-export function applyGlobalPaneGeometry(previous: PaneLayout, next: GlobalPaneGeometry): PaneLayout {
+export function applyGlobalPaneGeometry(
+  previous: PaneLayout,
+  next: GlobalPaneGeometry,
+  pane?: Splitter,
+  meta?: SplitterChangeMeta,
+): PaneLayout {
   return {
     explorer: next.explorerWidthPx,
     preview: next.previewFraction,
     terminal: next.terminalHeightPx,
     explorerOpen: next.explorerOpen,
     previewOpen: next.previewOpen,
-    terminalState: resolveTerminalState(previous.terminalState, next.terminalOpen),
+    terminalState: resolveTerminalState(previous.terminalState, next.terminalOpen, pane, meta),
   };
 }
 

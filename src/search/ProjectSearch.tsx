@@ -10,7 +10,6 @@ import {
 } from "@shaulavo/workbench";
 import type { FileService } from "../files/service";
 import { projectSearchSummaryText, SEARCH_COPY } from "./copy";
-import { CloseIcon } from "./icons";
 import { searchProject, type FileMatches, type ProjectSearchSummary } from "./project";
 import { createWorkerMatcher, type WorkerMatcher } from "./worker-matcher";
 
@@ -148,12 +147,9 @@ export function ProjectSearch(props: ProjectSearchProps) {
   useEffect(() => () => running.current?.abort(), []);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
       run();
-      return;
-    }
-    if (event.key === "Escape" && event.target instanceof HTMLInputElement) {
-      props.onClose();
     }
   }
 
@@ -162,15 +158,6 @@ export function ProjectSearch(props: ProjectSearchProps) {
 
   return (
     <div ref={hostRef} className="editor-search-host" data-testid="search-panel" onKeyDown={handleKeyDown}>
-      <button
-        type="button"
-        className="editor-search-close"
-        aria-label={SEARCH_COPY.closeSearch}
-        title={SEARCH_COPY.closeSearch}
-        onClick={() => props.onClose()}
-      >
-        <CloseIcon />
-      </button>
       <WorkbenchSearchPanel
         query={query}
         onQueryChange={setQuery}
@@ -181,8 +168,10 @@ export function ProjectSearch(props: ProjectSearchProps) {
         error={failed ? summary : undefined}
         summary={summary || undefined}
         placeholder={SEARCH_COPY.searchWorkspace}
+        closeLabel={SEARCH_COPY.closeSearch}
         showFileFilters
         groupByFile
+        onClose={props.onClose}
         onSelectMatch={(match) => props.onOpen(match.path, { line: match.line, column: match.column })}
       />
     </div>

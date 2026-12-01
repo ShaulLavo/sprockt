@@ -8,6 +8,7 @@ import {
   type Subscribable,
   type WorkbenchPaneId,
 } from "@shaulavo/workbench/core";
+import type { SplitterChangeMeta } from "@shaulavo/workbench";
 import {
   applyGlobalPaneGeometry,
   GLOBAL_LAYOUT_KEY,
@@ -18,6 +19,7 @@ import {
   toGlobalPaneGeometry,
   type PaneLayout,
   type PhonePane,
+  type Splitter,
   type TerminalState,
 } from "./layout";
 
@@ -28,6 +30,8 @@ export interface LayoutStore extends LayoutAdapter {
   readonly activePane: Subscribable<PhonePane>;
   /** Shows and saves a layout. */
   set(next: PaneLayout): void;
+  /** Commits a splitter interaction with full drag/keyboard metadata and persists the result. */
+  commitPaneGeometry(pane: Splitter, next: GlobalPaneGeometry, meta: SplitterChangeMeta): void;
   setActivePane(pane: PhonePane): void;
 }
 
@@ -81,6 +85,11 @@ export function createLayoutStore(workspaceId: string): LayoutStore {
     },
     commitGeometry() {
       save(layout.getSnapshot());
+    },
+    commitPaneGeometry(pane, next, meta) {
+      const updated = applyGlobalPaneGeometry(layout.getSnapshot(), next, pane, meta);
+      layout.set(updated);
+      save(updated);
     },
     setActivePane(pane) {
       activePane.set(pane);

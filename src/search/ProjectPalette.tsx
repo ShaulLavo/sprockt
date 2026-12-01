@@ -155,7 +155,7 @@ export function ProjectPalette(props: ProjectPaletteProps) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Enter" || items.length > 0) return;
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Enter" || items.length > 0) return;
       const target = event.target;
       if (!(target instanceof HTMLInputElement)) return;
       if (target.dataset.testid !== "wb-command-palette-input") return;

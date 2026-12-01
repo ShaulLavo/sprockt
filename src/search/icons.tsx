@@ -16,12 +16,6 @@ export const FileIcon = (props: { path: string }) => {
   return <FileTypeIcon entry={{ name, type: "file" }} sprite className="ft" />;
 };
 
-export const CloseIcon = (props: { class?: string }) => (
-  <Icon class={props.class}>
-    <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
-  </Icon>
-);
-
 /** A command row in quick open: a chevron prompt. */
 export const CommandIcon = () => (
   <Icon>
