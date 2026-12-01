@@ -99,12 +99,12 @@ test("an edit is saved once a second has passed since the last keystroke", async
   clock.advance(600);
   await settle();
   expect(files.disk.get("a.txt")).toBe("one");
-  expect(buffers.get("a.txt")?.dirty()).toBe(true);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
   clock.advance(400);
   await settle();
   expect(files.disk.get("a.txt")).toBe("one two");
   expect(files.writes).toEqual(["a.txt"]);
-  expect(buffers.get("a.txt")?.dirty()).toBe(false);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
 });
 
 test("a flush saves every unsaved buffer at once and cancels the pending wait", async () => {
@@ -140,7 +140,7 @@ test("a conflict is never resolved by autosave: the disk keeps the other change"
   // The shell writes the file before the idle wait is over.
   files.disk.set("a.txt", "A from the shell");
   await buffers.sync();
-  expect(buffers.get("a.txt")?.conflict()).toEqual({ diskText: "A from the shell" });
+  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from the shell" });
   clock.advance(1000);
   await settle();
   await autosave.flush();
@@ -149,9 +149,9 @@ test("a conflict is never resolved by autosave: the disk keeps the other change"
   await settle();
   expect(files.writes).toEqual([]);
   expect(files.disk.get("a.txt")).toBe("A from the shell");
-  expect(buffers.get("a.txt")?.conflict()).toEqual({ diskText: "A from the shell" });
+  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from the shell" });
   expect(buffers.get("a.txt")?.session.materializeFullText()).toBe("A mine more");
-  expect(buffers.get("a.txt")?.dirty()).toBe(true);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
 });
 
 test("a change on disk that autosave's own write runs into becomes a conflict, not an overwrite", async () => {
@@ -163,7 +163,7 @@ test("a change on disk that autosave's own write runs into becomes a conflict, n
   clock.advance(1000);
   await settle();
   expect(files.disk.get("a.txt")).toBe("A from another tab");
-  expect(buffers.get("a.txt")?.conflict()).toEqual({ diskText: "A from another tab" });
+  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from another tab" });
   // Further typing does not retry over it.
   type(buffers, "a.txt", "!");
   clock.advance(1000);
@@ -178,7 +178,7 @@ test("a file deleted under unsaved edits is not written again by autosave", asyn
   type(buffers, "a.txt", " kept");
   files.disk.delete("a.txt");
   await buffers.sync();
-  expect(buffers.get("a.txt")?.missing()).toBe(true);
+  expect(buffers.get("a.txt")?.missing.getSnapshot()).toBe(true);
   await autosave.flush();
   expect(files.disk.has("a.txt")).toBe(false);
   expect(buffers.get("a.txt")?.session.materializeFullText()).toBe("A kept");
@@ -196,7 +196,7 @@ test("a draft moved aside is not given a file by autosave", async () => {
   expect(aside && isDetached(aside.to)).toBe(true);
   await autosave.flush();
   expect(files.writes).toEqual([]);
-  expect(aside && buffers.get(aside.to)?.dirty()).toBe(true);
+  expect(aside && buffers.get(aside.to)?.dirty.getSnapshot()).toBe(true);
 });
 
 test("with autosave off, or after another tab took the workspace, nothing is written", async () => {
@@ -214,7 +214,7 @@ test("with autosave off, or after another tab took the workspace, nothing is wri
   lost.clock.advance(1000);
   await settle();
   expect(lost.files.writes).toEqual([]);
-  expect(lost.buffers.get("a.txt")?.dirty()).toBe(true);
+  expect(lost.buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
 });
 
 test("turning autosave off cancels a save that was waiting", async () => {
@@ -236,11 +236,11 @@ test("edits made while autosave writes stay unsaved and are saved after the next
   type(buffers, "a.txt", "2");
   await settle();
   expect(files.disk.get("a.txt")).toBe("A1");
-  expect(buffers.get("a.txt")?.dirty()).toBe(true);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
   clock.advance(1000);
   await settle();
   expect(files.disk.get("a.txt")).toBe("A12");
-  expect(buffers.get("a.txt")?.dirty()).toBe(false);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
 });
 
 test("a file deleted while its autosave waited for a move lock is not written again", async () => {
@@ -286,7 +286,7 @@ test("many autosave requests while one write is held open write the edit once", 
   await Promise.all(requests.concat([writing]));
   expect(files.writes).toEqual(["a.txt", "a.txt", "a.txt"]);
   expect(files.disk.get("a.txt")).toBe("A123");
-  expect(buffers.get("a.txt")?.dirty()).toBe(false);
+  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
 });
 
 test("a disposed autosave saves nothing", async () => {

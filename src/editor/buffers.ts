@@ -15,7 +15,7 @@ import {
   type PieceTableSnapshot,
 } from "@singapore-editor/core/document";
 import type { EditorScrollPosition } from "@singapore-editor/core/editor";
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { FileService } from "../files/service";
 import { EDITOR_COPY, fill } from "./copy";
 import { replacementBetween } from "./diff";
@@ -90,10 +90,10 @@ export interface Buffer {
   /** Project-relative path. Changes only through `BufferSet.rename`. */
   readonly path: string;
   readonly session: EditorBufferSession;
-  readonly dirty: Accessor<boolean>;
-  readonly conflict: Accessor<Conflict | undefined>;
+  readonly dirty: Subscribable<boolean>;
+  readonly conflict: Subscribable<Conflict | undefined>;
   /** The file is gone from disk; saving writes it again. */
-  readonly missing: Accessor<boolean>;
+  readonly missing: Subscribable<boolean>;
   /** Where the view was scrolled when it last showed this buffer. */
   scroll: EditorScrollPosition | undefined;
 }
@@ -144,7 +144,9 @@ export interface BufferSet {
   unsaved(): ReadonlyMap<string, Draft>;
   /** Unsaved text together with the buffer version each entry represents, for durability matching. */
   unsavedSnapshot(): UnsavedSnapshot;
-  readonly dirtyPaths: Accessor<readonly string[]>;
+  readonly dirtyPaths: Subscribable<readonly string[]>;
+  /** Bumps whenever buffers load, release, rename, or change dirty/conflict/missing state. */
+  readonly generation: Subscribable<number>;
   dispose(): void;
 }
 
@@ -194,22 +196,25 @@ export interface BufferSetOptions {
 export function createBufferSet(files: Files, options: BufferSetOptions = {}): BufferSet {
   const entries = new Map<string, Entry>();
   const loading = new Map<string, Promise<Buffer | undefined>>();
-  const [dirtyPaths, setDirtyPaths] = createSignal<readonly string[]>([]);
-  // Moves whenever buffers come, go or move, so `get` can be read reactively.
-  const [generation, setGeneration] = createSignal(0);
+  const dirtyPaths = createSubscribable<readonly string[]>([]);
+  // Moves whenever buffers come, go, rename, or update dirty/conflict/missing state.
+  const generation = createSubscribable(0);
+  const bumpGeneration = () => generation.set((value) => value + 1);
   let versionSeq = 0;
   const nextVersion = () => (versionSeq += 1);
   let syncing: Promise<void> | undefined;
   let syncAgain = false;
 
   function publishDirty(): void {
-    setDirtyPaths(
-      Array.from(entries.values()).flatMap((entry) => (entry.buffer.dirty() ? [entry.buffer.path] : [])),
+    dirtyPaths.set(
+      Array.from(entries.values()).flatMap((entry) =>
+        entry.buffer.dirty.getSnapshot() ? [entry.buffer.path] : [],
+      ),
     );
   }
 
   function membershipChanged(): void {
-    setGeneration((value) => value + 1);
+    bumpGeneration();
     publishDirty();
   }
 
@@ -229,7 +234,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
 
   function refreshDirty(entry: Entry): void {
     const dirty = isUnsaved(entry);
-    if (dirty === entry.buffer.dirty()) return;
+    if (dirty === entry.buffer.dirty.getSnapshot()) return;
     entry.setDirty(dirty);
     publishDirty();
     if (dirty && !entry.applying) options.onEdit?.(entry.buffer.path);
@@ -237,9 +242,25 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
 
   function create(path: string, text: string | undefined, version = nextVersion()): Entry {
     const session = createEditorBufferSession(createEditorTextBuffer(text ?? ""));
-    const [dirty, setDirty] = createSignal(false);
-    const [conflict, setConflict] = createSignal<Conflict>();
-    const [missing, setMissing] = createSignal(false);
+    const dirty = createSubscribable(false);
+    const conflict = createSubscribable<Conflict | undefined>(undefined);
+    const missing = createSubscribable(false);
+    const setDirty = (next: boolean) => {
+      if (dirty.getSnapshot() === next) return;
+      dirty.set(next);
+      bumpGeneration();
+    };
+    const setConflict = (next: Conflict | undefined) => {
+      const current = conflict.getSnapshot();
+      if (current === next || (current && next && current.diskText === next.diskText)) return;
+      conflict.set(next);
+      bumpGeneration();
+    };
+    const setMissing = (next: boolean) => {
+      if (missing.getSnapshot() === next) return;
+      missing.set(next);
+      bumpGeneration();
+    };
     const buffer = { path, session, dirty, conflict, missing, scroll: undefined };
     const entry: Entry = {
       buffer,
@@ -311,7 +332,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     if (text === undefined) return markGone(entry);
     entry.setMissing(false);
     const current = entry.buffer.session.materializeFullText();
-    if (text === current || !entry.buffer.dirty()) return adopt(entry, text);
+    if (text === current || !entry.buffer.dirty.getSnapshot()) return adopt(entry, text);
     entry.setConflict({ diskText: text });
   }
 
@@ -349,7 +370,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     if (pending && !held)
       displaced.push(detachBuffer(create(target, pending.draft.text), target, false, pending.version));
     if (!occupant) return displaced;
-    if (occupant.buffer.dirty() || held) {
+    if (occupant.buffer.dirty.getSnapshot() || held) {
       entries.delete(target);
       displaced.push(detachBuffer(occupant, target, true, occupant.version));
       return displaced;
@@ -611,7 +632,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
       versions.set(path, record.version);
     }
     for (const entry of entries.values()) {
-      if (!entry.buffer.dirty()) continue;
+      if (!entry.buffer.dirty.getSnapshot()) continue;
       const path = entry.buffer.path;
       const text = entry.buffer.session.materializeFullText();
       drafts.set(path, {
@@ -625,9 +646,9 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
 
   return {
     dirtyPaths,
+    generation,
     save,
     get(path) {
-      generation();
       return entries.get(path)?.buffer;
     },
     load(path) {
@@ -676,7 +697,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     // Both choices read the file again: the version the conflict was raised for may be gone.
     async keepMine(path) {
       const entry = entries.get(path);
-      if (!entry?.buffer.conflict()) return;
+      if (!entry?.buffer.conflict.getSnapshot()) return;
       const text = await files.read(entry.buffer.path);
       if (!live(entry)) return;
       entry.version = nextVersion();
@@ -686,7 +707,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     },
     async takeTheirs(path) {
       const entry = entries.get(path);
-      if (!entry?.buffer.conflict()) return;
+      if (!entry?.buffer.conflict.getSnapshot()) return;
       const text = await files.read(entry.buffer.path);
       if (!live(entry)) return;
       // The person chose the file over this tab's text, an unconfirmed save of it included.

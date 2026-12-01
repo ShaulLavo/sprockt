@@ -1,7 +1,7 @@
 // The status bar: branch, save state, items other slices add, and how many tabs share this
 // workspace. The dev server shows in the title bar instead.
-import type { Accessor } from "../lib/reactive";
-import { useValue } from "../lib/react";
+import type { Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import { fill } from "../ui/format";
 import { Icon, type IconName } from "../ui/icons";
 import type { SaveState } from "../files/service";
@@ -49,11 +49,11 @@ function Entry(props: { item: StatusEntry }) {
 
 const entries = (items: readonly StatusEntry[]) => items.map((item) => <Entry key={item.id} item={item} />);
 
-export function StatusBar(props: { tabs: Accessor<number> }) {
+export function StatusBar(props: { tabs: Subscribable<number> }) {
   const { files, status } = useWorkspace();
-  const items = useValue(status.items);
-  const saveState = useValue(files.saveState);
-  const tabs = useValue(props.tabs);
+  const items = useSubscribable(status.items);
+  const saveState = useSubscribable(files.saveState);
+  const tabs = useSubscribable(props.tabs);
   const shown = items.filter((item) => item.id !== STATUS_SLOT.devServer);
   const branch = shown.filter((item) => item.id === STATUS_SLOT.branch);
   const start = shown.filter((item) => item.side !== "end" && item.id !== STATUS_SLOT.branch);

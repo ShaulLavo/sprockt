@@ -1,10 +1,10 @@
 // The pane layout of one workspace, persisted host-only in localStorage. Drags update it every
 // frame without writing storage; `commit` saves once the drag ends.
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import { GLOBAL_LAYOUT_KEY, layoutStorageKey, parseLayout, serializeLayout, type PaneLayout } from "./layout";
 
 export interface LayoutStore {
-  readonly layout: Accessor<PaneLayout>;
+  readonly layout: Subscribable<PaneLayout>;
   /** Shows a layout without saving it, for each frame of a drag. */
   show(next: PaneLayout): void;
   /** Shows and saves a layout. */
@@ -39,14 +39,14 @@ function save(layout: PaneLayout): void {
 }
 
 export function createLayoutStore(workspaceId: string): LayoutStore {
-  const [layout, setLayout] = createSignal<PaneLayout>(load(workspaceId));
+  const layout = createSubscribable<PaneLayout>(load(workspaceId));
   return {
     layout,
-    show: setLayout,
+    show: (next) => layout.set(next),
     set(next) {
-      setLayout(next);
+      layout.set(next);
       save(next);
     },
-    commit: () => save(layout()),
+    commit: () => save(layout.getSnapshot()),
   };
 }

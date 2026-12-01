@@ -1,9 +1,9 @@
 // What the workbench shows while a workspace boots: its steps, done, running or waiting.
-import { useValue } from "../lib/react";
+import { useSubscribable } from "@shaulavo/workbench";
 import type { BootStage } from "../runtime/boot";
 import { fill } from "../ui/format";
 import { Icon } from "../ui/icons";
-import { workspaceName } from "../workspace/hint";
+import { workspaceHintsRevision, workspaceName } from "../workspace/hint";
 import { bootSteps, type StepState } from "./boot-steps";
 import { ui } from "./copy";
 
@@ -15,7 +15,8 @@ function StepIcon(props: { state: StepState }) {
 }
 
 export function BootProgress(props: { workspaceId: string; stage: BootStage; error?: string }) {
-  const name = useValue(() => workspaceName(props.workspaceId));
+  useSubscribable(workspaceHintsRevision);
+  const name = workspaceName(props.workspaceId);
   return (
     <div className="wb-boot" data-testid="boot-progress">
       <div className="wb-boot-card" role="status" aria-live="polite">

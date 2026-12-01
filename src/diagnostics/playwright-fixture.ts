@@ -24,7 +24,7 @@ const emptyEditor = () => "";
 
 function focusedTerminal(workspace: WorkspaceSession | undefined): TerminalHandle | undefined {
   const terminals = workspace?.terminals;
-  const focused = terminals?.tabs().focused;
+  const focused = terminals?.tabs.getSnapshot().focused;
   return focused ? terminals?.handle(focused) : undefined;
 }
 

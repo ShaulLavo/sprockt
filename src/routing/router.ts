@@ -1,14 +1,14 @@
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import { parseRoute, routePath, type Route } from "./routes";
 
-const [route, setRoute] = createSignal<Route>(parseRoute(location.pathname));
+const route = createSubscribable<Route>(parseRoute(location.pathname));
 
-addEventListener("popstate", () => setRoute(parseRoute(location.pathname)));
+addEventListener("popstate", () => route.set(parseRoute(location.pathname)));
 
-export const currentRoute: Accessor<Route> = route;
+export const currentRoute: Subscribable<Route> = route;
 
 /** Client-side navigation: the page is not reloaded, so a running workspace survives only if kept. */
 export function navigate(to: Route): void {
   history.pushState(null, "", routePath(to));
-  setRoute(to);
+  route.set(to);
 }

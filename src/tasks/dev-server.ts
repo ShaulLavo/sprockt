@@ -5,7 +5,7 @@
 // One tab of a workspace runs the server (tasks/dev-server-line.ts decides which); this file is
 // the process and the signals a pane reads.
 import { control, createShell, type Shell } from "bash-web";
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { Runtime } from "waffle";
 import type { FileService } from "../files/service";
 import type { PreviewTransport } from "../preview/transport";
@@ -32,35 +32,35 @@ export type { WorkspaceTarget } from "./detect";
 
 export interface DevServer {
   /** The workspace's dev server, in whichever tab it runs. */
-  readonly status: Accessor<DevServerStatus>;
+  readonly status: Subscribable<DevServerStatus>;
   /** Whether this tab runs it. Another tab's server is stopped in that tab. */
-  readonly owned: Accessor<boolean>;
+  readonly owned: Subscribable<boolean>;
   /** Ports of a server another tab runs; the workspace's preview address reaches them. */
-  readonly remotePorts: Accessor<readonly number[]>;
+  readonly remotePorts: Subscribable<readonly number[]>;
   /** The end of the task's output in this tab. It stays until the next start. */
-  readonly output: Accessor<string>;
+  readonly output: Subscribable<string>;
   /**
    * Whether the last run in this tab ended without being stopped: the command failed or
    * finished. The pane then keeps `output` on screen, which says why.
    */
-  readonly ended: Accessor<boolean>;
+  readonly ended: Subscribable<boolean>;
   /**
    * Whether an edit was not picked up because the server had been restarted too often in a
    * short time (tasks/restarting.ts). False again once a restart goes through or the server stops.
    */
-  readonly restartHeld: Accessor<boolean>;
+  readonly restartHeld: Subscribable<boolean>;
   /** Whether the project has something to start: a dev script or a server entry file. */
-  readonly startable: Accessor<boolean>;
+  readonly startable: Subscribable<boolean>;
   /** Detected runnable workspace apps and scripts (monorepo packages plus root scripts). */
-  readonly targets: Accessor<readonly WorkspaceTarget[]>;
+  readonly targets: Subscribable<readonly WorkspaceTarget[]>;
   /** Target id matching the detected default Start/import command. */
-  readonly defaultTargetId: Accessor<string | undefined>;
+  readonly defaultTargetId: Subscribable<string | undefined>;
   /** Explicitly chosen target id, or `undefined` to use the detected default. */
-  readonly selectedTargetId: Accessor<string | undefined>;
+  readonly selectedTargetId: Subscribable<string | undefined>;
   /** Target id currently running in this tab, kept stable until that run stops or ends. */
-  readonly runningTargetId: Accessor<string | undefined>;
+  readonly runningTargetId: Subscribable<string | undefined>;
   /** Target id currently running in another tab, when following a remote owner. */
-  readonly remoteTargetId: Accessor<string | undefined>;
+  readonly remoteTargetId: Subscribable<string | undefined>;
   /** Chooses which detected workspace app or script the next start will run. */
   selectTarget(id: string | undefined): void;
   /**
@@ -115,20 +115,20 @@ async function pump(
 }
 
 export function createDevServer(host: DevServerHost): DevServer {
-  const [output, setOutput] = createSignal("");
-  const [ended, setEnded] = createSignal(false);
-  const [restartHeld, setRestartHeld] = createSignal(false);
-  const [targets, setTargets] = createSignal<readonly WorkspaceTarget[]>([]);
-  const [defaultTargetId, setDefaultTargetId] = createSignal<string | undefined>(undefined);
-  const [selectedTargetId, setSelectedTargetId] = createSignal<string | undefined>(undefined);
-  const [runningTargetId, setRunningTargetId] = createSignal<string | undefined>(undefined);
+  const output = createSubscribable("");
+  const ended = createSubscribable(false);
+  const restartHeld = createSubscribable(false);
+  const targets = createSubscribable<readonly WorkspaceTarget[]>([]);
+  const defaultTargetId = createSubscribable<string | undefined>(undefined);
+  const selectedTargetId = createSubscribable<string | undefined>(undefined);
+  const runningTargetId = createSubscribable<string | undefined>(undefined);
   const decoder = new TextDecoder();
   let devTabId: string | undefined;
   let runToken = 0;
   let selectionGeneration = 0;
 
   function append(bytes: Uint8Array): void {
-    setOutput((text) => (text + decoder.decode(bytes, { stream: true })).slice(-OUTPUT_LIMIT));
+    output.set((text) => (text + decoder.decode(bytes, { stream: true })).slice(-OUTPUT_LIMIT));
   }
 
   function report(error: unknown): void {
@@ -144,9 +144,9 @@ export function createDevServer(host: DevServerHost): DevServer {
       detectWorkspaceTargets(host.files),
       ensureSetup ? undefined : host.runtime.filesystem.resolvePath(`${PROJECT_ROOT}/node_modules`),
     ]);
-    setTargets(detected.targets);
-    setDefaultTargetId(detected.defaultTargetId);
-    const chosenId = preferredTargetId ?? selectedTargetId();
+    targets.set(detected.targets);
+    defaultTargetId.set(detected.defaultTargetId);
+    const chosenId = preferredTargetId ?? selectedTargetId.getSnapshot();
     const chosen = chosenId ? detected.targets.find((target) => target.id === chosenId) : undefined;
     const hasNodeModules = modules !== undefined;
     if (chosen) {
@@ -160,7 +160,7 @@ export function createDevServer(host: DevServerHost): DevServer {
 
   function ensureDevTerminal(terminals: TerminalStore): string {
     terminals.requestReveal();
-    const existing = devTabId && terminals.tabs().tabs.some((tab) => tab.id === devTabId);
+    const existing = devTabId && terminals.tabs.getSnapshot().tabs.some((tab) => tab.id === devTabId);
     if (existing && devTabId) {
       const tabState = terminals.stateOf(devTabId);
       const handle = terminals.handle(devTabId);
@@ -307,15 +307,15 @@ export function createDevServer(host: DevServerHost): DevServer {
       !signal.aborted &&
       selectionGeneration === start.inheritedAtSelection
     ) {
-      setSelectedTargetId(start.targetId);
+      selectedTargetId.set(start.targetId);
     }
-    setRunningTargetId(start.targetId);
-    setOutput("");
-    setEnded(false);
-    setRestartHeld(false);
+    runningTargetId.set(start.targetId);
+    output.set("");
+    ended.set(false);
+    restartHeld.set(false);
     let stopped = false;
     const clearRunning = () => {
-      if (runToken === token) setRunningTargetId(undefined);
+      if (runToken === token) runningTargetId.set(undefined);
     };
     const process = await restartingProcess({
       script: start.script,
@@ -332,12 +332,12 @@ export function createDevServer(host: DevServerHost): DevServer {
         host.files.subscribeEdits((paths) => {
           if (isSourceEdit(paths)) listener();
         }),
-      onRestart: () => setOutput(""),
-      onHeld: setRestartHeld,
+      onRestart: () => output.set(""),
+      onHeld: (held) => restartHeld.set(held),
     }).catch((error: unknown) => {
       // No shell, so no server: what went wrong is the output, and it stays on screen.
       clearRunning();
-      setEnded(true);
+      ended.set(true);
       throw error;
     });
     return {
@@ -348,8 +348,8 @@ export function createDevServer(host: DevServerHost): DevServer {
       // It ended without being asked to: its last output says why, and the pane keeps it.
       exited: process.exited.catch(report).finally(() => {
         clearRunning();
-        setRestartHeld(false);
-        setEnded(!stopped && !signal.aborted);
+        restartHeld.set(false);
+        ended.set(!stopped && !signal.aborted);
       }),
       stop() {
         stopped = true;
@@ -373,21 +373,30 @@ export function createDevServer(host: DevServerHost): DevServer {
     needsSetup: (start) => start.setup !== undefined,
     spawn,
   });
-  const [state, setState] = createSignal(line.state());
-  line.subscribe(setState);
+  const initial = line.state();
+  const status = createSubscribable(initial.status);
+  const owned = createSubscribable(initial.owned);
+  const remotePorts = createSubscribable(initial.remotePorts);
+  const remoteTargetId = createSubscribable(initial.remoteTargetId);
+  line.subscribe((next) => {
+    status.set(next.status);
+    owned.set(next.owned);
+    remotePorts.set(next.remotePorts);
+    remoteTargetId.set(next.remoteTargetId);
+  });
 
   // Whether the project has something to start, kept current as its files change.
-  const [startable, setStartable] = createSignal(false);
-  const looker = latestOnly(async () => setStartable((await command()) !== undefined));
+  const startable = createSubscribable(false);
+  const looker = latestOnly(async () => startable.set((await command()) !== undefined));
   const unwatch = host.files.subscribe((change) => {
     if (affectsProject(change)) looker.run();
   });
   looker.run();
 
   return {
-    status: () => state().status,
-    owned: () => state().owned,
-    remotePorts: () => state().remotePorts,
+    status,
+    owned,
+    remotePorts,
     output,
     ended,
     restartHeld,
@@ -396,21 +405,21 @@ export function createDevServer(host: DevServerHost): DevServer {
     defaultTargetId,
     selectedTargetId,
     runningTargetId,
-    remoteTargetId: () => state().remoteTargetId,
+    remoteTargetId,
     selectTarget(id) {
       selectionGeneration++;
-      setSelectedTargetId(id);
+      selectedTargetId.set(id);
     },
     start: () => line.start(),
     startAndWait: (signal, requireSetup) => line.startAndWait(signal, requireSetup),
     stop() {
       runToken++;
-      setRunningTargetId(undefined);
+      runningTargetId.set(undefined);
       line.stop();
     },
     dispose() {
       runToken++;
-      setRunningTargetId(undefined);
+      runningTargetId.set(undefined);
       unwatch();
       return line.dispose();
     },

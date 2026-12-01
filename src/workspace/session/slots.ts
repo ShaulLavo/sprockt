@@ -2,7 +2,7 @@
 // items (the branch, the dev server, the cursor position) and commands the title bar offers a
 // button for (quick open, share, download, the workspace switcher). Both live on the
 // WorkspaceSession as plain data.
-import { createSignal, type Accessor } from "../../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { IconName } from "../../ui/icons";
 
 export type StatusTone = "neutral" | "ok" | "warn" | "danger";
@@ -50,7 +50,7 @@ export interface StatusEntry extends StatusItem {
 
 export interface StatusItems {
   /** Every item, sorted by side and order. */
-  readonly items: Accessor<readonly StatusEntry[]>;
+  readonly items: Subscribable<readonly StatusEntry[]>;
   get(id: string): StatusItem | undefined;
   /** Sets or, with `undefined`, removes an item. */
   set(id: string, item: StatusItem | undefined): void;
@@ -61,25 +61,17 @@ export function sortStatus(entries: readonly StatusEntry[]): StatusEntry[] {
   return entries.toSorted((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
 }
 
-/** A map held in a signal, replaced on every change so readers update. */
-function createSignalMap<Value>() {
-  const [map, setMap] = createSignal<ReadonlyMap<string, Value>>(new Map());
-  const update = (id: string, value: Value | undefined) =>
-    setMap((current) => {
-      const next = new Map(current);
-      if (value === undefined) next.delete(id);
-      else next.set(id, value);
-      return next;
-    });
-  return { map, update };
-}
-
 export function createStatusItems(): StatusItems {
-  const { map, update } = createSignalMap<StatusItem>();
+  const map = new Map<string, StatusItem>();
+  const items = createSubscribable<readonly StatusEntry[]>([]);
   return {
-    items: () => sortStatus(Array.from(map(), ([id, item]) => ({ ...item, id }))),
-    get: (id) => map().get(id),
-    set: update,
+    items,
+    get: (id) => map.get(id),
+    set(id, item) {
+      if (item === undefined) map.delete(id);
+      else map.set(id, item);
+      items.set(sortStatus(Array.from(map, ([entryId, entry]) => ({ ...entry, id: entryId }))));
+    },
   };
 }
 
@@ -112,7 +104,7 @@ export interface Command {
   /** The keyboard shortcut as shown to the user, such as "⌘P". */
   readonly shortcut?: string;
   /** A count that puts a dot on the phone menu and a badge on the item. */
-  readonly badge?: Accessor<number>;
+  readonly badge?: Subscribable<number>;
   run(): void;
 }
 
@@ -120,22 +112,30 @@ export interface Commands {
   /** Registers a command; the returned function unregisters it. */
   register(id: string, command: Command): () => void;
   get(id: string): Command | undefined;
+  /** Every registered command with its id, for reactive readers. */
+  readonly list: Subscribable<readonly (Command & { readonly id: string })[]>;
   /** Every registered command with its id, for the command palette. */
   all(): readonly (Command & { readonly id: string })[];
   run(id: string): void;
 }
 
 export function createCommands(): Commands {
-  const { map, update } = createSignalMap<Command>();
+  const map = new Map<string, Command>();
+  const list = createSubscribable<readonly (Command & { readonly id: string })[]>([]);
+  const publish = () => list.set(Array.from(map, ([id, command]) => ({ ...command, id })));
   return {
     register(id, command) {
-      update(id, command);
+      map.set(id, command);
+      publish();
       return () => {
-        if (map().get(id) === command) update(id, undefined);
+        if (map.get(id) !== command) return;
+        map.delete(id);
+        publish();
       };
     },
-    get: (id) => map().get(id),
-    all: () => Array.from(map(), ([id, command]) => ({ ...command, id })),
-    run: (id) => map().get(id)?.run(),
+    get: (id) => map.get(id),
+    list,
+    all: () => list.getSnapshot(),
+    run: (id) => map.get(id)?.run(),
   };
 }

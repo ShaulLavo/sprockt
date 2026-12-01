@@ -1,12 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { createSignal } from "../lib/reactive";
 import type { WorkspaceSession } from "../workspace/session";
 import { createTerminalStore } from "./store";
-import {
-  createReactiveSubscribable,
-  createWaffleTerminalBridge,
-  normalizeTerminalLinkPath,
-} from "./waffle-adapter";
+import { createWaffleTerminalBridge, normalizeTerminalLinkPath } from "./waffle-adapter";
 
 describe("normalizeTerminalLinkPath", () => {
   it("normalizes project-relative, dot-relative, and /workspace paths", () => {
@@ -26,33 +21,6 @@ describe("normalizeTerminalLinkPath", () => {
     expect(normalizeTerminalLinkPath("src/../outside.ts")).toBeUndefined();
     expect(normalizeTerminalLinkPath("src/./App.tsx")).toBeUndefined();
     expect(normalizeTerminalLinkPath("src/")).toBeUndefined();
-  });
-});
-
-describe("createReactiveSubscribable", () => {
-  it("still notifies subscribers when a sibling listener reads getSnapshot() mid-flush", () => {
-    const [state, setState] = createSignal<{ count: number; split?: string }>({ count: 1 });
-    const count = createReactiveSubscribable(() => state().count);
-    const split = createReactiveSubscribable(() => state().split);
-
-    const observedSplits: Array<string | undefined> = [];
-    const unsubCount = count.subscribe(() => {
-      // Mirrors WorkbenchTerminalPanel reading splitId.getSnapshot() from a sessions listener
-      // before splitId's own reactive effect runs inside flushEffects().
-      void split.getSnapshot();
-    });
-    const unsubSplit = split.subscribe(() => {
-      observedSplits.push(split.getSnapshot());
-    });
-
-    setState({ count: 2, split: "t2" });
-    expect(observedSplits).toEqual(["t2"]);
-
-    setState({ count: 2, split: undefined });
-    expect(observedSplits).toEqual(["t2", undefined]);
-
-    unsubCount();
-    unsubSplit();
   });
 });
 

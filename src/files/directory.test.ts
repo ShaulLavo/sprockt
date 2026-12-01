@@ -275,7 +275,7 @@ test("watcher events become project paths, and churn in node_modules and .git is
     moves: [],
     removed: [],
   });
-  expect(service.revision()).toBeGreaterThan(0);
+  expect(service.revision.getSnapshot()).toBeGreaterThan(0);
 });
 
 test("edit subscribers hear what was changed through the service, and never what the watcher saw", async () => {
@@ -392,7 +392,7 @@ test("a create that loses a race is answered once and does not fail the next sav
   expect(text(files, "/workspace/race.txt")).toBe("theirs");
   await service.write("next.txt", "fine");
   await service.saved();
-  expect(service.saveState()).toBe("saved");
+  expect(service.saveState.getSnapshot()).toBe("saved");
 });
 
 test("a failed write nobody here made is not hidden by a refused create: the save state says failed", async () => {
@@ -406,7 +406,7 @@ test("a failed write nobody here made is not hidden by a refused create: the sav
   // is not retried away.
   await service.write("next.txt", "x").catch(() => {});
   await expect(service.saved()).rejects.toThrow("disk exploded");
-  expect(service.saveState()).toBe("failed");
+  expect(service.saveState.getSnapshot()).toBe("failed");
 });
 
 test("writing, creating and uploading below folders that do not exist yet makes the folders", async () => {

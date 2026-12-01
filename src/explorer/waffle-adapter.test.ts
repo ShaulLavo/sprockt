@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { DirectoryLoadState } from "@shaulavo/workbench/core";
+import { createSubscribable, type DirectoryLoadState } from "@shaulavo/workbench/core";
 import type { EditorStore } from "../editor/store";
 import { DestinationExistsError } from "../files/errors";
 import type { DirEntry, FileChange, FileService } from "../files/service";
-import { createSignal } from "../lib/reactive";
 import { createWaffleFileSystemAdapter } from "./waffle-adapter";
 
 function deferred<T>() {
@@ -23,9 +22,9 @@ function makeHarness(overrides?: {
   remove?: (path: string) => Promise<void>;
   openTabs?: readonly { readonly path: string; readonly unsaved?: boolean }[];
 }) {
-  const [writable] = createSignal(true);
-  const [revision] = createSignal(0);
-  const [saveState] = createSignal<"saved" | "saving" | "failed">("saved");
+  const writable = createSubscribable(true);
+  const revision = createSubscribable(0);
+  const saveState = createSubscribable<"saved" | "saving" | "failed">("saved");
   const listeners = new Set<(change: FileChange) => void>();
   const tabs = new Map<string, boolean>((overrides?.openTabs ?? []).map((t) => [t.path, Boolean(t.unsaved)]));
   const closedTabs: string[] = [];
@@ -69,7 +68,10 @@ function makeHarness(overrides?: {
   };
 
   const store = {
-    tabs: () => Array.from(tabs.keys(), (path) => ({ path })),
+    tabs: {
+      getSnapshot: () => Array.from(tabs.keys(), (path) => ({ path })),
+      subscribe: () => () => {},
+    },
     hasUnsaved: (path: string) => tabs.get(path) === true,
     close: (path: string) => {
       closedTabs.push(path);

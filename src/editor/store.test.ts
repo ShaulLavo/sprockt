@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import { createRoot } from "../lib/reactive";
+import { createSubscribable } from "@shaulavo/workbench/core";
 import type { FileChange } from "../files/service";
 import { ProjectPathError } from "../workspace/paths";
 import { isDetached, originalPath } from "./buffers";
@@ -48,8 +48,8 @@ function setUpStore(files: Record<string, string>, shared?: Map<string, string>)
         flushes.push(flush);
         return flush.promise;
       },
-      revision: () => 0,
-      writable: () => true,
+      revision: createSubscribable(0),
+      writable: createSubscribable(true),
       subscribe(listener: (change: FileChange) => void) {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -60,7 +60,8 @@ function setUpStore(files: Record<string, string>, shared?: Map<string, string>)
     const full: FileChange = { paths: [], reset: false, moves: [], removed: [], ...change };
     for (const listener of listeners) listener(full);
   };
-  const { store, dispose } = createRoot((end) => ({ store: createEditorStore(workspace), dispose: end }));
+  const store = createEditorStore(workspace);
+  const dispose = () => store.dispose();
   return {
     store,
     dispose,
@@ -93,7 +94,7 @@ test("a preview replaced by the next one releases its buffer", async () => {
     // oxlint-disable-next-line no-await-in-loop -- each preview loads before the next replaces it
     await store.buffers.load(path);
   }
-  expect(store.tabs()).toEqual([{ path: "c.ts", preview: true }]);
+  expect(store.tabs.getSnapshot()).toEqual([{ path: "c.ts", preview: true }]);
   expect(store.buffers.paths()).toEqual(["c.ts"]);
 });
 
@@ -104,7 +105,7 @@ test("a preview with unsaved edits is kept as a tab instead of being replaced", 
   type(store, "a.ts", "edited ");
   store.open("b.ts", { preview: true });
   await store.buffers.load("b.ts");
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["a.ts", "b.ts"]);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["a.ts", "b.ts"]);
   expect(store.buffers.get("a.ts")?.session.materializeFullText()).toBe("edited a");
   expect(store.hasUnsaved("a.ts")).toBe(true);
 });
@@ -127,9 +128,9 @@ test("a replaced preview still on screen keeps its buffer, and typing in it brin
   store.setDisplayed("a.ts");
   // b.ts is selected but still loading: a.ts is on screen, without a tab.
   store.open("b.ts", { preview: true });
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["b.ts"]);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["b.ts"]);
   type(store, "a.ts", "typed ");
-  expect(store.tabs()).toEqual([
+  expect(store.tabs.getSnapshot()).toEqual([
     { path: "b.ts", preview: true },
     { path: "a.ts", preview: false },
   ]);
@@ -172,14 +173,14 @@ test("a folder moved through FileService takes its open files along, unsaved tex
     ],
   });
   await tick();
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["moved/a.txt"]);
-  expect(store.active()).toBe("moved/a.txt");
-  expect(store.displayed()).toBe("moved/a.txt");
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["moved/a.txt"]);
+  expect(store.active.getSnapshot()).toBe("moved/a.txt");
+  expect(store.displayed.getSnapshot()).toBe("moved/a.txt");
   const buffer = store.buffers.get("moved/a.txt");
   expect(buffer?.session.materializeFullText()).toBe("unsaved a");
-  expect(buffer?.dirty()).toBe(true);
-  expect(buffer?.missing()).toBe(false);
-  expect(buffer?.conflict()).toBeUndefined();
+  expect(buffer?.dirty.getSnapshot()).toBe(true);
+  expect(buffer?.missing.getSnapshot()).toBe(false);
+  expect(buffer?.conflict.getSnapshot()).toBeUndefined();
   buffer?.session.undo();
   expect(buffer?.session.materializeFullText()).toBe("a");
 });
@@ -197,8 +198,8 @@ test("a read that started before a move does not mark the moved file deleted", a
   await syncing;
   await tick();
   const buffer = store.buffers.get("b.txt");
-  expect(buffer?.missing()).toBe(false);
-  expect(buffer?.conflict()).toBeUndefined();
+  expect(buffer?.missing.getSnapshot()).toBe(false);
+  expect(buffer?.conflict.getSnapshot()).toBeUndefined();
   expect(buffer?.session.materializeFullText()).toBe("unsaved a");
 });
 
@@ -212,10 +213,10 @@ test("deleted files keep their tabs and unsaved text, marked deleted", async () 
   disk.delete("docs/a.txt");
   emit({ removed: ["docs", "docs/a.txt"] });
   const buffer = store.buffers.get("docs/a.txt");
-  expect(buffer?.missing()).toBe(true);
+  expect(buffer?.missing.getSnapshot()).toBe(true);
   expect(buffer?.session.materializeFullText()).toBe("unsaved a");
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["docs/a.txt", "top.txt"]);
-  expect(store.buffers.get("top.txt")?.missing()).toBe(false);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["docs/a.txt", "top.txt"]);
+  expect(store.buffers.get("top.txt")?.missing.getSnapshot()).toBe(false);
 });
 
 test("each move operation is applied once and in order, whatever the event stream repeats", async () => {
@@ -254,7 +255,7 @@ test("a later move between the same paths is applied, and a folder's file list i
       { from: "src/x.txt", to: "dst/x.txt", operation: 1 },
     ],
   });
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["dst/x.txt"]);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["dst/x.txt"]);
   disk.set("away.txt", "old");
   disk.delete("dst/x.txt");
   emit({ moves: [{ from: "dst/x.txt", to: "away.txt", operation: 2 }] });
@@ -284,7 +285,7 @@ test("a move only points a buffer elsewhere: different text there under unsaved 
   await tick();
   const buffer = store.buffers.get("b.txt");
   expect(buffer?.session.materializeFullText()).toBe("draft base");
-  expect(buffer?.conflict()).toEqual({ diskText: "other" });
+  expect(buffer?.conflict.getSnapshot()).toEqual({ diskText: "other" });
   expect(writes).toEqual([]);
 });
 
@@ -329,7 +330,7 @@ test("a folder moved onto a deleted folder with an unsaved file keeps that draft
     ],
   });
   await tick();
-  const [aside, incoming] = store.tabs().map((tab) => tab.path);
+  const [aside, incoming] = store.tabs.getSnapshot().map((tab) => tab.path);
   expect(incoming).toBe("target/a.txt");
   expect(aside !== undefined && isDetached(aside)).toBe(true);
   expect(originalPath(aside as string)).toBe("target/a.txt");
@@ -341,7 +342,7 @@ test("a folder moved onto a deleted folder with an unsaved file keeps that draft
   await store.save(aside);
   expect(disk.get("target/a (draft 2).txt")).toBe("draft old");
   expect(disk.get("target/a (draft).txt")).toBe("someone else's");
-  expect(store.tabs().map((tab) => tab.path)).toContain("target/a (draft 2).txt");
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toContain("target/a (draft 2).txt");
 });
 
 const recoveryKeys = () =>
@@ -370,8 +371,8 @@ test("a page hidden while its save waits for a lock leaves the text for the next
   second.store.open("a.ts");
   const buffer = await second.store.buffers.load("a.ts");
   expect(buffer?.session.materializeFullText()).toBe("draft a");
-  expect(buffer?.dirty()).toBe(true);
-  expect(buffer?.conflict()).toBeUndefined();
+  expect(buffer?.dirty.getSnapshot()).toBe(true);
+  expect(buffer?.conflict.getSnapshot()).toBeUndefined();
   expect(recoveryKeys()).toHaveLength(1);
 
   // Once that tab's save of it is durable, the copy goes.
@@ -423,7 +424,7 @@ test("an earlier flush finishing does not delete a newer page-hide draft", async
   second.store.open("a.ts");
   const buffer = await second.store.buffers.load("a.ts");
   expect(buffer?.session.materializeFullText()).toBe("B:A:base");
-  expect(buffer?.dirty()).toBe(true);
+  expect(buffer?.dirty.getSnapshot()).toBe(true);
   second.store.setDisplayed("a.ts");
   await second.store.keepMine();
   await tick();
@@ -450,7 +451,7 @@ test("a detached draft left on page hide opens on reload and is discovered even 
     ],
   });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   // Tab 1 hides and closes, leaving the detached draft in recovery.
@@ -466,11 +467,11 @@ test("a detached draft left on page hide opens on reload and is discovered even 
   const reopened = setUpStore({}, first.disk);
   await tick();
   await tick();
-  expect(reopened.store.tabs().map((tab) => tab.path)).toContain(aside as string);
+  expect(reopened.store.tabs.getSnapshot().map((tab) => tab.path)).toContain(aside as string);
   const buffer = await reopened.store.buffers.load(aside as string);
   expect(buffer?.session.materializeFullText()).toBe("draft old");
-  expect(buffer?.dirty()).toBe(true);
-  expect(buffer?.missing()).toBe(true);
+  expect(buffer?.dirty.getSnapshot()).toBe(true);
+  expect(buffer?.missing.getSnapshot()).toBe(true);
 
   // Saving attaches it to a free name and clears the recovery entry once durable.
   await reopened.store.save(aside);
@@ -494,8 +495,8 @@ test("an earlier flush finishing does not erase a draft detached after its file 
   // Shell deletes target/a.txt and the editor syncs: the buffer becomes dirty and missing.
   first.disk.delete("target/a.txt");
   await first.store.buffers.sync();
-  expect(first.store.buffers.get("target/a.txt")?.dirty()).toBe(true);
-  expect(first.store.buffers.get("target/a.txt")?.missing()).toBe(true);
+  expect(first.store.buffers.get("target/a.txt")?.dirty.getSnapshot()).toBe(true);
+  expect(first.store.buffers.get("target/a.txt")?.missing.getSnapshot()).toBe(true);
 
   // Move another open file into target/a.txt, detaching the original buffer, then hide the page.
   first.store.open("src/a.txt");
@@ -509,7 +510,7 @@ test("an earlier flush finishing does not erase a draft detached after its file 
     ],
   });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   await first.store.pageHidden();
@@ -543,7 +544,7 @@ test("a move reported before editor sync preserves a clean buffer's pending undu
   // Edit and save target/a.txt, holding its flush so the buffer is clean in memory but undurable.
   type(first.store, "target/a.txt", "unflushed ");
   await first.store.save("target/a.txt");
-  expect(first.store.buffers.get("target/a.txt")?.dirty()).toBe(false);
+  expect(first.store.buffers.get("target/a.txt")?.dirty.getSnapshot()).toBe(false);
   expect(first.flushes).toHaveLength(1);
 
   // First page hide records the pending undurable write for recovery.
@@ -560,10 +561,10 @@ test("a move reported before editor sync preserves a clean buffer's pending undu
     ],
   });
   await tick();
-  const detachedTabs = first.store.tabs().filter((tab) => isDetached(tab.path));
+  const detachedTabs = first.store.tabs.getSnapshot().filter((tab) => isDetached(tab.path));
   expect(detachedTabs).toHaveLength(1);
   const aside = detachedTabs[0]!.path;
-  expect(first.store.buffers.get(aside)?.dirty()).toBe(true);
+  expect(first.store.buffers.get(aside)?.dirty.getSnapshot()).toBe(true);
 
   // Reject the held flush and hide the page again: the detached draft's recovery copy must stay.
   first.flushes.shift()?.reject(new Error("flush failed"));
@@ -576,7 +577,7 @@ test("a move reported before editor sync preserves a clean buffer's pending undu
   const reopened = setUpStore({}, first.disk);
   await tick();
   await tick();
-  expect(reopened.store.tabs().map((tab) => tab.path)).toContain(aside);
+  expect(reopened.store.tabs.getSnapshot().map((tab) => tab.path)).toContain(aside);
   const buffer = await reopened.store.buffers.load(aside);
   expect(buffer?.session.materializeFullText()).toBe("unflushed old");
   expect(first.disk.get("target/a.txt")).toBe("replacement");
@@ -599,7 +600,7 @@ test("closing and reopening a clean tab while its save flush is pending preserve
   first.store.open("target/a.txt");
   const reopenedClean = await first.store.buffers.load("target/a.txt");
   expect(reopenedClean?.session.materializeFullText()).toBe("unflushed old");
-  expect(reopenedClean?.dirty()).toBe(false);
+  expect(reopenedClean?.dirty.getSnapshot()).toBe(false);
 
   // First page hide records the pending undurable write for recovery.
   await first.store.pageHidden();
@@ -615,7 +616,7 @@ test("closing and reopening a clean tab while its save flush is pending preserve
     ],
   });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   first.flushes.shift()?.reject(new Error("flush failed"));
@@ -627,7 +628,7 @@ test("closing and reopening a clean tab while its save flush is pending preserve
   const recovered = setUpStore({}, first.disk);
   await tick();
   await tick();
-  expect(recovered.store.tabs().map((tab) => tab.path)).toContain(aside as string);
+  expect(recovered.store.tabs.getSnapshot().map((tab) => tab.path)).toContain(aside as string);
   const buffer = await recovered.store.buffers.load(aside as string);
   expect(buffer?.session.materializeFullText()).toBe("unflushed old");
   expect(first.disk.get("target/a.txt")).toBe("replacement");
@@ -659,7 +660,7 @@ test("a move replacing a closed file with a pending undurable write converts it 
     ],
   });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
   expect(first.store.buffers.get(aside as string)?.session.materializeFullText()).toBe(
     "closed-unflushed old",
@@ -697,7 +698,7 @@ test("a move whose source is not open still detaches a displaced open buffer wit
   first.disk.delete("src/a.txt");
   first.emit({ moves: [{ from: "src", to: "target", operation: 1 }] });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   first.flushes.shift()?.reject(new Error("flush failed"));
@@ -733,8 +734,8 @@ test("a clean open file replaced by a move from an unopened file keeps its buffe
   const after = store.buffers.get("target/a.txt");
   expect(after).toBe(before);
   expect(after?.session.materializeFullText()).toBe("replacement");
-  expect(after?.dirty()).toBe(false);
-  expect(store.tabs().filter((tab) => isDetached(tab.path))).toHaveLength(0);
+  expect(after?.dirty.getSnapshot()).toBe(false);
+  expect(store.tabs.getSnapshot().filter((tab) => isDetached(tab.path))).toHaveLength(0);
 
   // Typing into the mounted session is saved and recorded on page hide.
   type(store, "target/a.txt", "typed ");
@@ -763,7 +764,7 @@ test("a reopened replacement never takes over an older pending write at its path
   // Delete the replacement through the shell and let sync run; the old flush fails.
   first.disk.delete("target/a.txt");
   await first.store.buffers.sync();
-  expect(replacement?.dirty()).toBe(false);
+  expect(replacement?.dirty.getSnapshot()).toBe(false);
   first.flushes.shift()?.reject(new Error("flush failed"));
   await tick();
 
@@ -775,12 +776,12 @@ test("a reopened replacement never takes over an older pending write at its path
   await first.store.buffers.sync();
 
   // The original edit is set aside on its own tab; the open tab follows the new file.
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
   expect(first.store.buffers.get(aside as string)?.session.materializeFullText()).toBe("unflushed old");
   expect(first.store.buffers.get("target/a.txt")).toBe(replacement);
   expect(replacement?.session.materializeFullText()).toBe("replacement");
-  expect(replacement?.dirty()).toBe(false);
+  expect(replacement?.dirty.getSnapshot()).toBe(false);
 
   await first.store.pageHidden();
   first.dispose();
@@ -815,7 +816,7 @@ test("saving the older of two drafts split from one path keeps the newer draft's
   first.disk.delete("src/a.txt");
   first.emit({ moves: [{ from: "src/a.txt", to: "target/a.txt", operation: 1 }] });
   await tick();
-  const asides = first.store.tabs().filter((tab) => isDetached(tab.path));
+  const asides = first.store.tabs.getSnapshot().filter((tab) => isDetached(tab.path));
   expect(asides).toHaveLength(2);
   const textOf = (path: string) => first.store.buffers.get(path)?.session.materializeFullText();
   const older = asides.find((tab) => textOf(tab.path) === "unflushed old")?.path;
@@ -863,7 +864,7 @@ test("a recovered draft set aside with its pending write never comes back over a
   tab.disk.set("target/a.txt", "base");
   tab.emit({ moves: [{ from: "src/a.txt", to: "target/a.txt", operation: 1 }] });
   await tick();
-  const aside = tab.store.tabs().find((entry) => isDetached(entry.path))?.path;
+  const aside = tab.store.tabs.getSnapshot().find((entry) => isDetached(entry.path))?.path;
   expect(aside).toBeDefined();
 
   // Saving the set-aside draft durably clears the draft it came from.
@@ -877,7 +878,7 @@ test("a recovered draft set aside with its pending write never comes back over a
   tab.store.open("target/a.txt");
   const reopened = await tab.store.buffers.load("target/a.txt");
   expect(reopened?.session.materializeFullText()).toBe("base");
-  expect(reopened?.dirty()).toBe(false);
+  expect(reopened?.dirty.getSnapshot()).toBe(false);
   tab.dispose();
 });
 
@@ -910,7 +911,7 @@ test("saving a set-aside draft recovered from this tab keeps the incoming file's
   first.disk.delete("src/a.txt");
   first.emit({ moves: [{ from: "src/a.txt", to: "target/a.txt", operation: 1 }] });
   await tick();
-  const aside = first.store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = first.store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   // Saving the set-aside draft durably must not delete the incoming edit's copy.
@@ -938,17 +939,17 @@ test("requestClose stages clean tabs until confirmation so cancel leaves the tab
   type(store, "dirty.ts", "edit ");
 
   store.requestClose(["clean.ts", "dirty.ts"]);
-  expect(store.pendingClose()?.paths).toEqual(["dirty.ts"]);
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["clean.ts", "dirty.ts"]);
+  expect(store.pendingClose.getSnapshot()?.paths).toEqual(["dirty.ts"]);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["clean.ts", "dirty.ts"]);
 
   await store.resolvePendingClose("cancel");
-  expect(store.pendingClose()).toBeUndefined();
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["clean.ts", "dirty.ts"]);
+  expect(store.pendingClose.getSnapshot()).toBeUndefined();
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["clean.ts", "dirty.ts"]);
 
   store.requestClose(["clean.ts", "dirty.ts"]);
   await store.resolvePendingClose("discard");
-  expect(store.pendingClose()).toBeUndefined();
-  expect(store.tabs()).toEqual([]);
+  expect(store.pendingClose.getSnapshot()).toBeUndefined();
+  expect(store.tabs.getSnapshot()).toEqual([]);
   dispose();
 });
 
@@ -964,14 +965,14 @@ test("save-and-close tracks detached drafts across rename and keeps failed tabs 
   disk.delete("src/a.txt");
   emit({ moves: [{ from: "src/a.txt", to: "target/a.txt", operation: 1 }] });
   await tick();
-  const aside = store.tabs().find((tab) => isDetached(tab.path))?.path;
+  const aside = store.tabs.getSnapshot().find((tab) => isDetached(tab.path))?.path;
   expect(aside).toBeDefined();
 
   // Saving and closing a detached draft closes the newly attached tab rather than leaving it open.
   store.requestClose([aside as string]);
   await store.resolvePendingClose("save");
-  expect(store.pendingClose()).toBeUndefined();
-  expect(store.tabs()).toEqual([]);
+  expect(store.pendingClose.getSnapshot()).toBeUndefined();
+  expect(store.tabs.getSnapshot()).toEqual([]);
   expect(disk.get("target/a (draft).txt")).toBe("draft old");
 
   // When one file conflicts on save, clean/succeeding tabs still close and the conflicted tab stays open with an error.
@@ -988,9 +989,9 @@ test("save-and-close tracks detached drafts across rename and keeps failed tabs 
   store.requestClose(["conflict.txt", "ok.txt"]);
   await store.resolvePendingClose("save");
   expect(disk.get("ok.txt")).toBe("saved one");
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["conflict.txt"]);
-  expect(store.pendingClose()?.paths).toEqual(["conflict.txt"]);
-  expect(store.pendingClose()?.error).toBeDefined();
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["conflict.txt"]);
+  expect(store.pendingClose.getSnapshot()?.paths).toEqual(["conflict.txt"]);
+  expect(store.pendingClose.getSnapshot()?.error).toBeDefined();
   dispose();
 });
 
@@ -1011,12 +1012,12 @@ test("staged close tracks unloaded tabs by identity and ignores concurrent close
   type(store, "dirty.ts", "edit ");
 
   store.requestClose(["a.ts", "dirty.ts"]);
-  expect(store.pendingClose()?.paths).toEqual(["dirty.ts"]);
+  expect(store.pendingClose.getSnapshot()?.paths).toEqual(["dirty.ts"]);
 
   // A new close request while confirmation is open must not close extra.ts or replace the batch.
   store.requestClose(["extra.ts"]);
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["a.ts", "b.ts", "dirty.ts", "extra.ts"]);
-  expect(store.pendingClose()?.paths).toEqual(["dirty.ts"]);
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["a.ts", "b.ts", "dirty.ts", "extra.ts"]);
+  expect(store.pendingClose.getSnapshot()?.paths).toEqual(["dirty.ts"]);
 
   // Moving b.ts (outside the batch) onto a.ts replaces the unloaded tab at a.ts; discarding the
   // staged batch must close dirty.ts without closing the replacement tab at a.ts.
@@ -1026,7 +1027,7 @@ test("staged close tracks unloaded tabs by identity and ignores concurrent close
   await tick();
 
   await store.resolvePendingClose("discard");
-  expect(store.pendingClose()).toBeUndefined();
-  expect(store.tabs().map((tab) => tab.path)).toEqual(["a.ts", "extra.ts"]);
+  expect(store.pendingClose.getSnapshot()).toBeUndefined();
+  expect(store.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["a.ts", "extra.ts"]);
   dispose();
 });

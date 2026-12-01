@@ -2,10 +2,9 @@
 // Waffle/bash-web session adapter while preserving Sprockt's status telemetry, paste fallback
 // notice and phone accessory bar.
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { useViewportMode, type ContextMenuItem } from "@shaulavo/workbench";
+import type { Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable, useViewportMode, type ContextMenuItem } from "@shaulavo/workbench";
 import { TerminalPanel as WorkbenchTerminalPanel } from "@shaulavo/workbench/terminal";
-import { useValue } from "../../lib/react";
-import type { Accessor } from "../../lib/reactive";
 import { trackOverflowFade } from "../../ui/fade";
 import { Icon } from "../../ui/icons";
 import { useWorkspace } from "../../workspace/session";
@@ -14,7 +13,7 @@ import { createSprocktTerminalThemeSubscribable, createWaffleTerminalBridge } fr
 import "./terminal.css";
 
 export interface TerminalPanelProps {
-  readonly scheme: Accessor<"light" | "dark">;
+  readonly scheme: Subscribable<"light" | "dark">;
   /** Collapsed shows only the tab strip. */
   readonly collapsed: boolean;
   /** False while another pane fills a phone screen. */
@@ -47,11 +46,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   );
   const themeOverride = useMemo(() => createSprocktTerminalThemeSubscribable(props.scheme), [props.scheme]);
 
-  const view = useValue(() => {
-    const tabs = terminals.tabs();
-    return { tabs, focusedState: tabs.focused ? terminals.stateOf(tabs.focused) : "exited" };
-  });
-  const { tabs, focusedState } = view;
+  const tabs = useSubscribable(terminals.tabs);
+  const states = useSubscribable(terminals.states);
+  const focusedState = tabs.focused ? (states[tabs.focused] ?? "starting") : "exited";
 
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
 
@@ -77,11 +74,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   function toggleSplit(): void {
     terminals.toggleSplit();
     if (props.collapsed) props.onToggleCollapsed();
-    focusTerminal(terminals.tabs().focused);
+    focusTerminal(terminals.tabs.getSnapshot().focused);
   }
 
   function closeFocused(): void {
-    const focused = terminals.tabs().focused;
+    const focused = terminals.tabs.getSnapshot().focused;
     if (focused) terminals.close(focused);
   }
 

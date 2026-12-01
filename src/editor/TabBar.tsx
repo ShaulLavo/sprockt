@@ -1,17 +1,17 @@
 // The open-file tabs rendered over @shaulavo/workbench/editor's EditorTabBar with Sprockt's
 // Sheet & Biro styling, file icons, context menu, and unsaved-close confirmation flow.
 import { dismissSoftKeyboardOnTouchActivation } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import { EditorTabBar } from "@shaulavo/workbench/editor";
 import { useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../ui/ContextMenu";
-import { useValue } from "../lib/react";
 import { FileIcon } from "../search/icons";
 import { originalPath } from "./buffers";
 import { EDITOR_COPY } from "./copy";
 import { shouldAutoFocusEditor } from "./focus-policy";
 import type { EditorStore } from "./store";
 import { tabsToClose, type TabCloseScope } from "./tabs";
-import { buildSprocktEditorTabs, SPROCKT_EDITOR_GROUP_ID } from "./waffle-adapter";
+import { buildSprocktEditorTabs, SPROCKT_EDITOR_GROUP_ID } from "./tab-descriptors";
 
 /** Asks before closing a tab with unsaved edits using the Sheet & Biro dialog. */
 export function requestClose(store: EditorStore, path: string): void {
@@ -23,7 +23,7 @@ function buildTabMenuItems(
   path: string,
   closeScope: (scope: TabCloseScope, target: string) => void,
 ): MenuItem[] {
-  const list = store.tabs();
+  const list = store.tabs.getSnapshot();
   const index = list.findIndex((candidate) => candidate.path === path);
   const items: MenuItem[] = [
     {
@@ -71,13 +71,17 @@ function buildTabMenuItems(
 export function TabBar(props: { store: EditorStore }) {
   const { store } = props;
   const strip = useRef<HTMLDivElement | null>(null);
-  const tabs = useValue(() => buildSprocktEditorTabs(store));
-  const active = useValue(store.active);
-  const displayed = useValue(store.displayed);
+  useSubscribable(store.tabs);
+  useSubscribable(store.buffers.generation);
+  const tabs = buildSprocktEditorTabs(store);
+  const active = useSubscribable(store.active);
+  const displayed = useSubscribable(store.displayed);
   const [menu, setMenu] = useState<{ x: number; y: number; path: string }>();
 
   function closeScope(scope: TabCloseScope, path: string): void {
-    const targets = tabsToClose(store.tabs(), scope, path, (candidate) => store.hasUnsaved(candidate));
+    const targets = tabsToClose(store.tabs.getSnapshot(), scope, path, (candidate) =>
+      store.hasUnsaved(candidate),
+    );
     store.requestClose(targets);
   }
 
@@ -95,7 +99,7 @@ export function TabBar(props: { store: EditorStore }) {
         tabTestId={() => "editor-tab"}
         dirtyTestId={(tab) => (tab.id === displayed ? "editor-dirty" : undefined)}
         onSelectTab={(_gid, tabId, focus) => {
-          const found = store.tabs().find((candidate) => candidate.path === tabId);
+          const found = store.tabs.getSnapshot().find((candidate) => candidate.path === tabId);
           const shouldFocus = focus.shouldFocusEditor && shouldAutoFocusEditor(focus.origin);
           if (!shouldFocus) {
             dismissSoftKeyboardOnTouchActivation({ shouldFocusEditor: false, origin: focus.origin });

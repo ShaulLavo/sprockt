@@ -1,9 +1,9 @@
 // Cmd/Ctrl+P: a fuzzy file finder over the project. `name:12` or `name:12:4` opens at a line.
 import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import type { FileService } from "../files/service";
-import { useValue } from "../lib/react";
-import type { Accessor } from "../lib/reactive";
 import { SEARCH_COPY } from "./copy";
 import { commandsOnly, matchCommands, type PaletteCommand } from "./commands";
 import { rankPaths, splitLocation, type FuzzyMatch } from "./fuzzy";
@@ -12,17 +12,17 @@ import { createQuickOpenSession } from "./quick-open-state";
 import "./search.css";
 
 const LIMIT = 50;
-const NO_COMMANDS: readonly PaletteCommand[] = [];
+const NO_COMMANDS_SUBSCRIBABLE: Subscribable<readonly PaletteCommand[]> = createSubscribable([]);
 const NO_PATHS: readonly string[] = [];
 
 export interface QuickOpenProps {
   readonly files: Pick<FileService, "list" | "revision">;
   /** Open tabs, offered first while the query is empty. */
-  readonly recent: Accessor<readonly string[]>;
+  readonly recent: Subscribable<readonly string[]>;
   readonly onOpen: (path: string, location: { line?: number; column?: number }) => void;
   readonly onClose: () => void;
   /** Commands it finds too (commands.ts says when). */
-  readonly commands?: Accessor<readonly PaletteCommand[]>;
+  readonly commands?: Subscribable<readonly PaletteCommand[]>;
   /** Initial text placed in the field when opening (for example `>` for commands-only mode). */
   readonly initialQuery?: string;
 }
@@ -131,9 +131,9 @@ function Dialog(props: QuickOpenProps) {
   // A listing that landed after Enter was pressed asks for the pick once the results include it.
   const [submitLanded, setSubmitLanded] = useState(0);
   const [session] = useState(createQuickOpenSession);
-  const revision = useValue(props.files.revision);
-  const recent = useValue(props.recent);
-  const commands = useValue(() => props.commands?.() ?? NO_COMMANDS);
+  const revision = useSubscribable(props.files.revision);
+  const recent = useSubscribable(props.recent);
+  const commands = useSubscribable(props.commands ?? NO_COMMANDS_SUBSCRIBABLE);
   const input = useRef<HTMLInputElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const picked = useRef(false);
@@ -276,8 +276,8 @@ function Dialog(props: QuickOpenProps) {
   );
 }
 
-export function QuickOpen(props: QuickOpenProps & { readonly open: Accessor<boolean> }) {
-  const open = useValue(props.open);
+export function QuickOpen(props: QuickOpenProps & { readonly open: Subscribable<boolean> }) {
+  const open = useSubscribable(props.open);
   if (!open) return null;
   // Solid's Portal mounted into a wrapper div in the body; keep that structure.
   return createPortal(<PortalHost {...props} />, document.body);

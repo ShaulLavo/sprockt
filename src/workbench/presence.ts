@@ -1,7 +1,7 @@
 // How many browser tabs have this workspace open and live, for the status bar's sharing
 // indicator. Each live tab says hello on a BroadcastChannel, answers others, repeats itself
 // every few seconds and says goodbye when it closes or stops being live.
-import { createEffect, createSignal, on, onCleanup, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 
 const HEARTBEAT_MS = 4000;
 /** A tab not heard from for this long is gone (it crashed or its page froze). */
@@ -21,13 +21,24 @@ function isMessage(value: unknown): value is Message {
   return typeof tab === "string" && (kind === "hello" || kind === "here" || kind === "bye");
 }
 
+export interface PresenceTracker {
+  readonly count: Subscribable<number>;
+  dispose(): void;
+}
+
 /**
- * Counts the tabs (this one included) that have `workspaceId` open while `live()` is true.
- * Must run inside a Solid owner; it stops when the owner is cleaned up.
+ * Counts the tabs (this one included) that have `workspaceId` open while `live` is true.
+ * Call `dispose()` when the workspace view unmounts.
  */
-export function trackPresence(workspaceId: string, live: Accessor<boolean>): Accessor<number> {
-  const [peers, setPeers] = createSignal<ReadonlyMap<string, number>>(new Map());
-  if (typeof BroadcastChannel !== "function") return () => 1;
+export function trackPresence(workspaceId: string, live: Subscribable<boolean>): PresenceTracker {
+  if (typeof BroadcastChannel !== "function") {
+    const count = createSubscribable(live.getSnapshot() ? 1 : 0);
+    const stopLive = live.subscribe(() => count.set(live.getSnapshot() ? 1 : 0));
+    return { count, dispose: stopLive };
+  }
+  let peers: ReadonlyMap<string, number> = new Map();
+  const count = createSubscribable(live.getSnapshot() ? 1 : 0);
+  const publish = () => count.set(live.getSnapshot() ? peers.size + 1 : 0);
   const tab = crypto.randomUUID();
   const channel = new BroadcastChannel(`sprockt:${workspaceId}:presence`);
   // A BroadcastChannel only reaches same-origin pages and takes no target origin.
@@ -37,27 +48,41 @@ export function trackPresence(workspaceId: string, live: Accessor<boolean>): Acc
   channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
     if (!isMessage(data) || data.tab === tab) return;
     if (data.kind === "bye") {
-      setPeers((current) => new Map(Array.from(current).filter(([id]) => id !== data.tab)));
+      peers = new Map(Array.from(peers).filter(([id]) => id !== data.tab));
+      publish();
       return;
     }
-    setPeers((current) => new Map(current).set(data.tab, Date.now()));
-    if (data.kind === "hello" && live()) post("here");
+    peers = new Map(peers).set(data.tab, Date.now());
+    publish();
+    if (data.kind === "hello" && live.getSnapshot()) post("here");
   });
 
   const beat = setInterval(() => {
-    if (live()) post("here");
-    setPeers((current) => prunePeers(current, Date.now()));
+    if (live.getSnapshot()) post("here");
+    peers = prunePeers(peers, Date.now());
+    publish();
   }, HEARTBEAT_MS);
   const leave = () => post("bye");
   addEventListener("pagehide", leave);
   // Saying hello asks every other live tab to answer; losing liveness is a goodbye.
-  createEffect(on(live, (isLive) => post(isLive ? "hello" : "bye")));
-
-  onCleanup(() => {
-    clearInterval(beat);
-    removeEventListener("pagehide", leave);
-    leave();
-    channel.close();
+  let lastLive = live.getSnapshot();
+  post(lastLive ? "hello" : "bye");
+  const stopLive = live.subscribe(() => {
+    const isLive = live.getSnapshot();
+    publish();
+    if (isLive === lastLive) return;
+    lastLive = isLive;
+    post(isLive ? "hello" : "bye");
   });
-  return () => (live() ? peers().size + 1 : 0);
+
+  return {
+    count,
+    dispose() {
+      stopLive();
+      clearInterval(beat);
+      removeEventListener("pagehide", leave);
+      leave();
+      channel.close();
+    },
+  };
 }

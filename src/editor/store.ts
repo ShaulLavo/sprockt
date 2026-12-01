@@ -1,7 +1,7 @@
 // The editor's state for one workspace: open tabs, the active tab, file buffers, where to reveal,
 // and whether quick open or project search is showing. Other panes (the explorer, the title bar)
 // drive the editor only through this store.
-import { createEffect, createSignal, on, onCleanup, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { FileChange, FileService } from "../files/service";
 import { createAutosave, loadAutosaveSetting, storeAutosaveSetting } from "./autosave";
 import { createBufferSet, freeName, isDetached, originalPath, type Buffer, type BufferSet } from "./buffers";
@@ -52,19 +52,19 @@ export interface MoveLock {
 }
 
 export interface EditorStore {
-  readonly tabs: Accessor<readonly EditorTab[]>;
+  readonly tabs: Subscribable<readonly EditorTab[]>;
   /** The selected tab. */
-  readonly active: Accessor<string | undefined>;
+  readonly active: Subscribable<string | undefined>;
   /** The file on screen. It trails `active` while the selected file is being read. */
-  readonly displayed: Accessor<string | undefined>;
+  readonly displayed: Subscribable<string | undefined>;
   /** Whether the file on screen has unsaved edits. */
-  readonly dirty: Accessor<boolean>;
+  readonly dirty: Subscribable<boolean>;
   /** Set while the file on screen has a conflict; cleared when the person chose a version. */
-  readonly conflict: Accessor<Conflict | undefined>;
+  readonly conflict: Subscribable<Conflict | undefined>;
   /** Whether `path` has unsaved edits, on screen or in a background tab. */
   hasUnsaved(path: string): boolean;
   readonly buffers: BufferSet;
-  readonly reveal: Accessor<RevealRequest | undefined>;
+  readonly reveal: Subscribable<RevealRequest | undefined>;
   open(path: string, options?: OpenOptions): void;
   /** Closes a tab without asking; callers confirm unsaved changes first. */
   close(path: string): void;
@@ -81,7 +81,7 @@ export interface EditorStore {
   /** Saves every file with unsaved edits. A conflict stays a conflict. */
   saveAll(): Promise<void>;
   /** Whether autosave is on (the person's setting, kept in this browser). */
-  readonly autosave: Accessor<boolean>;
+  readonly autosave: Subscribable<boolean>;
   setAutosave(enabled: boolean): void;
   /** Autosaves now rather than after the idle wait: the page was hidden or the editor lost focus. */
   flushAutosave(): Promise<void>;
@@ -98,17 +98,18 @@ export interface EditorStore {
   releaseClosed(): void;
   /** Set by the editor view when it shows a file; nothing else calls it. */
   setDisplayed(path: string | undefined): void;
-  readonly quickOpen: Accessor<boolean>;
-  readonly quickOpenSeed: Accessor<string>;
+  readonly quickOpen: Subscribable<boolean>;
+  readonly quickOpenSeed: Subscribable<string>;
   setQuickOpen(open: boolean, seed?: string): void;
-  readonly searchOpen: Accessor<boolean>;
+  readonly searchOpen: Subscribable<boolean>;
   setSearchOpen(open: boolean): void;
   /** Bumped to ask the search panel to focus its query field. */
-  readonly searchFocus: Accessor<number>;
+  readonly searchFocus: Subscribable<number>;
   /** Tabs awaiting save/discard confirmation before closing. */
-  readonly pendingClose: Accessor<PendingClose | undefined>;
+  readonly pendingClose: Subscribable<PendingClose | undefined>;
   requestClose(paths: readonly string[]): void;
   resolvePendingClose(action: "save" | "discard" | "cancel"): Promise<void>;
+  dispose(): void;
 }
 
 export interface EditorWorkspace {
@@ -119,17 +120,32 @@ export interface EditorWorkspace {
   >;
 }
 
-/** Call inside a component: the store follows the files for as long as its owner lives. */
+function sameConflict(a: Conflict | undefined, b: Conflict | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.path === b.path && a.diskText === b.diskText;
+}
+
+function samePendingClose(a: PendingClose | undefined, b: PendingClose | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.saving !== b.saving || a.error !== b.error || a.paths.length !== b.paths.length) return false;
+  return a.paths.every((path, index) => path === b.paths[index]);
+}
+
+/** Creates an editor store for one workspace. Call `dispose()` when its view unmounts. */
 export function createEditorStore(workspace: EditorWorkspace): EditorStore {
   const saved = loadTabs(workspace.id);
-  const [tabs, setTabs] = createSignal<readonly EditorTab[]>(saved.tabs);
-  const [active, setActive] = createSignal<string | undefined>(saved.active);
-  const [displayed, setDisplayed] = createSignal<string>();
-  const [reveal, setReveal] = createSignal<RevealRequest>();
-  const [quickOpen, setQuickOpenFlag] = createSignal(false);
-  const [quickOpenSeed, setQuickOpenSeed] = createSignal("");
-  const [searchOpen, setSearchOpen] = createSignal(false);
-  const [searchFocus, setSearchFocus] = createSignal(0);
+  const tabs = createSubscribable<readonly EditorTab[]>(saved.tabs);
+  const active = createSubscribable<string | undefined>(saved.active);
+  const displayed = createSubscribable<string | undefined>(undefined);
+  const dirty = createSubscribable(false);
+  const conflict = createSubscribable<Conflict | undefined>(undefined, sameConflict);
+  const reveal = createSubscribable<RevealRequest | undefined>(undefined);
+  const quickOpen = createSubscribable(false);
+  const quickOpenSeed = createSubscribable("");
+  const searchOpen = createSubscribable(false);
+  const searchFocus = createSubscribable(0);
   interface CloseTarget {
     readonly tabToken: number;
     readonly buffer: Buffer | undefined;
@@ -140,7 +156,8 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     readonly saving: boolean;
     readonly error: string | undefined;
   }
-  const [stagedClose, setStagedClose] = createSignal<StagedClose>();
+  let stagedClose: StagedClose | undefined;
+  const pendingClose = createSubscribable<PendingClose | undefined>(undefined, samePendingClose);
   let tabTokenSeq = 0;
   const nextTabToken = () => (tabTokenSeq += 1);
   const tabTokens = new Map<string, number>();
@@ -179,46 +196,47 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
   }
 
   function setQuickOpen(open: boolean, seed = ""): void {
-    setQuickOpenSeed(open ? seed : "");
-    setQuickOpenFlag(open);
+    quickOpenSeed.set(open ? seed : "");
+    quickOpen.set(open);
   }
 
   function commit(nextTabs: readonly EditorTab[], nextActive: string | undefined): void {
     syncTabTokens(nextTabs);
-    setTabs(nextTabs);
-    setActive(nextActive);
+    tabs.set(nextTabs);
+    active.set(nextActive);
     saveTabs(workspace.id, { tabs: nextTabs, active: nextActive });
+    publishPendingClose();
   }
 
-  /** Lets go of buffers whose tab is gone (a replaced preview, a load that finished too late). */
   /**
    * Lets go of buffers whose tab is gone (a replaced preview, a load that finished too late). The
    * buffer on screen is kept until the editor shows another one: it can still be typed in.
    */
   function releaseClosed(): void {
-    const keep = new Set(tabs().map((tab) => tab.path));
-    const shown = displayed();
+    const keep = new Set(tabs.getSnapshot().map((tab) => tab.path));
+    const shown = displayed.getSnapshot();
     if (shown !== undefined) keep.add(shown);
     for (const path of buffers.paths()) if (!keep.has(path)) buffers.release(path);
   }
 
-  const pin = (path: string) => commit(pinTab(tabs(), path), active());
+  const pin = (path: string) => commit(pinTab(tabs.getSnapshot(), path), active.getSnapshot());
 
   /** An edit pins a preview; an edit to a file whose preview was just replaced brings its tab back. */
   function edited(path: string): void {
-    if (tabs().some((tab) => tab.path === path)) return pin(path);
-    commit(tabs().concat([{ path, preview: false }]), active());
+    const list = tabs.getSnapshot();
+    if (list.some((tab) => tab.path === path)) return pin(path);
+    commit(list.concat([{ path, preview: false }]), active.getSnapshot());
   }
 
-  const [autosaveOn, setAutosaveOn] = createSignal(loadAutosaveSetting(localStorage));
+  const autosaveOn = createSubscribable(loadAutosaveSetting(localStorage));
   const autosave = createAutosave({
     buffers: {
       paths: () => buffers.paths(),
       get: (path) => buffers.get(path),
       save: (path, options) => buffers.save(path, options),
     },
-    enabled: autosaveOn,
-    writable: workspace.files.writable,
+    enabled: () => autosaveOn.getSnapshot(),
+    writable: () => workspace.files.writable.getSnapshot(),
     isDetached,
     onError: (error) => console.error("Saving failed", error),
   });
@@ -245,10 +263,44 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
   }
 
   const shownBuffer = () => {
-    const path = displayed();
+    const path = displayed.getSnapshot();
     return path === undefined ? undefined : buffers.get(path);
   };
-  const save = async (path = displayed()) => {
+
+  function publishDisplayedState(): void {
+    const buffer = shownBuffer();
+    dirty.set(buffer?.dirty.getSnapshot() ?? false);
+    const currentConflict = buffer?.conflict.getSnapshot();
+    conflict.set(
+      buffer && currentConflict ? { path: buffer.path, diskText: currentConflict.diskText } : undefined,
+    );
+  }
+
+  function computePendingClose(): PendingClose | undefined {
+    const staged = stagedClose;
+    if (!staged) return undefined;
+    const dirtyPaths = staged.targets.flatMap((target) => {
+      if (!target.dirty || !target.buffer) return [];
+      return buffers.get(target.buffer.path) === target.buffer ? [target.buffer.path] : [];
+    });
+    const fallbackPaths = staged.targets.flatMap((target) => {
+      const path = target.buffer?.path ?? pathForToken(target.tabToken);
+      return path === undefined ? [] : [path];
+    });
+    const paths = dirtyPaths.length > 0 ? dirtyPaths : fallbackPaths;
+    return { paths, saving: staged.saving, error: staged.error };
+  }
+
+  function publishPendingClose(): void {
+    pendingClose.set(computePendingClose());
+  }
+
+  function setStagedClose(next: StagedClose | undefined): void {
+    stagedClose = next;
+    publishPendingClose();
+  }
+
+  const save = async (path = displayed.getSnapshot()) => {
     if (path === undefined) return;
     // Exclusive creation still turns a name taken in the meantime into a conflict.
     await buffers.save(isDetached(path) ? await attach(path) : path);
@@ -256,7 +308,7 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
 
   /** Moves a single tab, the file on screen and the selection from one exact path to another. */
   function retarget(from: string, to: string, current: string | undefined): string | undefined {
-    const list = tabs();
+    const list = tabs.getSnapshot();
     const token = tabTokens.get(from);
     if (token !== undefined) {
       tabTokens.delete(from);
@@ -266,7 +318,10 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
       ? list.map((tab) => (tab.path === from ? { path: to, preview: false } : tab))
       : list.concat([{ path: to, preview: false }]);
     commit(nextTabs, current === from ? to : current);
-    if (displayed() === from) setDisplayed(to);
+    if (displayed.getSnapshot() === from) {
+      displayed.set(to);
+      publishDisplayedState();
+    }
     return current === from ? to : current;
   }
 
@@ -276,33 +331,36 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
    */
   function applyRename(from: string, to: string): void {
     const follows = (path: string) => renamedPath(path, from, to) !== path;
-    const shown = displayed();
+    const shown = displayed.getSnapshot();
     const displaced = buffers.rename(from, to);
     const affected =
       displaced.length > 0 ||
-      tabs().some((tab) => follows(tab.path)) ||
+      tabs.getSnapshot().some((tab) => follows(tab.path)) ||
       (shown !== undefined && follows(shown));
     if (!affected) {
       drafts.renamed(from, to);
       return;
     }
-    let current = active();
+    let current = active.getSnapshot();
     for (const aside of displaced) {
       // Drafts recovered from other tabs go with the oldest text set aside that covers them
       // (displacements come oldest first), so that text's durable save clears them.
       drafts.handedOver(aside.from, aside.to, aside.version);
       if (aside.buffer) current = retarget(aside.from, aside.to, current);
-      else commit(tabs().concat([{ path: aside.to, preview: false }]), current);
+      else commit(tabs.getSnapshot().concat([{ path: aside.to, preview: false }]), current);
     }
     drafts.renamed(from, to);
-    const moved = displayed();
-    const previousTabs = tabs();
+    const moved = displayed.getSnapshot();
+    const previousTabs = tabs.getSnapshot();
     renameTabTokens(previousTabs, from, to);
     commit(
       renameTabs(previousTabs, from, to),
       current === undefined ? undefined : renamedPath(current, from, to),
     );
-    if (moved !== undefined) setDisplayed(renamedPath(moved, from, to));
+    if (moved !== undefined) {
+      displayed.set(renamedPath(moved, from, to));
+      publishDisplayedState();
+    }
     // One path can split into two detached drafts (a pending write and newer edits), and this
     // tab's single recovery copy at that path belongs to only one of them. A fresh snapshot gives
     // each its own copy, with its own version, before anything can settle the wrong one.
@@ -337,9 +395,15 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
 
   // Resolves once this tab loses the workspace: a move waiting for saves then gives up.
   const revoked = Promise.withResolvers<void>();
-  createEffect(() => {
-    if (!workspace.files.writable()) revoked.resolve();
-  });
+  const handleWritableChange = () => {
+    if (workspace.files.writable.getSnapshot()) return;
+    revoked.resolve();
+    // Once another tab owns the workspace this tab cannot save. Its unsaved text is left where
+    // that tab finds it when it opens the file, and this tab no longer holds it.
+    leaveUnsaved();
+    drafts.release();
+  };
+  handleWritableChange();
 
   async function lockPaths(roots: readonly string[]): Promise<MoveLock> {
     const lock = await Promise.race([
@@ -361,7 +425,8 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
   async function attach(key: string): Promise<string> {
     const original = originalPath(key);
     const known = new Set(
-      tabs()
+      tabs
+        .getSnapshot()
         .map((tab) => tab.path)
         .concat(buffers.paths()),
     );
@@ -376,30 +441,34 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     }
   }
 
-  createEffect(on(workspace.files.revision, () => void buffers.sync(), { defer: true }));
+  const unsubBuffers = buffers.generation.subscribe(() => {
+    publishDisplayedState();
+    publishPendingClose();
+  });
+  const unsubRevision = workspace.files.revision.subscribe(() => void buffers.sync());
   // Moves and deletes made through FileService (the explorer, another pane) say exactly what
   // happened, in order: a folder lists every file inside it. Changes by the shell or another tab
   // only arrive as changed paths, and the revision sync marks a vanished file deleted.
-  onCleanup(workspace.files.subscribe(applyChange));
-  // Once another tab owns the workspace this tab cannot save. Its unsaved text is left where
-  // that tab finds it when it opens the file, and this tab no longer holds it.
-  createEffect(() => {
-    if (workspace.files.writable()) return;
-    leaveUnsaved();
-    drafts.release();
-  });
+  const unsubFiles = workspace.files.subscribe(applyChange);
+  const unsubWritable = workspace.files.writable.subscribe(handleWritableChange);
   // Showing another file autosaves the one that was on screen (and any other pending edit).
-  createEffect(on(displayed, () => void autosave.flush(), { defer: true }));
+  const unsubDisplayed = displayed.subscribe(() => {
+    publishDisplayedState();
+    void autosave.flush();
+  });
   // Detached drafts have no path in the file tree: if another attached tab last wrote the saved
   // tab list, surface any recoverable detached drafts from gone tabs as open tabs here.
   let disposed = false;
   async function discoverDetached(): Promise<void> {
     const detached = await drafts.recoverablePaths(isDetached);
     if (disposed || detached.length === 0) return;
-    const openPaths = new Set(tabs().map((tab) => tab.path));
+    const openPaths = new Set(tabs.getSnapshot().map((tab) => tab.path));
     const missing = detached.filter((path) => !openPaths.has(path));
     if (missing.length > 0) {
-      commit(tabs().concat(missing.map((path) => ({ path, preview: false }))), active() ?? missing[0]);
+      commit(
+        tabs.getSnapshot().concat(missing.map((path) => ({ path, preview: false }))),
+        active.getSnapshot() ?? missing[0],
+      );
     }
     const loaded = await Promise.all(
       detached.map(async (path) => ({ path, buffer: await buffers.load(path) })),
@@ -407,20 +476,27 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     if (disposed) return;
     for (const item of loaded) {
       if (item.buffer) continue;
-      const next = closeTab(tabs(), item.path, active());
+      const next = closeTab(tabs.getSnapshot(), item.path, active.getSnapshot());
       commit(next.tabs, next.active);
     }
   }
   void discoverDetached();
-  onCleanup(() => {
+
+  function dispose(): void {
+    if (disposed) return;
     disposed = true;
+    unsubBuffers();
+    unsubRevision();
+    unsubFiles();
+    unsubWritable();
+    unsubDisplayed();
     autosave.dispose();
     buffers.dispose();
     drafts.release();
-  });
+  }
 
   async function saveAll(): Promise<void> {
-    const saves = buffers.dirtyPaths().map((path) => save(path));
+    const saves = buffers.dirtyPaths.getSnapshot().map((path) => save(path));
     const outcomes = await Promise.allSettled(saves);
     const failed = outcomes.find(
       (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
@@ -429,8 +505,8 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
   }
 
   function closeOne(path: string): void {
-    const wasDirty = buffers.get(path)?.dirty() ?? false;
-    const next = closeTab(tabs(), path, active());
+    const wasDirty = buffers.get(path)?.dirty.getSnapshot() ?? false;
+    const next = closeTab(tabs.getSnapshot(), path, active.getSnapshot());
     commit(next.tabs, next.active);
     buffers.release(path);
     // Closing a dirty tab confirmed dropping its unsaved edits. Closing a clean tab whose
@@ -450,19 +526,19 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     if (buffer) return buffers.get(buffer.path) === buffer ? buffer.path : undefined;
     const path = pathForToken(target.tabToken);
     if (path === undefined) return undefined;
-    return buffers.get(path)?.dirty() ? undefined : path;
+    return buffers.get(path)?.dirty.getSnapshot() ? undefined : path;
   }
 
   function requestClose(paths: readonly string[]): void {
-    if (paths.length === 0 || stagedClose() !== undefined) return;
-    const openSet = new Set(tabs().map((tab) => tab.path));
+    if (paths.length === 0 || stagedClose !== undefined) return;
+    const openSet = new Set(tabs.getSnapshot().map((tab) => tab.path));
     const targets: CloseTarget[] = [];
     for (const path of new Set(paths)) {
       if (!openSet.has(path)) continue;
       const tabToken = tabTokens.get(path) ?? nextTabToken();
       tabTokens.set(path, tabToken);
       const buffer = buffers.get(path);
-      targets.push({ tabToken, buffer, dirty: buffer?.dirty() ?? false });
+      targets.push({ tabToken, buffer, dirty: buffer?.dirty.getSnapshot() ?? false });
     }
     if (targets.length === 0) return;
     if (!targets.some((target) => target.dirty)) {
@@ -484,7 +560,7 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
       return undefined;
     }
     if (buffers.get(buffer.path) !== buffer) return undefined;
-    if (buffer.dirty()) {
+    if (buffer.dirty.getSnapshot()) {
       try {
         await save(buffer.path);
       } catch (error) {
@@ -493,13 +569,13 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     }
     // Re-check buffer identity after async save (saving a detached draft renames buffer.path in place).
     if (buffers.get(buffer.path) !== buffer) return undefined;
-    if (buffer.dirty()) return EDITOR_COPY.externalChangeConflict;
+    if (buffer.dirty.getSnapshot()) return EDITOR_COPY.externalChangeConflict;
     closeOne(buffer.path);
     return undefined;
   }
 
   async function resolvePendingClose(action: "save" | "discard" | "cancel"): Promise<void> {
-    const staged = stagedClose();
+    const staged = stagedClose;
     if (!staged || staged.saving) return;
     if (action === "cancel") {
       setStagedClose(undefined);
@@ -528,27 +604,13 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     );
   }
 
-  function pendingClose(): PendingClose | undefined {
-    const staged = stagedClose();
-    if (!staged) return undefined;
-    const dirtyPaths = staged.targets.flatMap((target) => {
-      if (!target.dirty || !target.buffer) return [];
-      return buffers.get(target.buffer.path) === target.buffer ? [target.buffer.path] : [];
-    });
-    const fallbackPaths = staged.targets.flatMap((target) => {
-      const path = target.buffer?.path ?? pathForToken(target.tabToken);
-      return path === undefined ? [] : [path];
-    });
-    const paths = dirtyPaths.length > 0 ? dirtyPaths : fallbackPaths;
-    return { paths, saving: staged.saving, error: staged.error };
-  }
-
   return {
     tabs,
     active,
     displayed,
     setDisplayed(path) {
-      setDisplayed(path);
+      displayed.set(path);
+      publishDisplayedState();
       releaseClosed();
     },
     buffers,
@@ -565,7 +627,7 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
     saveAll,
     autosave: autosaveOn,
     setAutosave(enabled) {
-      setAutosaveOn(enabled);
+      autosaveOn.set(enabled);
       storeAutosaveSetting(localStorage, enabled);
       if (enabled) void autosave.flush();
     },
@@ -576,43 +638,43 @@ export function createEditorStore(workspace: EditorWorkspace): EditorStore {
       return autosave.flush();
     },
     setSearchOpen(open) {
-      setSearchOpen(open);
-      if (open) setSearchFocus((value) => value + 1);
+      searchOpen.set(open);
+      if (open) searchFocus.set((value) => value + 1);
     },
-    dirty: () => shownBuffer()?.dirty() ?? false,
-    conflict() {
-      const buffer = shownBuffer();
-      const conflict = buffer?.conflict();
-      return buffer && conflict ? { path: buffer.path, diskText: conflict.diskText } : undefined;
-    },
-    hasUnsaved: (path) => buffers.dirtyPaths().includes(path),
+    dirty,
+    conflict,
+    hasUnsaved: (path) => buffers.dirtyPaths.getSnapshot().includes(path),
     open(path, options = {}) {
       const preview = options.preview ?? false;
       // A preview with unsaved edits is never replaced: it becomes an ordinary tab first.
-      const previous = tabs().find((tab) => tab.preview && tab.path !== path);
-      if (preview && previous && buffers.dirtyPaths().includes(previous.path)) pin(previous.path);
-      commit(openTab(tabs(), path, { preview, after: active() }), path);
+      const list = tabs.getSnapshot();
+      const previous = list.find((tab) => tab.preview && tab.path !== path);
+      if (preview && previous && buffers.dirtyPaths.getSnapshot().includes(previous.path)) {
+        pin(previous.path);
+      }
+      commit(openTab(tabs.getSnapshot(), path, { preview, after: active.getSnapshot() }), path);
       releaseClosed();
       if (options.line === undefined && !options.focus) return;
       revealSeq += 1;
-      setReveal({ path, line: options.line, column: options.column, focus: options.focus, seq: revealSeq });
+      reveal.set({ path, line: options.line, column: options.column, focus: options.focus, seq: revealSeq });
     },
     close: closeOne,
-    move: (from, to) => commit(moveTab(tabs(), from, to), active()),
+    move: (from, to) => commit(moveTab(tabs.getSnapshot(), from, to), active.getSnapshot()),
     pin,
     lockPaths,
     async keepMine() {
-      const path = displayed();
+      const path = displayed.getSnapshot();
       if (path === undefined) return;
       await buffers.keepMine(path);
       await save(path);
     },
     async takeTheirs() {
-      const path = displayed();
+      const path = displayed.getSnapshot();
       if (path === undefined) return;
       await buffers.takeTheirs(path);
       drafts.settled(path);
     },
     releaseClosed,
+    dispose,
   };
 }
