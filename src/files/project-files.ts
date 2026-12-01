@@ -1,7 +1,7 @@
 // FileService on top of a filesystem and a watcher, with nothing browser-specific in it, so the
 // rules it enforces (the project boundary, what "saved" means) are tested without a runtime.
 import type { SizeLookup } from "./size";
-import { createSignal } from "../lib/reactive";
+import { createSubscribable } from "@shaulavo/workbench/core";
 import { createZipBlob } from "../lib/zip/zip";
 import {
   isInsideProject,
@@ -350,9 +350,9 @@ export function createProjectFiles(
   sizeOf?: SizeLookup,
   locks: PathLocks = localPathLocks(),
 ): ProjectFiles {
-  const [revision, setRevision] = createSignal(0);
-  const [saveState, setSaveState] = createSignal<SaveState>("saved");
-  const [writable, setWritable] = createSignal(true);
+  const revision = createSubscribable(0);
+  const saveState = createSubscribable<SaveState>("saved");
+  const writable = createSubscribable(true);
   // Waffle returns a failed change to its caller and keeps the same error to throw again at the
   // next flush. An error whose operation already reported it to its own caller is not a fault of
   // the workspace, so a flush that throws exactly that error is tried again; any other error,
@@ -369,7 +369,7 @@ export function createProjectFiles(
       await filesystem.flush();
     }
   }
-  const persistence = createPersistence(flushUnlessReported, setSaveState);
+  const persistence = createPersistence(flushUnlessReported, (next) => saveState.set(next));
   const found = (path: string) => pastReported(() => filesystem.resolvePath(path)).catch(absentWhenMissing);
   /**
    * Runs a read that Waffle may fail with an error an operation already reported (it throws the
@@ -395,7 +395,7 @@ export function createProjectFiles(
     timer = undefined;
     const batch = pending;
     pending = emptyPending();
-    setRevision((value) => value + 1);
+    revision.set((value) => value + 1);
     const change: FileChange = {
       paths: batch.reset ? [] : Array.from(batch.paths),
       reset: batch.reset,
@@ -789,7 +789,7 @@ export function createProjectFiles(
     },
     revoke(reason) {
       revoked = reason;
-      setWritable(false);
+      writable.set(false);
       persistence.stop(reason);
     },
     dispose() {

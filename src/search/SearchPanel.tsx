@@ -1,9 +1,9 @@
 // Cmd/Ctrl+Shift+F: search across the project's files. Typing re-runs the search after a short
 // pause; results stream in grouped by file, and a click opens the file at the match.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import type { FileService } from "../files/service";
-import { useValue } from "../lib/react";
-import type { Accessor } from "../lib/reactive";
 import { projectSearchSummaryText, SEARCH_COPY } from "./copy";
 import { ChevronIcon, CloseIcon, FileIcon, SearchIcon } from "./icons";
 import { searchProject, type FileMatches, type ProjectSearchSummary } from "./project";
@@ -20,7 +20,7 @@ export interface SearchPanelProps {
   readonly onOpen: (path: string, location: { line: number; column: number }) => void;
   readonly onClose: () => void;
   /** Each change focuses the query field. */
-  readonly focusRequest: Accessor<number>;
+  readonly focusRequest: Subscribable<number>;
 }
 
 function Toggle(props: { label: string; text: string; pressed: boolean; onToggle: () => void }) {
@@ -122,7 +122,7 @@ export function SearchPanel(props: SearchPanelProps) {
   const [exclude, setExclude] = useState("");
   const [results, setResults] = useState<readonly FileMatches[]>([]);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
-  const focusRequest = useValue(props.focusRequest);
+  const focusRequest = useSubscribable(props.focusRequest);
   const input = useRef<HTMLInputElement>(null);
   const running = useRef<AbortController>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

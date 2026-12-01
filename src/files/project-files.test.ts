@@ -230,16 +230,16 @@ test("a loop of links fails instead of being followed forever", async () => {
 test("the state is `saving` from the start of a write until its flush finished", async () => {
   const memory = memoryFilesystem();
   const service = createProjectFiles(memory.filesystem, noWatch);
-  expect(service.saveState()).toBe("saved");
+  expect(service.saveState.getSnapshot()).toBe("saved");
 
   const writing = service.write("a.txt", "one");
-  expect(service.saveState()).toBe("saving");
+  expect(service.saveState.getSnapshot()).toBe("saving");
   await writing;
-  expect(service.saveState()).toBe("saving");
+  expect(service.saveState.getSnapshot()).toBe("saving");
   expect(memory.flushes).toHaveLength(1);
 
   await memory.finishFlushes();
-  expect(service.saveState()).toBe("saved");
+  expect(service.saveState.getSnapshot()).toBe("saved");
   await expect(service.saved()).resolves.toBeUndefined();
 });
 
@@ -250,14 +250,14 @@ test("a change outside the project (node_modules, a guest's home) still has to b
     watchers.push(onChange);
     return () => {};
   });
-  const before = service.revision();
+  const before = service.revision.getSnapshot();
 
   watchers[0]?.(["workspace/node_modules/react/index.js"]);
-  expect(service.saveState()).toBe("saving");
+  expect(service.saveState.getSnapshot()).toBe("saving");
   await memory.finishFlushes();
-  expect(service.saveState()).toBe("saved");
+  expect(service.saveState.getSnapshot()).toBe("saved");
   await new Promise((resolve) => setTimeout(resolve, 80));
-  expect(service.revision()).toBe(before);
+  expect(service.revision.getSnapshot()).toBe(before);
 });
 
 test("a write is skipped when the file changed since it was read", async () => {
@@ -335,8 +335,8 @@ test("after the workspace moved to another tab every write is refused", async ()
   const service = createProjectFiles(memory.filesystem, noWatch);
   service.revoke(new Error("This workspace is open in another tab"));
 
-  expect(service.writable()).toBe(false);
-  expect(service.saveState()).toBe("failed");
+  expect(service.writable.getSnapshot()).toBe(false);
+  expect(service.saveState.getSnapshot()).toBe("failed");
   await expect(service.write("a.txt", "late")).rejects.toThrow("another tab");
   await expect(service.saved()).rejects.toThrow("another tab");
   expect(memory.files.size).toBe(0);
@@ -706,12 +706,12 @@ test("a failed upload keeps its lock until started operations settle, stops new 
   expect(memory.files.has("/workspace/docs/done.txt")).toBe(false);
 
   // Partial write of done.txt published persistence and change/edit notifications.
-  expect(uploader.saveState()).toBe("saving");
+  expect(uploader.saveState.getSnapshot()).toBe("saving");
   expect(edits).toEqual([["docs/done.txt"]]);
   await later(70);
   expect(changes.flat()).toContain("docs/done.txt");
   await memory.finishFlushes();
-  expect(uploader.saveState()).toBe("saved");
+  expect(uploader.saveState.getSnapshot()).toBe("saved");
 });
 
 test("a bulk write locks every link in a 17-hop chain supported by Waffle against a concurrent move", async () => {

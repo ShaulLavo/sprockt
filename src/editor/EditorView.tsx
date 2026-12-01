@@ -1,6 +1,6 @@
 // One persistent Singapore editor over @shaulavo/workbench/editor's unified CodeEditor.
 // Switching tabs attaches that file's buffer session, preserving text, undo history, carets, and scroll.
-import { useViewportMode } from "@shaulavo/workbench";
+import { useSubscribable, useViewportMode } from "@shaulavo/workbench";
 import {
   CodeEditor,
   languageIdForPath,
@@ -25,7 +25,6 @@ import {
 } from "react";
 import { observeEditor } from "../diagnostics/playwright-fixture";
 import { ContextMenu, type MenuItem } from "../ui/ContextMenu";
-import { useValue } from "../lib/react";
 import { STATUS_SLOT, type StatusItems } from "../workspace/session/slots";
 import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import { useWorkspace } from "../workspace/session";
@@ -165,9 +164,9 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
   const { store, onEditor } = props;
   const workspace = useWorkspace();
   const narrow = useViewportMode() === "phone";
-  const writable = useValue(workspace.files.writable);
-  const active = useValue(store.active);
-  const reveal = useValue(store.reveal);
+  const writable = useSubscribable(workspace.files.writable);
+  const active = useSubscribable(store.active);
+  const reveal = useSubscribable(store.reveal);
   const runInputCommand = useRef<InputCommandRunner>(undefined);
   const [extraPlugins] = useState(() => [
     createClipboardBridgePlugin((runner) => {
@@ -191,7 +190,7 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
     const target = active;
     async function loadActive(): Promise<void> {
       const buffer = await store.buffers.load(target);
-      if (cancelled || store.active() !== target) {
+      if (cancelled || store.active.getSnapshot() !== target) {
         store.releaseClosed();
         return;
       }

@@ -2,13 +2,18 @@
 // open field, workspace actions, the dev server pill and the theme toggle. On phones the actions
 // and the theme move into a menu behind a `…` button.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useValue } from "../lib/react";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import { Icon } from "../ui/icons";
-import { workspaceName } from "../workspace/hint";
+import { workspaceHintsRevision, workspaceName } from "../workspace/hint";
 import type { WorkspaceSession } from "../workspace/session";
 import { ui } from "./copy";
-import { COMMAND, STATUS_SLOT, type Command } from "../workspace/session/slots";
+import { COMMAND, STATUS_SLOT, type Command, type StatusEntry } from "../workspace/session/slots";
 import { colorScheme, setColorScheme, type ColorScheme } from "../ui/theme";
+
+const EMPTY_COMMANDS: Subscribable<readonly (Command & { readonly id: string })[]> = createSubscribable([]);
+const EMPTY_STATUS: Subscribable<readonly StatusEntry[]> = createSubscribable([]);
+const ZERO_BADGE: Subscribable<number> = createSubscribable(0);
 
 /** Workspace actions, in title bar order. */
 const ACTIONS = [COMMAND.share, COMMAND.download] as const;
@@ -20,24 +25,23 @@ const MENU_ACTIONS: readonly string[] = (EDITOR_ACTIONS as readonly string[]).co
   ACTIONS,
 );
 
-/** A registered command with the id it was registered under, and its badge count right now. */
+/** A registered command with the id it was registered under. */
 interface Listed {
   readonly id: string;
   readonly command: Command;
-  readonly badge: number;
 }
 
-/** The registered commands among `ids`, in order. Reads their badges, so a reader tracks them. */
+/** The registered commands among `ids`, in order. */
 function listCommands(session: WorkspaceSession | undefined, ids: readonly string[]): Listed[] {
   if (!session) return [];
   return ids.flatMap((id) => {
     const command = session.commands.get(id);
-    return command ? [{ id, command, badge: command.badge?.() ?? 0 }] : [];
+    return command ? [{ id, command }] : [];
   });
 }
 
 function ThemeOption(props: { scheme: ColorScheme; label: string }) {
-  const scheme = useValue(colorScheme);
+  const scheme = useSubscribable(colorScheme);
   return (
     <button
       type="button"
@@ -62,7 +66,8 @@ export function ThemeToggle() {
 }
 
 function DevServerPill(props: { session: WorkspaceSession }) {
-  const server = useValue(() => props.session.status.get(STATUS_SLOT.devServer));
+  useSubscribable(props.session.status.items);
+  const server = props.session.status.get(STATUS_SLOT.devServer);
   if (!server) return null;
   const action = server.action;
   return (
@@ -95,8 +100,11 @@ function DevServerPill(props: { session: WorkspaceSession }) {
 function PhoneMenu(props: { session: WorkspaceSession | undefined }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const commands = useValue(() => listCommands(props.session, MENU_ACTIONS));
-  const badged = commands.some((item) => item.badge > 0);
+  useSubscribable(props.session?.commands.list ?? EMPTY_COMMANDS);
+  const commands = listCommands(props.session, MENU_ACTIONS);
+  const saveAllBadge = useSubscribable(props.session?.commands.get(COMMAND.saveAll)?.badge ?? ZERO_BADGE);
+  const badges = commands.map(({ command }) => (command.badge ? command.badge.getSnapshot() : 0));
+  const badged = saveAllBadge > 0 || badges.some((count) => count > 0);
 
   function close(): void {
     setOpen(false);
@@ -133,22 +141,25 @@ function PhoneMenu(props: { session: WorkspaceSession | undefined }) {
         <>
           <div className="wb-scrim" aria-hidden="true" onClick={close} />
           <div className="wb-menu-panel" role="menu" aria-label={ui.workbench.menu}>
-            {commands.map(({ id, command, badge }) => (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="wb-menu-item"
-                onClick={() => {
-                  setOpen(false);
-                  command.run();
-                }}
-              >
-                {command.icon ? <Icon name={command.icon} /> : null}
-                <span>{command.label}</span>
-                {badge > 0 ? <span className="wb-menu-badge">{badge}</span> : null}
-              </button>
-            ))}
+            {commands.map(({ id, command }, index) => {
+              const badge = badges[index] ?? 0;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitem"
+                  className="wb-menu-item"
+                  onClick={() => {
+                    setOpen(false);
+                    command.run();
+                  }}
+                >
+                  {command.icon ? <Icon name={command.icon} /> : null}
+                  <span>{command.label}</span>
+                  {badge > 0 ? <span className="wb-menu-badge">{badge}</span> : null}
+                </button>
+              );
+            })}
             <div className="wb-menu-theme">
               <span>{ui.workbench.theme}</span>
               <ThemeToggle />
@@ -207,14 +218,15 @@ export interface TitleBarProps {
 
 export function TitleBar(props: TitleBarProps) {
   const { session } = props;
-  const { switcher, quickOpen, branch, actions } = useValue(() => ({
-    switcher: session?.commands.get(COMMAND.switchWorkspace),
-    quickOpen: session?.commands.get(COMMAND.quickOpen),
-    branch: session?.status.get(STATUS_SLOT.branch),
-    actions: listCommands(session, ACTIONS),
-  }));
+  useSubscribable(session?.commands.list ?? EMPTY_COMMANDS);
+  useSubscribable(session?.status.items ?? EMPTY_STATUS);
+  useSubscribable(workspaceHintsRevision);
+  const switcher = session?.commands.get(COMMAND.switchWorkspace);
+  const quickOpen = session?.commands.get(COMMAND.quickOpen);
+  const branch = session?.status.get(STATUS_SLOT.branch);
+  const actions = listCommands(session, ACTIONS);
   // Reactive so opening an existing workspace immediately replaces its random id once hydrated.
-  const name = useValue(() => workspaceName(props.workspaceId));
+  const name = workspaceName(props.workspaceId);
 
   return (
     <header className="wb-titlebar">

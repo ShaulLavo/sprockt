@@ -7,15 +7,17 @@
 // conflict instead of being overwritten. A buffer that already has a conflict, whose file was
 // deleted, or that was pushed aside by a move is left alone: those wait for the person to choose.
 
+import type { Subscribable } from "@shaulavo/workbench/core";
+
 /** How long after the last edit autosave waits, in milliseconds. */
 export const AUTOSAVE_DELAY = 1000;
 
 /** What autosave reads of a buffer to decide whether it may write it. */
 export interface AutosaveBuffer {
   readonly path: string;
-  dirty(): boolean;
-  conflict(): unknown;
-  missing(): boolean;
+  readonly dirty: Subscribable<boolean>;
+  readonly conflict: Subscribable<unknown>;
+  readonly missing: Subscribable<boolean>;
 }
 
 export interface AutosaveBuffers {
@@ -62,9 +64,9 @@ const browserTimers: AutosaveTimers = {
  * written again behind the person's back: they save it on purpose if they want it back.
  */
 export function autosavable(buffer: AutosaveBuffer, isDetached: (path: string) => boolean): boolean {
-  if (!buffer.dirty()) return false;
-  if (buffer.conflict() !== undefined) return false;
-  if (buffer.missing()) return false;
+  if (!buffer.dirty.getSnapshot()) return false;
+  if (buffer.conflict.getSnapshot() !== undefined) return false;
+  if (buffer.missing.getSnapshot()) return false;
   return !isDetached(buffer.path);
 }
 

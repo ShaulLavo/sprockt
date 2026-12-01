@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createEffect, createRoot } from "../lib/reactive";
 import { parseMeta, serializeMeta } from "./metadata";
 import { createWorkspaceMeta, updateWorkspaceMetaName } from "./workspace-meta";
 import {
@@ -13,6 +12,7 @@ import {
   removeWorkspaceHint,
   saveWorkspaceHint,
   WORKSPACE_HINT_PREFIX,
+  workspaceHintsRevision,
   workspaceName,
 } from "./hint";
 
@@ -51,10 +51,9 @@ afterEach(() => {
 });
 
 function observeWorkspaceName(id: string): { readonly values: string[]; readonly dispose: () => void } {
-  const values: string[] = [];
-  const dispose = createRoot((stop) => {
-    createEffect(() => void values.push(workspaceName(id)));
-    return stop;
+  const values: string[] = [workspaceName(id)];
+  const dispose = workspaceHintsRevision.subscribe(() => {
+    values.push(workspaceName(id));
   });
   return { values, dispose };
 }

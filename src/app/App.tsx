@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
+import { useSubscribable } from "@shaulavo/workbench";
 import { Landing } from "../landing/Landing";
-import { useValue } from "../lib/react";
 import { currentRoute, navigate } from "../routing/router";
 import { routePath, type Route } from "../routing/routes";
 
@@ -41,7 +41,7 @@ function page(route: Route) {
 }
 
 export function App() {
-  const route = useValue(currentRoute);
+  const route = useSubscribable(currentRoute);
   // Only the lazily loaded pages wait for their code.
   if (route.kind === "landing" || route.kind === "not-found") return page(route);
   return <Suspense>{page(route)}</Suspense>;

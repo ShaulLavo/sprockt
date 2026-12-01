@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { StrokeIcon } from "@shaulavo/workbench";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StrokeIcon, useSubscribable } from "@shaulavo/workbench";
 import {
   ancestorsOf,
   baseName,
@@ -13,9 +13,8 @@ import {
 import type { EditorStore } from "../editor/store";
 import { DestinationExistsError, FolderGoneError } from "../files/errors";
 import type { UploadItem } from "../files/service";
-import { useValue } from "../lib/react";
 import { zipFilename } from "../workspace/workspace-meta";
-import { adoptUploadedWorkspaceName, workspaceName } from "../workspace/hint";
+import { adoptUploadedWorkspaceName, workspaceHintsRevision, workspaceName } from "../workspace/hint";
 import { useWorkspace, workspaceNameDeps } from "../workspace/session";
 import { createAutoOpener } from "./auto-open";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -202,19 +201,23 @@ export function Explorer(props: { readonly store: EditorStore }) {
     };
   }, [waffle]);
 
-  const activePath = useValue(store.active);
-  const writable = useValue(files.writable);
-  const projectName = useValue(() => workspaceName(workspace.id));
-  const dirtyPaths = useValue(() => {
+  const activePath = useSubscribable(store.active);
+  const writable = useSubscribable(files.writable);
+  useSubscribable(workspaceHintsRevision);
+  const projectName = workspaceName(workspace.id);
+  const tabs = useSubscribable(store.tabs);
+  const dirtyList = useSubscribable(store.buffers.dirtyPaths);
+  const dirtyPaths = useMemo(() => {
+    const dirtySet = new Set(dirtyList);
     const dirty = new Set<string>();
     const dirtyDirs = new Set<string>();
-    for (const tab of store.tabs()) {
-      if (!store.hasUnsaved(tab.path)) continue;
+    for (const tab of tabs) {
+      if (!dirtySet.has(tab.path)) continue;
       dirty.add(tab.path);
       for (const anc of ancestorsOf(tab.path)) dirtyDirs.add(anc);
     }
     return { dirty, dirtyDirs };
-  });
+  }, [tabs, dirtyList]);
 
   const stopAutoOpen = useCallback(() => {
     if (!autoOpenActiveRef.current) return;
@@ -246,7 +249,7 @@ export function Explorer(props: { readonly store: EditorStore }) {
 
   const upload = useCallback(
     async (items: readonly UploadItem[], directory: string) => {
-      if (items.length === 0 || !files.writable()) return;
+      if (items.length === 0 || !files.writable.getSnapshot()) return;
       stopAutoOpen();
       setBusy("upload");
       try {

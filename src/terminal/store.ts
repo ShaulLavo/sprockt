@@ -2,7 +2,7 @@
 // view starts its own Ghostty + bash-web session on the shared runtime and reports its handle
 // here, so other parts of the workbench (a dev-server task, an install step) can open a tab
 // and run a command in it without reaching into the terminal pane.
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { SessionState, TerminalHandle } from "./session";
 import {
   addTab,
@@ -34,7 +34,8 @@ export type TerminalWaitResult =
     };
 
 export interface TerminalStore {
-  readonly tabs: Accessor<TerminalTabs>;
+  readonly tabs: Subscribable<TerminalTabs>;
+  readonly states: Subscribable<Readonly<Record<string, SessionState>>>;
   /** The shell state of one tab; `starting` until its view reports otherwise. */
   stateOf(id: string): SessionState;
   /** Opens a tab and returns its id. */
@@ -70,8 +71,8 @@ export interface TerminalStore {
 }
 
 export function createTerminalStore(): TerminalStore {
-  const [tabs, setTabs] = createSignal<TerminalTabs>(NO_TABS);
-  const [states, setStates] = createSignal<Readonly<Record<string, SessionState>>>({});
+  const tabs = createSubscribable<TerminalTabs>(NO_TABS);
+  const states = createSubscribable<Readonly<Record<string, SessionState>>>({});
   const handles = new Map<string, TerminalHandle>();
   const failureMessages = new Map<string, string>();
   const handleWaiters = new Map<string, Set<(result: TerminalWaitResult) => void>>();
@@ -92,38 +93,39 @@ export function createTerminalStore(): TerminalStore {
     if (stopped) return "";
     counter += 1;
     const id = `t${counter}`;
-    setTabs((state) => addTab(state, id, options.title, options.placement, options.named));
+    tabs.set((state) => addTab(state, id, options.title, options.placement, options.named));
     return id;
   }
 
   return {
     tabs,
-    stateOf: (id) => states()[id] ?? "starting",
+    states,
+    stateOf: (id) => states.getSnapshot()[id] ?? "starting",
     create,
     close(id) {
       handles.delete(id);
       failureMessages.delete(id);
       resolveWaiters(id, { ok: false, reason: "closed" });
       outputListeners.delete(id);
-      setTabs((state) => closeTab(state, id));
-      setStates(({ [id]: _closed, ...rest }) => rest);
+      tabs.set((state) => closeTab(state, id));
+      states.set(({ [id]: _closed, ...rest }) => rest);
     },
-    rename: (id, title) => setTabs((state) => renameTab(state, id, title)),
-    select: (id) => setTabs((state) => selectTab(state, id)),
-    cycle: (direction) => setTabs((state) => cycleTab(state, direction)),
+    rename: (id, title) => tabs.set((state) => renameTab(state, id, title)),
+    select: (id) => tabs.set((state) => selectTab(state, id)),
+    cycle: (direction) => tabs.set((state) => cycleTab(state, direction)),
     toggleSplit() {
-      if (tabs().split) setTabs(unsplit);
+      if (tabs.getSnapshot().split) tabs.set(unsplit);
       else create({ placement: "split" });
     },
     handle: (id) => handles.get(id),
     waitForHandle(id, signal) {
-      const currentState = states()[id] ?? "starting";
+      const currentState = states.getSnapshot()[id] ?? "starting";
       const existing = handles.get(id);
       if (existing && currentState !== "exited" && currentState !== "failed") {
         return Promise.resolve({ ok: true, handle: existing });
       }
       if (signal?.aborted) return Promise.resolve({ ok: false, reason: "aborted" });
-      if (stopped || !tabs().tabs.some((tab) => tab.id === id)) {
+      if (stopped || !tabs.getSnapshot().tabs.some((tab) => tab.id === id)) {
         return Promise.resolve({ ok: false, reason: "closed" });
       }
       if (currentState === "failed") {
@@ -185,8 +187,8 @@ export function createTerminalStore(): TerminalStore {
       failureMessages.clear();
       outputListeners.clear();
       // Unmounting the views aborts shells that are still starting and frees their screens.
-      setTabs(NO_TABS);
-      setStates({});
+      tabs.set(NO_TABS);
+      states.set({});
       await Promise.allSettled(running);
     },
     attach(id, handle) {
@@ -206,18 +208,18 @@ export function createTerminalStore(): TerminalStore {
       if (state === "failed") {
         if (detail) failureMessages.set(id, detail);
         handles.delete(id);
-        setStates((current) => ({ ...current, [id]: state }));
+        states.set((current) => ({ ...current, [id]: state }));
         resolveWaiters(id, { ok: false, reason: "failed", message: detail });
         return;
       }
       if (state === "exited") {
         handles.delete(id);
-        setStates((current) => ({ ...current, [id]: state }));
+        states.set((current) => ({ ...current, [id]: state }));
         resolveWaiters(id, { ok: false, reason: "exited" });
         return;
       }
-      setStates((current) => ({ ...current, [id]: state }));
+      states.set((current) => ({ ...current, [id]: state }));
     },
-    setShellTitle: (id, title) => setTabs((state) => shellTitle(state, id, title)),
+    setShellTitle: (id, title) => tabs.set((state) => shellTitle(state, id, title)),
   };
 }

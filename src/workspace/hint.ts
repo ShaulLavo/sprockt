@@ -9,7 +9,7 @@ import {
   serializeMeta,
   type WorkspaceMeta,
 } from "./metadata";
-import { createSignal } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import {
   deriveUploadFolderName,
   isPlaceholderWorkspaceName,
@@ -20,7 +20,9 @@ import {
 export const WORKSPACE_HINT_PREFIX = "sprockt:ws-meta:";
 export const WORKSPACE_PENDING_NAME_PREFIX = "sprockt:ws-pending-name:";
 
-const [hintRevision, setHintRevision] = createSignal(0);
+const hintRevision = createSubscribable(0);
+/** Increments whenever any workspace hint in this browser changes. */
+export const workspaceHintsRevision: Subscribable<number> = hintRevision;
 const writerSettledListeners = new Set<() => void>();
 
 /** Subscribes to notifications that a same-tab workspace writer finished closing its storage lock. */
@@ -50,7 +52,7 @@ const fallbackHints = new Map<string, WorkspaceMeta>();
 const fallbackPendingNames = new Map<string, string>();
 
 function bumpHints(): void {
-  setHintRevision((value) => value + 1);
+  hintRevision.set((value) => value + 1);
 }
 
 function readPendingWorkspaceName(id: string): string | undefined {
@@ -114,7 +116,6 @@ if (typeof window !== "undefined") {
 
 /** The name to show for a workspace: the one it was given, or its id when this browser has none. */
 export function workspaceName(id: string): string {
-  hintRevision();
   return readWorkspaceHint(id)?.name ?? id;
 }
 

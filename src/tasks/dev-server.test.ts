@@ -120,7 +120,7 @@ describe("createDevServer terminal lifecycle", () => {
     expect(started).toBe(true);
     await tick();
 
-    const devTab = host.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const devTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(devTab).toBeDefined();
     if (!devTab) return;
 
@@ -128,9 +128,9 @@ describe("createDevServer terminal lifecycle", () => {
     host.terminals.setState(devTab.id, "failed", "Shell WASM fetch failed");
     await tick(30);
 
-    expect(server.status()).toBe("stopped");
-    expect(server.ended()).toBe(true);
-    expect(server.output()).toContain("Shell WASM fetch failed");
+    expect(server.status.getSnapshot()).toBe("stopped");
+    expect(server.ended.getSnapshot()).toBe(true);
+    expect(server.output.getSnapshot()).toContain("Shell WASM fetch failed");
   });
 
   test("anchors submitted commands to host.shell.cwd and replaces an exited dev terminal on retry", async () => {
@@ -146,7 +146,7 @@ describe("createDevServer terminal lifecycle", () => {
 
     await server.start();
     await tick();
-    const firstTab = host.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const firstTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(firstTab).toBeDefined();
     if (!firstTab) return;
 
@@ -170,7 +170,7 @@ describe("createDevServer terminal lifecycle", () => {
     // Starting again must create a fresh dev terminal rather than reusing the exited one.
     await server.start();
     await tick();
-    const devTabs = host.terminals.tabs().tabs.filter((tab) => tab.title === "dev");
+    const devTabs = host.terminals.tabs.getSnapshot().tabs.filter((tab) => tab.title === "dev");
     expect(devTabs.length).toBe(2);
     const secondTab = devTabs[1];
     expect(secondTab?.id).not.toBe(firstTab.id);
@@ -216,8 +216,8 @@ describe("createDevServer terminal lifecycle", () => {
 
     // Default target is apps/web:dev (Vite); tab 2 even had an older local Web selection before
     // tab 1 started apps/api:dev — takeover must still adopt API for subsequent Stop -> Start.
-    expect(first.defaultTargetId()).toBe("apps/web:dev");
-    expect(second.defaultTargetId()).toBe("apps/web:dev");
+    expect(first.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
+    expect(second.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
     second.selectTarget("apps/web:dev");
     first.selectTarget("apps/api:dev");
 
@@ -228,7 +228,7 @@ describe("createDevServer terminal lifecycle", () => {
 
     await first.start();
     await tick();
-    const firstTab = firstHost.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const firstTab = firstHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(firstTab).toBeDefined();
     if (!firstTab) return;
     firstHost.terminals.attach(
@@ -242,15 +242,15 @@ describe("createDevServer terminal lifecycle", () => {
     await tick(25);
 
     expect(submittedFirst).toEqual(["(cd /workspace && (cd apps/api && bun run dev))"]);
-    expect(second.remoteTargetId()).toBe("apps/api:dev");
-    expect(second.remotePorts()).toEqual([3102]);
+    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:dev");
+    expect(second.remotePorts.getSnapshot()).toEqual([3102]);
 
     // Closing tab 1 hands the lease to tab 2, which must restart apps/api:dev, not apps/web:dev.
     firstFinish.resolve();
     await first.dispose();
     await tick(25);
 
-    const secondTab = secondHost.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(secondTab).toBeDefined();
     if (!secondTab) return;
     let activeSecondFinish = secondFinish;
@@ -263,17 +263,17 @@ describe("createDevServer terminal lifecycle", () => {
     );
     await tick(25);
 
-    expect(second.owned()).toBe(true);
-    expect(second.runningTargetId()).toBe("apps/api:dev");
-    expect(second.selectedTargetId()).toBe("apps/api:dev");
+    expect(second.owned.getSnapshot()).toBe(true);
+    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:dev");
+    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:dev");
     expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/api && bun run dev))"]);
 
     // Stopping and starting again in the successor tab preserves the inherited API app.
     second.stop();
     activeSecondFinish.resolve();
     await tick(25);
-    expect(second.runningTargetId()).toBeUndefined();
-    expect(second.selectedTargetId()).toBe("apps/api:dev");
+    expect(second.runningTargetId.getSnapshot()).toBeUndefined();
+    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:dev");
 
     const thirdFinish = Promise.withResolvers<void>();
     activeSecondFinish = thirdFinish;
@@ -283,7 +283,7 @@ describe("createDevServer terminal lifecycle", () => {
       "(cd /workspace && (cd apps/api && bun run dev))",
       "(cd /workspace && (cd apps/api && bun run dev))",
     ]);
-    expect(second.runningTargetId()).toBe("apps/api:dev");
+    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:dev");
     second.stop();
     thirdFinish.resolve();
   });
@@ -318,7 +318,7 @@ describe("createDevServer terminal lifecycle", () => {
     const firstFinish = Promise.withResolvers<void>();
     await first.start();
     await tick();
-    const firstTab = firstHost.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const firstTab = firstHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     if (!firstTab) throw new Error("missing first dev tab");
     firstHost.terminals.attach(
       firstTab.id,
@@ -326,7 +326,7 @@ describe("createDevServer terminal lifecycle", () => {
     );
     firstHost.listen([3102]);
     await tick(25);
-    expect(second.remoteTargetId()).toBe("apps/api:dev");
+    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:dev");
 
     // Gate Tab 2's takeover lookup so we can cancel it before it resolves.
     const takeoverListGate = Promise.withResolvers<void>();
@@ -357,7 +357,7 @@ describe("createDevServer terminal lifecycle", () => {
 
     const submittedSecond: string[] = [];
     const secondFinish = Promise.withResolvers<void>();
-    const secondTab = secondHost.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(secondTab).toBeDefined();
     if (!secondTab) return;
     secondHost.terminals.attach(
@@ -369,8 +369,8 @@ describe("createDevServer terminal lifecycle", () => {
     );
     await tick(25);
 
-    expect(second.selectedTargetId()).toBe("apps/web:dev");
-    expect(second.runningTargetId()).toBe("apps/web:dev");
+    expect(second.selectedTargetId.getSnapshot()).toBe("apps/web:dev");
+    expect(second.runningTargetId.getSnapshot()).toBe("apps/web:dev");
     expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/web && bun run dev))"]);
     second.stop();
     secondFinish.resolve();
@@ -395,20 +395,20 @@ describe("createDevServer terminal lifecycle", () => {
     const server = createDevServer(host);
     servers.push(server);
     await tick();
-    expect(server.defaultTargetId()).toBe("apps/api:dev");
+    expect(server.defaultTargetId.getSnapshot()).toBe("apps/api:dev");
 
     // Default start (selectedTargetId remains undefined) runs API.
     const finish = Promise.withResolvers<void>();
     await server.start();
     await tick();
-    const devTab = host.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const devTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     if (!devTab) throw new Error("missing dev tab");
     host.terminals.attach(
       devTab.id,
       makeFakeHandle(async () => finish.promise),
     );
     await tick();
-    expect(server.runningTargetId()).toBe("apps/api:dev");
+    expect(server.runningTargetId.getSnapshot()).toBe("apps/api:dev");
 
     // Background edit promotes Web to Vite -> defaultTargetId changes, runningTargetId stays API.
     files["apps/web/package.json"] = JSON.stringify({
@@ -419,13 +419,13 @@ describe("createDevServer terminal lifecycle", () => {
     for (const listener of changeListeners) listener({ paths: ["apps/web/package.json"] });
     await tick(25);
 
-    expect(server.defaultTargetId()).toBe("apps/web:dev");
-    expect(server.runningTargetId()).toBe("apps/api:dev");
+    expect(server.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
+    expect(server.runningTargetId.getSnapshot()).toBe("apps/api:dev");
 
     server.stop();
     finish.resolve();
     await tick();
-    expect(server.runningTargetId()).toBeUndefined();
+    expect(server.runningTargetId.getSnapshot()).toBeUndefined();
   });
 
   test("does not submit a dev command if Stop runs after handle attaches and before continuation resumes", async () => {
@@ -438,7 +438,7 @@ describe("createDevServer terminal lifecycle", () => {
     const submitted: string[] = [];
     await server.start();
     await tick();
-    const devTab = host.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const devTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(devTab).toBeDefined();
     if (!devTab) return;
 
@@ -453,7 +453,7 @@ describe("createDevServer terminal lifecycle", () => {
     await tick(25);
 
     expect(submitted).toEqual([]);
-    expect(server.status()).toBe("stopped");
+    expect(server.status.getSnapshot()).toBe("stopped");
   });
 
   test("preserves selected app on takeover even when owner closes during terminal startup", async () => {
@@ -486,14 +486,14 @@ describe("createDevServer terminal lifecycle", () => {
     await tick(20);
 
     // Owner is still waiting for its terminal handle (never attached), yet follower already knows the target.
-    expect(second.remoteTargetId()).toBe("apps/api:start");
+    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:start");
 
     await first.dispose();
     await tick(25);
 
     const submittedSecond: string[] = [];
     const secondFinish = Promise.withResolvers<void>();
-    const secondTab = secondHost.terminals.tabs().tabs.find((tab) => tab.title === "dev");
+    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
     expect(secondTab).toBeDefined();
     if (!secondTab) return;
     secondHost.terminals.attach(
@@ -506,8 +506,8 @@ describe("createDevServer terminal lifecycle", () => {
     await tick(25);
 
     expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/api && bun run start))"]);
-    expect(second.runningTargetId()).toBe("apps/api:start");
-    expect(second.selectedTargetId()).toBe("apps/api:start");
+    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:start");
+    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:start");
     second.stop();
     secondFinish.resolve();
   });

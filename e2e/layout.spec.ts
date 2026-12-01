@@ -244,7 +244,7 @@ test("losing the workspace to another tab stops this tab's shells and runtime", 
   await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.runtime.disposed)).toBe(true);
   const left = await page.evaluate(() => {
     const terminals = globalThis.sprockt?.workspace?.terminals;
-    return { tabs: terminals?.tabs().tabs.length, handle: terminals?.handle("t1") === undefined };
+    return { tabs: terminals?.tabs.getSnapshot().tabs.length, handle: terminals?.handle("t1") === undefined };
   });
   expect(left).toEqual({ tabs: 0, handle: true });
 });

@@ -7,9 +7,9 @@
 import jetbrainsMonoLatinUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import schibstedLatinUrl from "@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2?url";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useSubscribable } from "@shaulavo/workbench";
 import { navigate } from "../routing/router";
 import { routePath, type Route } from "../routing/routes";
-import { useValue } from "../lib/react";
 import {
   BLANK_TEMPLATE_SUMMARY,
   STARTER_TEMPLATE_SUMMARIES,
@@ -128,7 +128,7 @@ function Muted(props: { readonly lead: string; readonly rest: string }) {
 }
 
 export function Landing() {
-  const scheme = useValue(colorScheme);
+  const scheme = useSubscribable(colorScheme);
   const [repoInput, setRepoInput] = useState("");
   const [repoError, setRepoError] = useState<string | undefined>();
   const [creatingTemplate, setCreatingTemplate] = useState<TemplateId | undefined>();
@@ -186,7 +186,7 @@ export function Landing() {
     const host = heroBackdropRef.current;
     if (!host) return;
     const ctrl = mountGrainGradient(host, {
-      scheme: colorScheme(),
+      scheme: colorScheme.getSnapshot(),
       seed: 11,
       onAnimatedChange: setHeroFxAnimated,
     });

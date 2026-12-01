@@ -1,17 +1,16 @@
 // Adapts Sprockt's Waffle + bash-web TerminalStore and CSS light-dark() tokens onto
 // @shaulavo/workbench/core's TerminalAdapter and @shaulavo/workbench/terminal's TerminalThemeInput.
 import { BrowserSession } from "bash-web/session";
-import type {
-  Subscribable,
-  TerminalAdapter,
-  TerminalAttachment,
-  TerminalSessionInfo,
-  TerminalSessionStatus,
+import {
+  type Subscribable,
+  type TerminalAdapter,
+  type TerminalAttachment,
+  type TerminalSessionInfo,
+  type TerminalSessionStatus,
 } from "@shaulavo/workbench/core";
 import type { TerminalThemeInput } from "@shaulavo/workbench/terminal";
 import { parseCssColor, type RgbColor } from "@shaulavo/workbench/tokens";
 import type { Terminal } from "ghostty-webgpu";
-import { createEffect, createRoot, type Accessor } from "../lib/reactive";
 import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import type { WorkspaceSession } from "../workspace/session";
 import type { SessionState, TerminalHandle, TerminalSize } from "./session";
@@ -39,48 +38,55 @@ const FONT_FAMILY =
   '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 const FALLBACK_BLACK: RgbColor = { r: 0, g: 0, b: 0 };
 
-export function createReactiveSubscribable<T>(
-  read: () => T,
-  equals: (a: T, b: T) => boolean = Object.is,
-): Subscribable<T> {
-  let snapshot = read();
-  // Track the last notified value separately from `snapshot`: synchronous `getSnapshot()` reads
-  // (for example when a sibling subscribable notifies first inside `flushEffects()`) must never
-  // advance the notification baseline and swallow `useSyncExternalStore` updates.
+function combineSubscribables<TLeft, TRight, TOut>(
+  left: Subscribable<TLeft>,
+  right: Subscribable<TRight>,
+  project: (a: TLeft, b: TRight) => TOut,
+  equals: (a: TOut, b: TOut) => boolean = Object.is,
+): Subscribable<TOut> {
+  let lastLeft = left.getSnapshot();
+  let lastRight = right.getSnapshot();
+  let snapshot = project(lastLeft, lastRight);
   let lastNotified = snapshot;
   const listeners = new Set<() => void>();
-  let stopEffect: (() => void) | undefined;
+  let stopLeft: (() => void) | undefined;
+  let stopRight: (() => void) | undefined;
 
-  function ensureRunning(): void {
-    if (stopEffect) return;
-    lastNotified = snapshot;
-    stopEffect = createRoot((dispose) => {
-      createEffect(() => {
-        const next = read();
-        if (!equals(snapshot, next)) snapshot = next;
-        if (equals(lastNotified, snapshot)) return;
-        lastNotified = snapshot;
-        for (const listener of Array.from(listeners)) listener();
-      });
-      return dispose;
-    });
-  }
+  const recompute = (): TOut => {
+    const nextLeft = left.getSnapshot();
+    const nextRight = right.getSnapshot();
+    if (Object.is(nextLeft, lastLeft) && Object.is(nextRight, lastRight)) return snapshot;
+    lastLeft = nextLeft;
+    lastRight = nextRight;
+    const candidate = project(nextLeft, nextRight);
+    if (!equals(snapshot, candidate)) snapshot = candidate;
+    return snapshot;
+  };
+
+  const notify = (): void => {
+    const next = recompute();
+    if (equals(lastNotified, next)) return;
+    lastNotified = next;
+    for (const listener of Array.from(listeners)) {
+      if (listeners.has(listener)) listener();
+    }
+  };
 
   return {
-    getSnapshot() {
-      const next = read();
-      if (!equals(snapshot, next)) snapshot = next;
-      return snapshot;
-    },
+    getSnapshot: recompute,
     subscribe(listener) {
       listeners.add(listener);
-      ensureRunning();
+      if (listeners.size === 1) {
+        lastNotified = recompute();
+        stopLeft = left.subscribe(notify);
+        stopRight = Object.is(right, left) ? undefined : right.subscribe(notify);
+      }
       return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0 && stopEffect) {
-          stopEffect();
-          stopEffect = undefined;
-        }
+        if (!listeners.delete(listener) || listeners.size > 0) return;
+        stopLeft?.();
+        stopRight?.();
+        stopLeft = undefined;
+        stopRight = undefined;
       };
     },
   };
@@ -145,55 +151,12 @@ export function readSprocktTerminalTheme(scheme: "light" | "dark"): TerminalThem
 }
 
 export function createSprocktTerminalThemeSubscribable(
-  scheme: Accessor<"light" | "dark">,
+  scheme: Subscribable<"light" | "dark">,
 ): Subscribable<TerminalThemeInput> {
-  let lastScheme = scheme();
-  let lastNotifiedScheme = lastScheme;
-  let cached = readSprocktTerminalTheme(lastScheme);
-  const listeners = new Set<() => void>();
-  let stopEffect: (() => void) | undefined;
-
-  function syncTheme(): void {
-    const nextScheme = scheme();
-    if (nextScheme !== lastScheme) {
-      lastScheme = nextScheme;
-      cached = readSprocktTerminalTheme(nextScheme);
-    }
-    if (nextScheme === lastNotifiedScheme) return;
-    lastNotifiedScheme = nextScheme;
-    for (const listener of Array.from(listeners)) listener();
-  }
-
-  return {
-    getSnapshot() {
-      const currentScheme = scheme();
-      if (currentScheme !== lastScheme) {
-        lastScheme = currentScheme;
-        cached = readSprocktTerminalTheme(currentScheme);
-      }
-      return cached;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      if (!stopEffect) {
-        lastNotifiedScheme = lastScheme;
-        stopEffect = createRoot((dispose) => {
-          createEffect(() => {
-            scheme();
-            syncTheme();
-          });
-          return dispose;
-        });
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0 && stopEffect) {
-          stopEffect();
-          stopEffect = undefined;
-        }
-      };
-    },
-  };
+  // Workbench 0.1.24's createDerivedSubscribable skips subsequent subscribers on the same update
+  // (fixed in 0.1.25, adopted in Slice 4d). Derive via combineSubscribables so every mounted
+  // terminal receives palette updates.
+  return combineSubscribables(scheme, scheme, readSprocktTerminalTheme);
 }
 
 interface AttachedSessionRecord {
@@ -257,21 +220,33 @@ export function createWaffleTerminalBridge(
     return true;
   }
 
-  const sessions = createReactiveSubscribable<readonly TerminalSessionInfo[]>(() => {
-    const { tabs } = terminals.tabs();
-    return tabs.map((tab) => ({
-      id: tab.id,
-      title: tab.title,
-      status: mapSessionStatus(terminals.stateOf(tab.id)),
-    }));
-  }, sameSessions);
+  const sessions = combineSubscribables(
+    terminals.tabs,
+    terminals.states,
+    ({ tabs }, stateMap): readonly TerminalSessionInfo[] =>
+      tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title,
+        status: mapSessionStatus(stateMap[tab.id] ?? "starting"),
+      })),
+    sameSessions,
+  );
 
-  const activeId = createReactiveSubscribable<string | undefined>(() => terminals.tabs().focused);
-  const splitId = createReactiveSubscribable<string | undefined>(() => terminals.tabs().split);
-  const splitPair = createReactiveSubscribable<readonly [string, string] | undefined>(() => {
-    const { active, split } = terminals.tabs();
-    return active && split ? [active, split] : undefined;
-  }, sameSplitPair);
+  // Workbench 0.1.24's createDerivedSubscribable drops notifications when a sibling listener reads
+  // getSnapshot() during the same flush (fixed in 0.1.25, adopted in Slice 4d). Derive via
+  // combineSubscribables so sibling reads stay isolated until the 0.1.26 upgrade.
+  const activeId = combineSubscribables(terminals.tabs, terminals.tabs, (state) => state.focused);
+  const splitId = combineSubscribables(terminals.tabs, terminals.tabs, (state) => state.split);
+  const splitPair = combineSubscribables<
+    ReturnType<typeof terminals.tabs.getSnapshot>,
+    ReturnType<typeof terminals.tabs.getSnapshot>,
+    readonly [string, string] | undefined
+  >(
+    terminals.tabs,
+    terminals.tabs,
+    ({ active, split }) => (active && split ? [active, split] : undefined),
+    sameSplitPair,
+  );
 
   const adapter: TerminalAdapter = {
     sessions,

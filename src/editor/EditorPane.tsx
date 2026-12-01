@@ -1,10 +1,10 @@
 // The editor slot of the workbench: tabs, the path of the open file, a conflict bar when the file
 // changed under unsaved edits, the editor itself, project search beside it, and quick open.
+import { createDerivedSubscribable, createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import { detectPlatform, registerHotkey, type HotkeyRegistry } from "@shaulavo/hotkeys";
 import type { Editor } from "@singapore-editor/core/editor";
-import { Fragment, useCallback, useEffect, useRef, type RefObject } from "react";
-import { useScope, useValue } from "../lib/react";
-import { createEffect, createMemo, onCleanup, type Accessor } from "../lib/reactive";
+import { Fragment, useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import type { PaletteCommand } from "../search/commands";
 import { QuickOpen } from "../search/QuickOpen";
 import { COMMAND, type Commands } from "../workspace/session/slots";
@@ -37,7 +37,7 @@ function Crumbs(props: { path: string | undefined }) {
 }
 
 function ConflictBar(props: { store: EditorStore }) {
-  const conflict = useValue(props.store.conflict);
+  const conflict = useSubscribable(props.store.conflict);
   if (!conflict) return null;
   const keepMine = () =>
     void props.store.keepMine().catch((error: unknown) => console.error("Saving failed", error));
@@ -80,12 +80,12 @@ function useEditorShortcuts(
     const save = () => void store.save().catch(reportSaveError);
     const mac = detectPlatform() === "mac";
     const cycleTab = (delta: 1 | -1) => {
-      const next = adjacentTab(store.tabs(), store.active(), delta);
+      const next = adjacentTab(store.tabs.getSnapshot(), store.active.getSnapshot(), delta);
       if (next) store.open(next.path, { preview: next.preview, focus: true });
     };
     const closeActiveTab = () => {
-      if (store.pendingClose() !== undefined) return;
-      const active = store.active();
+      if (store.pendingClose.getSnapshot() !== undefined) return;
+      const active = store.active.getSnapshot();
       if (active) store.requestClose([active]);
     };
     const registrations = [
@@ -118,7 +118,7 @@ function useEditorShortcuts(
   // Closing or reloading the page with unsaved edits asks first; the text is kept and autosaved.
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (store.buffers.dirtyPaths().length === 0) return;
+      if (store.buffers.dirtyPaths.getSnapshot().length === 0) return;
       void store.pageHidden();
       event.preventDefault();
     };
@@ -147,11 +147,9 @@ function useAutosaveTriggers(store: EditorStore) {
   }, [store]);
 }
 
-/** Save, Save all and the autosave switch: in the phone menu, and in quick open. Needs a scope. */
-function createSaveCommands(store: EditorStore, registry: Commands): Accessor<readonly PaletteCommand[]> {
+function buildSaveCommands(store: EditorStore, autosave: boolean): readonly PaletteCommand[] {
   const mac = detectPlatform() === "mac";
-  const unsavedCount = () => store.buffers.dirtyPaths().length;
-  const commands = createMemo((): PaletteCommand[] => [
+  return [
     {
       id: COMMAND.save,
       label: EDITOR_COPY.save,
@@ -165,24 +163,85 @@ function createSaveCommands(store: EditorStore, registry: Commands): Accessor<re
     },
     {
       id: COMMAND.autosave,
-      label: store.autosave() ? EDITOR_COPY.autosaveOff : EDITOR_COPY.autosaveOn,
-      run: () => store.setAutosave(!store.autosave()),
+      label: autosave ? EDITOR_COPY.autosaveOff : EDITOR_COPY.autosaveOn,
+      run: () => store.setAutosave(!store.autosave.getSnapshot()),
     },
-  ]);
-  createEffect(() => {
-    for (const command of commands()) {
-      const icon = command.id === COMMAND.autosave ? "auto" : "save";
-      // With autosave off, the phone menu's dot says there is something to save.
-      const badge =
-        command.id === COMMAND.saveAll ? () => (store.autosave() ? 0 : unsavedCount()) : undefined;
-      onCleanup(registry.register(command.id, { ...command, icon, badge }));
-    }
-  });
-  return commands;
+  ];
 }
 
-const EMPTY_COMMANDS: Accessor<readonly PaletteCommand[]> = () => [];
-const EMPTY_RECENT: Accessor<readonly string[]> = () => [];
+function buildPaletteCommands(store: EditorStore, registry: Commands): readonly PaletteCommand[] {
+  const saveCommands = buildSaveCommands(store, store.autosave.getSnapshot());
+  const registered = registry
+    .all()
+    .filter(
+      (cmd) =>
+        cmd.id !== COMMAND.quickOpen &&
+        cmd.id !== COMMAND.save &&
+        cmd.id !== COMMAND.saveAll &&
+        cmd.id !== COMMAND.autosave,
+    )
+    .map((cmd): PaletteCommand => ({
+      id: cmd.id,
+      label: cmd.label,
+      shortcut: cmd.shortcut,
+      run: cmd.run,
+    }));
+  return saveCommands.concat(registered);
+}
+
+function registerSaveCommands(
+  store: EditorStore,
+  registry: Commands,
+  saveAllBadge: Subscribable<number>,
+): (() => void)[] {
+  const list = buildSaveCommands(store, store.autosave.getSnapshot());
+  return list.map((command) => {
+    const icon = command.id === COMMAND.autosave ? "auto" : "save";
+    const badge = command.id === COMMAND.saveAll ? saveAllBadge : undefined;
+    return registry.register(command.id, { ...command, icon, badge });
+  });
+}
+
+/** Registers Save, Save all and Autosave in the workspace command registry while mounted. */
+function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<readonly PaletteCommand[]> {
+  const commands = useMemo(
+    () => createSubscribable<readonly PaletteCommand[]>(buildPaletteCommands(store, registry)),
+    [store, registry],
+  );
+
+  useEffect(() => {
+    const syncPalette = () => commands.set(buildPaletteCommands(store, registry));
+    const saveAllBadge = createSubscribable(
+      store.autosave.getSnapshot() ? 0 : store.buffers.dirtyPaths.getSnapshot().length,
+    );
+    const syncBadge = () =>
+      saveAllBadge.set(store.autosave.getSnapshot() ? 0 : store.buffers.dirtyPaths.getSnapshot().length);
+
+    let unregisters: (() => void)[] = [];
+    const registerAll = () => {
+      for (const unregister of unregisters) unregister();
+      unregisters = registerSaveCommands(store, registry, saveAllBadge);
+    };
+
+    registerAll();
+    syncPalette();
+    const unsubAutosave = store.autosave.subscribe(() => {
+      syncBadge();
+      registerAll();
+      syncPalette();
+    });
+    const unsubDirty = store.buffers.dirtyPaths.subscribe(syncBadge);
+    const unsubRegistry = registry.list.subscribe(syncPalette);
+    return () => {
+      unsubAutosave();
+      unsubDirty();
+      unsubRegistry();
+      for (const unregister of unregisters) unregister();
+    };
+  }, [store, registry, commands]);
+
+  return commands;
+}
 
 export function EditorPane(props: { store: EditorStore; shortcuts: HotkeyRegistry }) {
   const { store } = props;
@@ -191,42 +250,17 @@ export function EditorPane(props: { store: EditorStore; shortcuts: HotkeyRegistr
   const editor = useRef<Editor>(undefined);
   useEditorShortcuts(store, props.shortcuts, pane, editor);
   useAutosaveTriggers(store);
-  const scope = useScope(() => {
-    const saveCommands = createSaveCommands(store, workspace.commands);
-    const paletteCommands = createMemo((): readonly PaletteCommand[] => {
-      const registered = workspace.commands
-        .all()
-        .filter(
-          (cmd) =>
-            cmd.id !== COMMAND.quickOpen &&
-            cmd.id !== COMMAND.save &&
-            cmd.id !== COMMAND.saveAll &&
-            cmd.id !== COMMAND.autosave,
-        )
-        .map((cmd): PaletteCommand => ({
-          id: cmd.id,
-          label: cmd.label,
-          shortcut: cmd.shortcut,
-          run: cmd.run,
-        }));
-      return saveCommands().concat(registered);
-    });
-    return {
-      commands: paletteCommands,
-      // Open tabs, as one list that changes only when the tabs do.
-      recent: createMemo(() => store.tabs().map((tab) => tab.path)),
-    };
-  });
-  const commands = scope?.commands ?? EMPTY_COMMANDS;
-  const recent = scope?.recent ?? EMPTY_RECENT;
+  const commands = useSaveCommands(store, workspace.commands);
+  const recent = useMemo(
+    () => createDerivedSubscribable(store.tabs, (list) => list.map((tab) => tab.path)),
+    [store.tabs],
+  );
   // A detached draft shows the path it came from.
-  const displayedName = useValue(() => {
-    const path = store.displayed();
-    return path === undefined ? undefined : originalPath(path);
-  });
-  const searchOpen = useValue(store.searchOpen);
-  const pendingClose = useValue(store.pendingClose);
-  const quickOpenSeed = useValue(store.quickOpenSeed);
+  const displayed = useSubscribable(store.displayed);
+  const displayedName = displayed === undefined ? undefined : originalPath(displayed);
+  const searchOpen = useSubscribable(store.searchOpen);
+  const pendingClose = useSubscribable(store.pendingClose);
+  const quickOpenSeed = useSubscribable(store.quickOpenSeed);
   const onEditor = useCallback((instance: Editor) => {
     editor.current = instance;
   }, []);

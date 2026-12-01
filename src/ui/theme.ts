@@ -1,7 +1,7 @@
 // Light or dark, following the system until the user picks the other one. The choice is stored
 // host-only in localStorage and applied as `data-theme` on <html>; the tokens in styles.css do
 // the rest with `light-dark()`.
-import { createSignal, type Accessor } from "../lib/reactive";
+import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ColorScheme = "light" | "dark";
@@ -43,12 +43,13 @@ function store(preference: ThemePreference): void {
 
 const systemQuery = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
 const systemNow = (): ColorScheme => (systemQuery?.matches === false ? "light" : "dark");
-const [preference, setPreference] = createSignal<ThemePreference>(readStored());
-const [system, setSystem] = createSignal<ColorScheme>(systemNow());
+const preference = createSubscribable<ThemePreference>(readStored());
+const system = createSubscribable<ColorScheme>(systemNow());
+const scheme = createSubscribable<ColorScheme>(resolveScheme(preference.getSnapshot(), system.getSnapshot()));
 
-export const themePreference: Accessor<ThemePreference> = preference;
+export const themePreference: Subscribable<ThemePreference> = preference;
 /** The scheme in effect right now, for things CSS cannot reach (the terminal's canvas). */
-export const colorScheme: Accessor<ColorScheme> = () => resolveScheme(preference(), system());
+export const colorScheme: Subscribable<ColorScheme> = scheme;
 
 function metaScheme(media: string, systemScheme: ColorScheme): ColorScheme {
   if (media.includes("light")) return "light";
@@ -75,22 +76,27 @@ function applyToDocument(next: ThemePreference, systemScheme: ColorScheme): void
 }
 
 /** The two-state toggle: show the page in `scheme`. */
-export function setColorScheme(scheme: ColorScheme): void {
-  const next = preferenceFor(scheme, system());
+export function setColorScheme(nextScheme: ColorScheme): void {
+  const currentSystem = system.getSnapshot();
+  const next = preferenceFor(nextScheme, currentSystem);
   store(next);
-  applyToDocument(next, system());
-  setPreference(next);
+  applyToDocument(next, currentSystem);
+  preference.set(next);
+  scheme.set(resolveScheme(next, currentSystem));
 }
 
 let started = false;
 
 /** Applies the stored choice and follows system changes. Call once at startup. */
 export function applyStoredTheme(): void {
-  applyToDocument(preference(), system());
+  applyToDocument(preference.getSnapshot(), system.getSnapshot());
   if (started) return;
   started = true;
   systemQuery?.addEventListener("change", () => {
-    applyToDocument(preference(), systemNow());
-    setSystem(systemNow());
+    const nextSystem = systemNow();
+    const currentPreference = preference.getSnapshot();
+    applyToDocument(currentPreference, nextSystem);
+    system.set(nextSystem);
+    scheme.set(resolveScheme(currentPreference, nextSystem));
   });
 }

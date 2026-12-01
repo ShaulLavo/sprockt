@@ -23,7 +23,7 @@ describe("createTerminalStore", () => {
     const store = createTerminalStore();
     const id = store.create({ title: "dev", named: true });
     store.setShellTitle(id, "bun run dev");
-    expect(store.tabs().tabs.find((tab) => tab.id === id)?.title).toBe("dev");
+    expect(store.tabs.getSnapshot().tabs.find((tab) => tab.id === id)?.title).toBe("dev");
   });
 
   test("waitForHandle resolves on attach and settles on close, abort, exit, or startup failure", async () => {

@@ -2,8 +2,8 @@
 // PreviewTransport and dev-server lifecycle.
 import { useEffect, useState } from "react";
 import type { PreviewServerInfo } from "@shaulavo/workbench/core";
+import { useSubscribable } from "@shaulavo/workbench";
 import { PreviewPane as WorkbenchPreviewPane, type PreviewViewportPreset } from "@shaulavo/workbench/preview";
-import { useValue } from "../../lib/react";
 import type { DevServer, WorkspaceTarget } from "../../tasks/dev-server";
 import { plainOutput } from "../../tasks/output";
 import { RESTART_LIMIT } from "../../tasks/restarting";
@@ -34,9 +34,10 @@ function viewportIcon(preset: PreviewViewportPreset) {
  */
 function TaskOutput(props: { devServer: DevServer }) {
   const { devServer } = props;
-  const output = useValue(() =>
-    devServer.status() === "starting" || devServer.ended() ? devServer.output() : "",
-  );
+  const status = useSubscribable(devServer.status);
+  const ended = useSubscribable(devServer.ended);
+  const rawOutput = useSubscribable(devServer.output);
+  const output = status === "starting" || ended ? rawOutput : "";
   if (!output) return null;
   return (
     <pre className="preview-task-output" data-testid="preview-task-output">
@@ -69,31 +70,17 @@ function formatPreviewPort(server: PreviewServerInfo, targets: readonly Workspac
 export function PreviewPane() {
   const workspace = useWorkspace();
   const { devServer, preview } = workspace;
-  const {
-    status,
-    owned,
-    ended,
-    restartHeld,
-    startable,
-    remotePorts,
-    targets,
-    defaultTargetId,
-    selectedTargetId,
-    runningTargetId,
-    remoteTargetId,
-  } = useValue(() => ({
-    status: devServer.status(),
-    owned: devServer.owned(),
-    ended: devServer.ended(),
-    restartHeld: devServer.restartHeld(),
-    startable: devServer.startable(),
-    remotePorts: devServer.remotePorts(),
-    targets: devServer.targets(),
-    defaultTargetId: devServer.defaultTargetId(),
-    selectedTargetId: devServer.selectedTargetId(),
-    runningTargetId: devServer.runningTargetId(),
-    remoteTargetId: devServer.remoteTargetId(),
-  }));
+  const status = useSubscribable(devServer.status);
+  const owned = useSubscribable(devServer.owned);
+  const ended = useSubscribable(devServer.ended);
+  const restartHeld = useSubscribable(devServer.restartHeld);
+  const startable = useSubscribable(devServer.startable);
+  const remotePorts = useSubscribable(devServer.remotePorts);
+  const targets = useSubscribable(devServer.targets);
+  const defaultTargetId = useSubscribable(devServer.defaultTargetId);
+  const selectedTargetId = useSubscribable(devServer.selectedTargetId);
+  const runningTargetId = useSubscribable(devServer.runningTargetId);
+  const remoteTargetId = useSubscribable(devServer.remoteTargetId);
 
   const [mounted, setMounted] = useState<{
     preview: typeof preview;
@@ -125,13 +112,13 @@ export function PreviewPane() {
   useEffect(() => () => workspace.status.set(STATUS_SLOT.devServer, undefined), [workspace]);
 
   async function toggleDevServer(): Promise<void> {
-    if (devServer.status() !== "stopped") return devServer.stop();
+    if (devServer.status.getSnapshot() !== "stopped") return devServer.stop();
     setNoScript(!(await devServer.start()));
   }
 
   function handleTargetChange(nextId: string): void {
     devServer.selectTarget(nextId || undefined);
-    if (devServer.status() !== "stopped" && devServer.owned()) {
+    if (devServer.status.getSnapshot() !== "stopped" && devServer.owned.getSnapshot()) {
       devServer.stop();
       void devServer.start();
     }

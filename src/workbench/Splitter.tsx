@@ -1,8 +1,7 @@
 // Resize handle between panes backed by `@shaulavo/workbench`'s WAI-ARIA `Splitter`.
 import { useRef } from "react";
 import { DRAG_THRESHOLD_PX, type GlobalPaneGeometry, type Space } from "@shaulavo/workbench/core";
-import { Splitter as WorkbenchSplitter, type SplitterChangeMeta } from "@shaulavo/workbench";
-import { useValue } from "../lib/react";
+import { Splitter as WorkbenchSplitter, useSubscribable, type SplitterChangeMeta } from "@shaulavo/workbench";
 import type { LayoutStore } from "./layout-store";
 import type { PaneLayout, Splitter as SplitterName, TerminalState } from "./layout";
 
@@ -69,7 +68,7 @@ function fromGeometry(
 }
 
 export function Splitter(props: SplitterProps) {
-  const layout = useValue(props.store.layout);
+  const layout = useSubscribable(props.store.layout);
   const dragStartTerminalStateRef = useRef<TerminalState | undefined>(undefined);
   const { splitter, store, onDragging } = props;
 
@@ -83,16 +82,18 @@ export function Splitter(props: SplitterProps) {
       measureSpace={props.measureSpace}
       measurePaneSize={props.measureSize}
       onPreviewGeometry={(next, meta) =>
-        store.show(fromGeometry(next, store.layout(), splitter, meta, dragStartTerminalStateRef.current))
+        store.show(
+          fromGeometry(next, store.layout.getSnapshot(), splitter, meta, dragStartTerminalStateRef.current),
+        )
       }
       onCommitGeometry={(next, meta) => {
         const dragStartState = meta.source === "drag" ? dragStartTerminalStateRef.current : undefined;
         if (meta.source === "drag") dragStartTerminalStateRef.current = undefined;
-        store.set(fromGeometry(next, store.layout(), splitter, meta, dragStartState));
+        store.set(fromGeometry(next, store.layout.getSnapshot(), splitter, meta, dragStartState));
       }}
       onDraggingChange={(dragging) => {
         if (dragging && splitter === "terminal") {
-          dragStartTerminalStateRef.current = store.layout().terminalState;
+          dragStartTerminalStateRef.current = store.layout.getSnapshot().terminalState;
         }
         onDragging(dragging);
       }}

@@ -16,7 +16,6 @@ import type { EditorStore } from "../editor/store";
 import { DestinationExistsError } from "../files/errors";
 import { rebase } from "../files/paths";
 import type { DirEntry, FileService } from "../files/service";
-import { createEffect, createRoot } from "../lib/reactive";
 
 interface DirSlot {
   state: DirectoryLoadState;
@@ -52,29 +51,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
   const { workspaceId, files, store, onDirectoryListed, onPathsMoved } = options;
   const slots = new Map<string, DirSlot>();
   const invalidationListeners = new Set<(event: LazyInvalidationEvent) => void>();
-  const writableListeners = new Set<() => void>();
   let disposed = false;
-
-  let currentWritable = files.writable();
-  const stopWritable = createRoot((dispose) => {
-    createEffect(() => {
-      const next = files.writable();
-      if (next === currentWritable) return;
-      currentWritable = next;
-      for (const listener of writableListeners) listener();
-    });
-    return dispose;
-  });
-
-  const writable: Subscribable<boolean> = {
-    getSnapshot: () => currentWritable,
-    subscribe(listener) {
-      writableListeners.add(listener);
-      return () => {
-        writableListeners.delete(listener);
-      };
-    },
-  };
 
   function ensureSlot(rawDir: string): DirSlot {
     const dir = normalizeTreePath(rawDir);
@@ -252,7 +229,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     for (const target of roots) {
       // oxlint-disable-next-line no-await-in-loop
       await files.remove(target);
-      for (const tab of store.tabs()) {
+      for (const tab of store.tabs.getSnapshot()) {
         if (!isSameOrInside(tab.path, target)) continue;
         if (!store.hasUnsaved(tab.path)) store.close(tab.path);
       }
@@ -261,7 +238,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
 
   const adapter: FileSystemAdapter = {
     workspaceId,
-    writable,
+    writable: files.writable,
     listFiles: () => files.list(),
     readText: (path) => files.read(path),
     size: (path) => files.size(path),
@@ -306,9 +283,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     dispose() {
       disposed = true;
       unsubFiles();
-      stopWritable();
       invalidationListeners.clear();
-      writableListeners.clear();
     },
   };
 }

@@ -1,7 +1,7 @@
 // The one door between the UI and a workspace's files. Paths are project-relative: plain
 // `a/b.txt` names, never absolute, never with `.` or `..`. A path that is not, or that reaches
 // outside the project through a symbolic link, is refused with ProjectPathError.
-import type { Accessor } from "../lib/reactive";
+import type { Subscribable } from "@shaulavo/workbench/core";
 import type { Runtime } from "waffle";
 import type { SaveState } from "./persistence";
 import { pathLocksFor } from "./path-locks";
@@ -115,16 +115,16 @@ export interface FileService {
    */
   subscribeEdits(listener: (paths: readonly string[]) => void): () => void;
   /** Changes whenever the project's files may have changed; read it to re-run a listing. */
-  readonly revision: Accessor<number>;
+  readonly revision: Subscribable<number>;
   /**
    * `saved`: everything written so far, by anyone, has reached IndexedDB. `saving` from the
    * moment a write starts. `failed`: a flush failed, or another tab took the workspace.
    */
-  readonly saveState: Accessor<SaveState>;
+  readonly saveState: Subscribable<SaveState>;
   /** Resolves when everything written so far is saved. Rejects when saving failed. */
   saved(): Promise<void>;
   /** False once another tab took the workspace over: every write is refused from then on. */
-  readonly writable: Accessor<boolean>;
+  readonly writable: Subscribable<boolean>;
   dispose(): void;
 }
 

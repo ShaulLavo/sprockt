@@ -38,7 +38,7 @@ export function workspaceNameDeps(
       return bytes ? metaDecoder.decode(bytes) : undefined;
     },
     async writeMeta(json) {
-      if (signal?.aborted || !files.writable()) return;
+      if (signal?.aborted || !files.writable.getSnapshot()) return;
       await runtime.filesystem.mkdirp(WORKSPACE_META_DIR);
       await runtime.filesystem.writeFile(WORKSPACE_META_PATH, json);
       await runtime.filesystem.flush();

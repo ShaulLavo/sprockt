@@ -1,5 +1,5 @@
 // The desktop activity bar: one toggle per pane that can be closed.
-import { useValue } from "../lib/react";
+import { useSubscribable } from "@shaulavo/workbench";
 import { Icon, type IconName } from "../ui/icons";
 import { ui } from "./copy";
 import { focusPane } from "./focus";
@@ -14,7 +14,7 @@ const ITEMS: readonly { pane: Splitter; slot: PhonePane; label: string; icon: Ic
 ];
 
 export function ActivityBar(props: { layout: LayoutStore }) {
-  const layout = useValue(props.layout.layout);
+  const layout = useSubscribable(props.layout.layout);
   return (
     <nav className="wb-activity" aria-label={ui.workbench.views}>
       {ITEMS.map((item) => {
@@ -31,7 +31,7 @@ export function ActivityBar(props: { layout: LayoutStore }) {
             data-testid={`toggle-${item.pane}`}
             onClick={() => {
               const nextOpen = !open;
-              props.layout.set(setOpen(props.layout.layout(), item.pane, nextOpen));
+              props.layout.set(setOpen(props.layout.layout.getSnapshot(), item.pane, nextOpen));
               queueMicrotask(() => focusPane(nextOpen ? item.slot : "code"));
             }}
           >
