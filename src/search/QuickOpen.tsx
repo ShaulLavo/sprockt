@@ -8,7 +8,7 @@ import { SEARCH_COPY } from "./copy";
 import { commandsOnly, matchCommands, type PaletteCommand } from "./commands";
 import { rankPaths, splitLocation, type FuzzyMatch } from "./fuzzy";
 import { CommandIcon, FileIcon, Highlighted, SearchIcon } from "./icons";
-import { createQuickOpenSession } from "./quick-open-state";
+import { createQuickOpenSession, runQuickOpenListing } from "./quick-open-state";
 import "./search.css";
 
 const LIMIT = 50;
@@ -16,7 +16,7 @@ const NO_COMMANDS_SUBSCRIBABLE: Subscribable<readonly PaletteCommand[]> = create
 const NO_PATHS: readonly string[] = [];
 
 export interface QuickOpenProps {
-  readonly files: Pick<FileService, "list" | "revision">;
+  readonly files: Pick<FileService, "list" | "pathRevision">;
   /** Open tabs, offered first while the query is empty. */
   readonly recent: Subscribable<readonly string[]>;
   readonly onOpen: (path: string, location: { line?: number; column?: number }) => void;
@@ -131,7 +131,7 @@ function Dialog(props: QuickOpenProps) {
   // A listing that landed after Enter was pressed asks for the pick once the results include it.
   const [submitLanded, setSubmitLanded] = useState(0);
   const [session] = useState(createQuickOpenSession);
-  const revision = useSubscribable(props.files.revision);
+  const revision = useSubscribable(props.files.pathRevision);
   const recent = useSubscribable(props.recent);
   const commands = useSubscribable(props.commands ?? NO_COMMANDS_SUBSCRIBABLE);
   const input = useRef<HTMLInputElement>(null);
@@ -158,20 +158,18 @@ function Dialog(props: QuickOpenProps) {
     };
   }, []);
 
-  useEffect(() => {
-    const landed = (request: number, list: readonly string[]): void => {
-      const outcome = session.finishListing(request);
-      if (!outcome.accept) return;
-      setPaths(list);
-      if (outcome.submit) setSubmitLanded((count) => count + 1);
-    };
-    const request = session.beginListing();
-    // Only the newest listing lands, and none after the dialog closed.
-    void props.files.list().then(
-      (list) => landed(request, list),
-      () => session.failListing(request),
-    );
-  }, [props.files, revision, session]);
+  useEffect(
+    () =>
+      runQuickOpenListing(
+        session,
+        (options) => props.files.list(options),
+        (list, shouldSubmit) => {
+          setPaths(list);
+          if (shouldSubmit) setSubmitLanded((count) => count + 1);
+        },
+      ),
+    [props.files, revision, session],
+  );
 
   useEffect(() => {
     if (submitLanded > 0) pick(results[selected]);

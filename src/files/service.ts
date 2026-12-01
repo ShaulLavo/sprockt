@@ -5,10 +5,11 @@ import type { Subscribable } from "@shaulavo/workbench/core";
 import type { Runtime } from "waffle";
 import type { SaveState } from "./persistence";
 import { pathLocksFor } from "./path-locks";
+import { createWafflePathCrawler } from "./path-index";
 import { createProjectFiles, type ProjectFiles } from "./project-files";
 import type { DirEntry } from "./tree";
 import { createSizeLookup } from "./size";
-import { watchFilesystem } from "./watch";
+import { watchFilesystemEvents } from "./watch";
 
 export type { SaveState };
 export type { DirEntry } from "./tree";
@@ -55,7 +56,7 @@ export type WriteOutcome =
 
 export interface FileService {
   /** Project files, without node_modules and .git. */
-  list(): Promise<string[]>;
+  list(options?: { readonly signal?: AbortSignal }): Promise<readonly string[]>;
   /**
    * The entries directly inside a directory, folders first, or undefined when it does not exist
    * (or is a file). Unlike `list` it includes empty directories and `node_modules` / `.git`.
@@ -116,6 +117,8 @@ export interface FileService {
   subscribeEdits(listener: (paths: readonly string[]) => void): () => void;
   /** Changes whenever the project's files may have changed; read it to re-run a listing. */
   readonly revision: Subscribable<number>;
+  /** Changes only when the set of project file paths may have changed, skipping content-only edits. */
+  readonly pathRevision: Subscribable<number>;
   /**
    * `saved`: everything written so far, by anyone, has reached IndexedDB. `saving` from the
    * moment a write starts. `failed`: a flush failed, or another tab took the workspace.
@@ -131,8 +134,9 @@ export interface FileService {
 export function createFileService(runtime: Runtime, workspaceId: string): ProjectFiles {
   return createProjectFiles(
     runtime.filesystem,
-    (onChange) => watchFilesystem(runtime, onChange),
+    ({ onUpdate, onStateChange }) => watchFilesystemEvents(runtime, onUpdate, { onStateChange }),
     createSizeLookup(runtime),
     pathLocksFor(workspaceId),
+    createWafflePathCrawler(runtime),
   );
 }

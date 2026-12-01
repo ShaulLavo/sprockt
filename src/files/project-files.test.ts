@@ -87,7 +87,29 @@ function memoryFilesystem(setup: Setup = {}) {
     },
     async lookup(path) {
       if (files.has(path)) return { kind: "file" };
-      return directories.has(path) ? { kind: "dir", children: new Map() } : undefined;
+      if (!directories.has(path)) return undefined;
+      const prefix = path === "/" ? "/" : `${path}/`;
+      const children = new Map<string, { readonly kind: "file" | "dir" | "socket" | "symlink" }>();
+      for (const filePath of files.keys()) {
+        if (!filePath.startsWith(prefix)) continue;
+        const rest = filePath.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        if (slash === -1) children.set(rest, { kind: "file" });
+        else children.set(rest.slice(0, slash), { kind: "dir" });
+      }
+      for (const dirPath of directories) {
+        if (!dirPath.startsWith(prefix)) continue;
+        const rest = dirPath.slice(prefix.length);
+        if (!rest || rest.includes("/")) continue;
+        children.set(rest, { kind: "dir" });
+      }
+      for (const linkPath of Object.keys(links)) {
+        if (!linkPath.startsWith(prefix)) continue;
+        const rest = linkPath.slice(prefix.length);
+        if (!rest || rest.includes("/")) continue;
+        children.set(rest, { kind: "symlink" });
+      }
+      return { kind: "dir", children };
     },
     async resolvePath(path): Promise<ResolvedEntry | undefined> {
       const canonical = real(path, false);
@@ -246,8 +268,10 @@ test("the state is `saving` from the start of a write until its flush finished",
 test("a change outside the project (node_modules, a guest's home) still has to be flushed", async () => {
   const memory = memoryFilesystem();
   const watchers: ((names: readonly (string | null)[]) => void)[] = [];
-  const service = createProjectFiles(memory.filesystem, (onChange) => {
-    watchers.push(onChange);
+  const service = createProjectFiles(memory.filesystem, ({ onUpdate }) => {
+    watchers.push((names) =>
+      onUpdate(names.map((name, index) => ({ type: "change" as const, id: BigInt(index), name }))),
+    );
     return () => {};
   });
   const before = service.revision.getSnapshot();
