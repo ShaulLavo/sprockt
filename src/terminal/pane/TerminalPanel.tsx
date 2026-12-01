@@ -2,7 +2,7 @@
 // Waffle/bash-web session adapter while preserving Sprockt's status telemetry, paste fallback
 // notice and phone accessory bar.
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import type { Subscribable } from "@shaulavo/workbench/core";
+import type { HotkeyAdapter, Subscribable } from "@shaulavo/workbench/core";
 import { useSubscribable, useViewportMode, type ContextMenuItem } from "@shaulavo/workbench";
 import { TerminalPanel as WorkbenchTerminalPanel } from "@shaulavo/workbench/terminal";
 import { trackOverflowFade } from "../../ui/fade";
@@ -14,6 +14,7 @@ import "./terminal.css";
 
 export interface TerminalPanelProps {
   readonly scheme: Subscribable<"light" | "dark">;
+  readonly hotkeys: HotkeyAdapter;
   /** Collapsed shows only the tab strip. */
   readonly collapsed: boolean;
   /** False while another pane fills a phone screen. */
@@ -108,6 +109,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     >
       <WorkbenchTerminalPanel
         adapter={bridge.adapter}
+        hotkeys={props.hotkeys}
         active={props.shown}
         collapsed={props.collapsed}
         onToggleCollapsed={props.onToggleCollapsed}
@@ -147,8 +149,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }
         }}
         onTitleChange={(sessionId, title) => terminals.setShellTitle(sessionId, title)}
-        onClear={(_sessionId, terminal, attachment) => bridge.clearTerminal(terminal, attachment)}
-        onError={(message, cause, sessionId) => bridge.reportRendererError(sessionId, message, cause)}
+        onClear={(sessionId, terminal, attachment) => bridge.clearTerminal(sessionId, terminal, attachment)}
+        onError={(message, cause) => console.error("[terminal]", message, cause)}
         onPasteFailed={() => showNotice(ui.menu.pasteFallback)}
         renderEmpty={() => (
           <div className="term-empty">

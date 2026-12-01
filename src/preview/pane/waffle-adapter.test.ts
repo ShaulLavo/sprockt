@@ -85,16 +85,30 @@ describe("createWafflePreviewAdapter", () => {
     const controller = adapter.attachFrame(fakeFrame, 3000, (event) => events.push(event));
 
     controller.onFrameLoad();
-    expect(events.at(-1)).toEqual({ type: "bridge-ready", supported: false });
+    expect(events.at(-1)).toEqual({
+      type: "snapshot",
+      snapshot: {
+        location: { port: 3000, path: "/" },
+        documentGeneration: 1,
+        status: "bridgeless",
+        canGoBack: false,
+        canGoForward: false,
+      },
+    });
 
     controller.navigate("/about#team");
     expect(fakeFrame.src).toBe("http://ws1-3000-pv.localhost:4173/about#team");
     controller.reload();
     expect(fakeFrame.src).toBe("http://ws1-3000-pv.localhost:4173/about");
     expect(events.at(-1)).toEqual({
-      type: "navigate",
-      location: { port: 3000, path: "/about" },
-      replace: true,
+      type: "snapshot",
+      snapshot: {
+        location: { port: 3000, path: "/about" },
+        documentGeneration: 1,
+        status: "pending",
+        canGoBack: true,
+        canGoForward: false,
+      },
     });
 
     fake.emitMessage({
@@ -102,7 +116,16 @@ describe("createWafflePreviewAdapter", () => {
       title: "Pushed",
     });
     expect(events.slice(-2)).toEqual([
-      { type: "navigate", location: { port: 3000, path: "/pushed?x=1" } },
+      {
+        type: "snapshot",
+        snapshot: {
+          location: { port: 3000, path: "/pushed?x=1" },
+          documentGeneration: 1,
+          status: "bridgeless",
+          canGoBack: true,
+          canGoForward: false,
+        },
+      },
       { type: "title", title: "Pushed" },
     ]);
 

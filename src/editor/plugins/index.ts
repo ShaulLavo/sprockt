@@ -19,7 +19,8 @@
 //   set is never mounted.
 // - Registering after an editor exists mounts the plugins on it; calling the returned function
 //   removes them from every editor again.
-import type { EditorDisposable, EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorDisposable } from "@singapore-editor/core";
+import type { EditorPlugin } from "@singapore-editor/dom";
 import type { Runtime } from "waffle";
 import type { StatusItems } from "../../workspace/session/slots";
 

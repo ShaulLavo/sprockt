@@ -1,12 +1,34 @@
 import { describe, expect, it } from "bun:test";
 import { createSubscribable } from "@shaulavo/workbench/core";
+import type { Runtime } from "waffle";
 import type { WorkspaceSession } from "../workspace/session";
-import { createTerminalStore } from "./store";
+import { createTerminalStore, type ManagedBrowserSession } from "./store";
 import {
   createSprocktTerminalThemeSubscribable,
   createWaffleTerminalBridge,
   normalizeTerminalLinkPath,
 } from "./waffle-adapter";
+
+const FAKE_RUNTIME = {} as unknown as Runtime;
+const FAKE_SHELL = {
+  wasmUrl: new URL("http://localhost/shell.wasm"),
+  workerUrl: new URL("http://localhost/shell.worker.js"),
+  cwd: "/workspace",
+  env: {},
+};
+
+function createIdleSession(): Promise<ManagedBrowserSession> {
+  return Promise.resolve({
+    lastExit: 0,
+    running: false,
+    submit: async () => {},
+    input: () => {},
+    interrupt: () => {},
+    resize: () => {},
+    markRendered: () => {},
+    dispose: async () => {},
+  });
+}
 
 describe("normalizeTerminalLinkPath", () => {
   it("normalizes project-relative, dot-relative, and /workspace paths", () => {
@@ -31,7 +53,11 @@ describe("normalizeTerminalLinkPath", () => {
 
 describe("createWaffleTerminalBridge split wiring", () => {
   it("notifies activeId, splitId, and splitPair across split, focus switch, and unsplit", () => {
-    const terminals = createTerminalStore();
+    const terminals = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: createIdleSession,
+    });
     const t1 = terminals.create();
     const workspace = { terminals } as unknown as WorkspaceSession;
     const { adapter } = createWaffleTerminalBridge(workspace);
@@ -44,11 +70,11 @@ describe("createWaffleTerminalBridge split wiring", () => {
       // Simulate sibling snapshot reads during flush.
       void adapter.activeId.getSnapshot();
       void adapter.splitId.getSnapshot();
-      void adapter.splitPair?.getSnapshot();
+      void adapter.splitPair.getSnapshot();
     });
     const unsubActive = adapter.activeId.subscribe(() => activeChanges.push(adapter.activeId.getSnapshot()));
     const unsubSplit = adapter.splitId.subscribe(() => splitChanges.push(adapter.splitId.getSnapshot()));
-    const unsubPair = adapter.splitPair?.subscribe(() => pairChanges.push(adapter.splitPair?.getSnapshot()));
+    const unsubPair = adapter.splitPair.subscribe(() => pairChanges.push(adapter.splitPair.getSnapshot()));
 
     adapter.toggleSplit();
     const t2 = adapter.splitId.getSnapshot();
@@ -61,7 +87,7 @@ describe("createWaffleTerminalBridge split wiring", () => {
     // Selecting left half keeps the split pair and moves focus to left.
     adapter.selectSession(t1);
     expect(adapter.activeId.getSnapshot()).toBe(t1);
-    expect(adapter.splitPair?.getSnapshot()).toEqual([t1, t2!]);
+    expect(adapter.splitPair.getSnapshot()).toEqual([t1, t2!]);
     expect(activeChanges).toEqual([t2, t1]);
     expect(pairChanges).toEqual([[t1, t2!]]);
 
@@ -69,35 +95,40 @@ describe("createWaffleTerminalBridge split wiring", () => {
     adapter.toggleSplit();
     expect(adapter.activeId.getSnapshot()).toBe(t1);
     expect(adapter.splitId.getSnapshot()).toBeUndefined();
-    expect(adapter.splitPair?.getSnapshot()).toBeUndefined();
+    expect(adapter.splitPair.getSnapshot()).toBeUndefined();
     expect(splitChanges).toEqual([t2, undefined]);
     expect(pairChanges).toEqual([[t1, t2!], undefined]);
 
     unsubSessions();
     unsubActive();
     unsubSplit();
-    unsubPair?.();
+    unsubPair();
   });
 
-  it("settles only the failing session's waitForHandle when renderer init fails while another tab is starting", async () => {
-    const terminals = createTerminalStore();
+  it("isolates a failing session boot while sibling tabs stay healthy", async () => {
+    let callCount = 0;
+    const terminals = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession() {
+        callCount += 1;
+        if (callCount === 2) return Promise.reject(new Error("Shell WASM failed"));
+        return createIdleSession();
+      },
+    });
     const bashId = terminals.create();
     const devId = terminals.create({ title: "dev", named: true });
-    // Focus bash while both bash and dev are still starting.
     terminals.select(bashId);
-    const workspace = { terminals } as unknown as WorkspaceSession;
-    const bridge = createWaffleTerminalBridge(workspace);
 
-    const waited = terminals.waitForHandle(devId);
-    bridge.reportRendererError(devId, "WebGPU adapter unavailable", new Error("WebGPU adapter unavailable"));
-
-    expect(await waited).toEqual({
+    expect(await terminals.waitForProcess(devId)).toEqual({
       ok: false,
       reason: "failed",
-      message: "WebGPU adapter unavailable",
+      message: "Shell WASM failed",
     });
     expect(terminals.stateOf(devId)).toBe("failed");
-    expect(terminals.stateOf(bashId)).toBe("starting");
+    const bashReady = await terminals.waitForProcess(bashId);
+    expect(bashReady.ok).toBe(true);
+    expect(terminals.stateOf(bashId)).toBe("ready");
   });
 
   it("notifies every mounted subscriber when the shared terminal theme scheme changes", () => {

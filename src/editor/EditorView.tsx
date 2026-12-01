@@ -8,10 +8,7 @@ import {
   type EditorRevealTarget,
   type EditorSessionAttachment,
 } from "@shaulavo/workbench/editor";
-import type { Editor, EditorScrollPosition } from "@singapore-editor/core/editor";
-import { createPlugin } from "@singapore-editor/core/extensions";
-import "@singapore-editor/core/style.css";
-import "@singapore-editor/find/style.css";
+import { type Editor, type EditorScrollPosition } from "@singapore-editor/dom";
 import {
   useCallback,
   useEffect,
@@ -56,18 +53,6 @@ const FOLD_ICONS = {
   },
 };
 
-type InputCommandRunner = (command: "copy" | "cut" | "paste") => void | Promise<void>;
-
-function createClipboardBridgePlugin(onReady: (runner: InputCommandRunner | undefined) => void) {
-  return createPlugin({
-    name: "sprockt-clipboard",
-    view(scope) {
-      onReady((command) => scope.view.runInputCommand(command));
-      scope.onDispose(() => onReady(undefined));
-    },
-  });
-}
-
 interface ShownBuffer {
   readonly buffer: Buffer;
   /** The path under which the buffer was attached; a rename updates buffer.path and re-attaches. */
@@ -104,14 +89,9 @@ function updateStatusBar(status: StatusItems, shown: ShownBuffer | undefined, ed
   );
 }
 
-function buildEditorMenuItems(
-  editor: Editor,
-  writable: boolean,
-  runInputCommand: InputCommandRunner | undefined,
-): MenuItem[] {
+function buildEditorMenuItems(editor: Editor, writable: boolean): MenuItem[] {
   const runClipboard = (command: "cut" | "copy" | "paste") => {
-    if (runInputCommand) void Promise.resolve(runInputCommand(command)).catch(() => {});
-    else editor.dispatchCommand(command);
+    editor.dispatchCommand(command);
     editor.focus();
   };
   const items: MenuItem[] = [];
@@ -167,12 +147,6 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
   const writable = useSubscribable(workspace.files.writable);
   const active = useSubscribable(store.active);
   const reveal = useSubscribable(store.reveal);
-  const runInputCommand = useRef<InputCommandRunner>(undefined);
-  const [extraPlugins] = useState(() => [
-    createClipboardBridgePlugin((runner) => {
-      runInputCommand.current = runner;
-    }),
-  ]);
   const [editor, setEditor] = useState<Editor | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const [loaded, setLoaded] = useState<ShownBuffer>();
@@ -354,7 +328,6 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
         narrowViewport={narrow}
         foldIcons={FOLD_ICONS}
         includeMergeConflict={false}
-        extraPlugins={extraPlugins}
         reveal={revealTarget}
         onBeforeDetach={handleBeforeDetach}
         onAttached={handleAttached}
@@ -378,7 +351,7 @@ export function EditorView(props: { store: EditorStore; onEditor?: (editor: Edit
           x={menu.x}
           y={menu.y}
           label={EDITOR_COPY.editorMenu.label}
-          items={buildEditorMenuItems(editor, writable, runInputCommand.current)}
+          items={buildEditorMenuItems(editor, writable)}
           onClose={(escaped) => {
             setMenu(undefined);
             if (escaped) editor.focus();

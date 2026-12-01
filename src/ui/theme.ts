@@ -60,8 +60,13 @@ function metaScheme(media: string, systemScheme: ColorScheme): ColorScheme {
 /** Writes the document first, so effects that read resolved CSS colors see the new theme. */
 function applyToDocument(next: ThemePreference, systemScheme: ColorScheme): void {
   const root = document.documentElement;
-  if (next === "system") delete root.dataset.theme;
-  else root.dataset.theme = next;
+  if (next === "system") {
+    delete root.dataset.theme;
+    delete root.dataset.wbColorScheme;
+  } else {
+    root.dataset.theme = next;
+    root.dataset.wbColorScheme = next;
+  }
   // index.html has one theme-color per system scheme; an explicit choice sets both to its color.
   const metas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
   if (metas.length === 0) {

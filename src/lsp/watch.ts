@@ -3,7 +3,8 @@
 // without a registration, so the page sends them from Waffle's watch. When the watch may have
 // lost events (it overflowed and was registered again), the server is restarted instead, so it
 // re-reads the disk; the editor re-opens its documents with their unsaved text.
-import { pathToFileUri, type LanguageServerConnectionContext } from "@singapore-editor/lsp-plugin";
+import { pathToFileUri } from "@singapore-editor/lsp";
+import type { LanguageServerConnectionContext } from "@singapore-editor/lsp/editor";
 import type { Runtime } from "waffle";
 import { watchFilesystemEvents, type WatchEvent } from "../files/watch";
 import { fileChangeType, isWatchedPath, projectRelativeName, type FileChangeType } from "./project";

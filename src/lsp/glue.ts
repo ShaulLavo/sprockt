@@ -4,17 +4,17 @@ import type { LspServerStatus, Subscribable } from "@shaulavo/workbench/core";
 import { createWorkbenchLspPlugin, type SingaporeLspAdapter } from "@shaulavo/workbench/editor/lsp";
 import {
   LspServerExitedError,
-  createStdioLspTransport,
-  type LspManagedTransport,
-} from "@singapore-editor/lsp";
-import {
-  LspConnectionPool,
   fileUriToPath,
   pathToFileUri,
+  type LspManagedTransport,
+} from "@singapore-editor/lsp";
+import { createStdioLspTransport } from "@singapore-editor/lsp/stdio";
+import {
+  LspConnectionPool,
   type LanguageServerConnectionContext,
   type LanguageServerDefinitionTarget,
   type LanguageServerPlugin,
-} from "@singapore-editor/lsp-plugin";
+} from "@singapore-editor/lsp/editor";
 import type { Runtime } from "waffle";
 import { startCommand } from "waffle/command";
 

@@ -2,12 +2,11 @@
 // changed under unsaved edits, the editor itself, project search beside it, and quick open.
 import { createDerivedSubscribable, createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import { useSubscribable } from "@shaulavo/workbench";
-import { detectPlatform, registerHotkey, type HotkeyRegistry } from "@shaulavo/hotkeys";
-import type { Editor } from "@singapore-editor/core/editor";
+import type { Editor } from "@singapore-editor/dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import type { PaletteCommand } from "../search/commands";
 import { QuickOpen } from "../search/QuickOpen";
-import { COMMAND, type Commands } from "../workspace/session/slots";
+import { COMMAND, SPROCKT_HOTKEY, type Commands, type EditorHotkeyScope } from "../workspace/session/slots";
 import { SearchPanel } from "../search/SearchPanel";
 import { AlertIcon, ChevronIcon } from "../search/icons";
 import { useWorkspace } from "../workspace/session";
@@ -72,13 +71,13 @@ const reportSaveError = (error: unknown) => console.error("Saving failed", error
 /** Workbench-wide shortcuts, live while the editor pane is mounted. */
 function useEditorShortcuts(
   store: EditorStore,
-  shortcuts: HotkeyRegistry,
+  hotkeys: EditorHotkeyScope,
   pane: RefObject<HTMLElement | null>,
+  editorBody: RefObject<HTMLDivElement | null>,
   editor: RefObject<Editor | undefined>,
 ) {
   useEffect(() => {
     const save = () => void store.save().catch(reportSaveError);
-    const mac = detectPlatform() === "mac";
     const cycleTab = (delta: 1 | -1) => {
       const next = adjacentTab(store.tabs.getSnapshot(), store.active.getSnapshot(), delta);
       if (next) store.open(next.path, { preview: next.preview, focus: true });
@@ -88,32 +87,26 @@ function useEditorShortcuts(
       const active = store.active.getSnapshot();
       if (active) store.requestClose([active]);
     };
-    const registrations = [
-      shortcuts.register("Mod+S", save),
-      shortcuts.register("Mod+P", () => store.setQuickOpen(true)),
-      shortcuts.register("Mod+Shift+P", () => store.setQuickOpen(true, ">")),
-      shortcuts.register("F1", () => store.setQuickOpen(true, ">"), { ignoreInputs: false }),
-      shortcuts.register("Mod+Shift+F", () => store.setSearchOpen(true)),
-      shortcuts.register("Alt+W", closeActiveTab, { ignoreInputs: false }),
+    const cleanups = [
+      hotkeys.attachEditorPane(pane.current),
+      hotkeys.attachEditorSurface(editorBody.current),
+      hotkeys.onRoot(SPROCKT_HOTKEY.save, save),
+      hotkeys.onRoot(SPROCKT_HOTKEY.quickOpen, () => store.setQuickOpen(true)),
+      hotkeys.onRoot(SPROCKT_HOTKEY.commandPalette, () => store.setQuickOpen(true, ">")),
+      hotkeys.onRoot(SPROCKT_HOTKEY.searchInFiles, () => store.setSearchOpen(true)),
+      hotkeys.onRoot(SPROCKT_HOTKEY.closeTab, closeActiveTab),
+      hotkeys.onRoot(SPROCKT_HOTKEY.prevTab, () => cycleTab(-1)),
+      hotkeys.onRoot(SPROCKT_HOTKEY.nextTab, () => cycleTab(1)),
+      hotkeys.onEditorPane(SPROCKT_HOTKEY.find, () => {
+        if (!editor.current) return false;
+        void editor.current.openFind();
+        return true;
+      }),
     ];
-    if (mac) {
-      // macOS also leaves Ctrl+S available for saving in text fields.
-      registrations.push(shortcuts.register("Control+S", save));
-    }
-    registrations.push(
-      shortcuts.register(mac ? "Mod+Alt+ArrowLeft" : "Control+PageUp", () => cycleTab(-1)),
-      shortcuts.register(mac ? "Mod+Alt+ArrowRight" : "Control+PageDown", () => cycleTab(1)),
-    );
-    // Inside the editor Singapore's find takes Mod+F itself; this covers the tab bar and crumbs.
-    if (pane.current) {
-      registrations.push(
-        registerHotkey("Mod+F", () => void editor.current?.openFind(), { target: pane.current }),
-      );
-    }
     return () => {
-      for (const registration of registrations) registration.dispose();
+      for (const cleanup of cleanups) cleanup();
     };
-  }, [store, shortcuts, pane, editor]);
+  }, [store, hotkeys, pane, editorBody, editor]);
 
   // Closing or reloading the page with unsaved edits asks first; the text is kept and autosaved.
   useEffect(() => {
@@ -147,13 +140,16 @@ function useAutosaveTriggers(store: EditorStore) {
   }, [store]);
 }
 
-function buildSaveCommands(store: EditorStore, autosave: boolean): readonly PaletteCommand[] {
-  const mac = detectPlatform() === "mac";
+function buildSaveCommands(
+  store: EditorStore,
+  autosave: boolean,
+  saveShortcut: string | undefined,
+): readonly PaletteCommand[] {
   return [
     {
       id: COMMAND.save,
       label: EDITOR_COPY.save,
-      shortcut: mac ? "⌘S" : "Ctrl S",
+      shortcut: saveShortcut,
       run: () => void store.save().catch(reportSaveError),
     },
     {
@@ -169,8 +165,12 @@ function buildSaveCommands(store: EditorStore, autosave: boolean): readonly Pale
   ];
 }
 
-function buildPaletteCommands(store: EditorStore, registry: Commands): readonly PaletteCommand[] {
-  const saveCommands = buildSaveCommands(store, store.autosave.getSnapshot());
+function buildPaletteCommands(
+  store: EditorStore,
+  registry: Commands,
+  saveShortcut: string | undefined,
+): readonly PaletteCommand[] {
+  const saveCommands = buildSaveCommands(store, store.autosave.getSnapshot(), saveShortcut);
   const registered = registry
     .all()
     .filter(
@@ -193,8 +193,9 @@ function registerSaveCommands(
   store: EditorStore,
   registry: Commands,
   saveAllBadge: Subscribable<number>,
+  saveShortcut: string | undefined,
 ): (() => void)[] {
-  const list = buildSaveCommands(store, store.autosave.getSnapshot());
+  const list = buildSaveCommands(store, store.autosave.getSnapshot(), saveShortcut);
   return list.map((command) => {
     const icon = command.id === COMMAND.autosave ? "auto" : "save";
     const badge = command.id === COMMAND.saveAll ? saveAllBadge : undefined;
@@ -203,14 +204,18 @@ function registerSaveCommands(
 }
 
 /** Registers Save, Save all and Autosave in the workspace command registry while mounted. */
-function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<readonly PaletteCommand[]> {
+function useSaveCommands(
+  store: EditorStore,
+  registry: Commands,
+  saveShortcut: string | undefined,
+): Subscribable<readonly PaletteCommand[]> {
   const commands = useMemo(
-    () => createSubscribable<readonly PaletteCommand[]>(buildPaletteCommands(store, registry)),
-    [store, registry],
+    () => createSubscribable<readonly PaletteCommand[]>(buildPaletteCommands(store, registry, saveShortcut)),
+    [store, registry, saveShortcut],
   );
 
   useEffect(() => {
-    const syncPalette = () => commands.set(buildPaletteCommands(store, registry));
+    const syncPalette = () => commands.set(buildPaletteCommands(store, registry, saveShortcut));
     const saveAllBadge = createSubscribable(
       store.autosave.getSnapshot() ? 0 : store.buffers.dirtyPaths.getSnapshot().length,
     );
@@ -220,7 +225,7 @@ function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<r
     let unregisters: (() => void)[] = [];
     const registerAll = () => {
       for (const unregister of unregisters) unregister();
-      unregisters = registerSaveCommands(store, registry, saveAllBadge);
+      unregisters = registerSaveCommands(store, registry, saveAllBadge, saveShortcut);
     };
 
     registerAll();
@@ -238,19 +243,21 @@ function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<r
       unsubRegistry();
       for (const unregister of unregisters) unregister();
     };
-  }, [store, registry, commands]);
+  }, [store, registry, commands, saveShortcut]);
 
   return commands;
 }
 
-export function EditorPane(props: { store: EditorStore; shortcuts: HotkeyRegistry }) {
+export function EditorPane(props: { store: EditorStore; hotkeys: EditorHotkeyScope }) {
   const { store } = props;
   const workspace = useWorkspace();
   const pane = useRef<HTMLElement>(null);
+  const editorBody = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor>(undefined);
-  useEditorShortcuts(store, props.shortcuts, pane, editor);
+  useEditorShortcuts(store, props.hotkeys, pane, editorBody, editor);
   useAutosaveTriggers(store);
-  const commands = useSaveCommands(store, workspace.commands);
+  const saveShortcut = props.hotkeys.adapter.formatHint(SPROCKT_HOTKEY.save);
+  const commands = useSaveCommands(store, workspace.commands, saveShortcut);
   const recent = useMemo(
     () => createDerivedSubscribable(store.tabs, (list) => list.map((tab) => tab.path)),
     [store.tabs],
@@ -287,7 +294,7 @@ export function EditorPane(props: { store: EditorStore; shortcuts: HotkeyRegistr
           <TabBar store={store} />
           <Crumbs path={displayedName} />
           <ConflictBar store={store} />
-          <div className="editor-body">
+          <div ref={editorBody} className="editor-body">
             <EditorView store={store} onEditor={onEditor} />
           </div>
         </div>

@@ -6,7 +6,6 @@
 // The frame's state (layout, window size, phone or not, the shown pane, the boot stage) lives in
 // workbench Subscribable stores, read by components through `useSubscribable`.
 import { memo, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { createHotkeyRegistry, detectPlatform, type HotkeyRegistry } from "@shaulavo/hotkeys";
 import { createDerivedSubscribable, createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import {
   FileIconSprite,
@@ -34,6 +33,7 @@ import { currentStepLabel } from "./boot-steps";
 import { BootProgress } from "./BootProgress";
 import { ui } from "./copy";
 import { focusPane } from "./focus";
+import { createSprocktHotkeys, SPROCKT_HOTKEY, type SprocktHotkeys } from "./hotkeys";
 import {
   fitLayout,
   isOpen,
@@ -122,9 +122,11 @@ interface FrameState {
   /** The space the panes share, and the saved layout fitted into it. */
   readonly space: Subscribable<Space>;
   readonly fitted: Subscribable<Fitted>;
+  readonly rootElement: Subscribable<HTMLElement | null>;
   setPane(pane: PhonePane): void;
   setStage(stage: BootStage): void;
   setDragging(dragging: boolean): void;
+  setRootElement(element: HTMLElement | null): void;
   dispose(): void;
 }
 
@@ -134,6 +136,7 @@ function createFrame(workspaceId: string): FrameState {
   const stage = createSubscribable<BootStage>("storage");
   const pane = createSubscribable<PhonePane>("files");
   const dragging = createSubscribable(false);
+  const rootElement = createSubscribable<HTMLElement | null>(null);
   const layout = createLayoutStore(workspaceId);
   const spaceController = createPaneSpace();
   const phoneController = createMediaQuery(PHONE_QUERY);
@@ -154,9 +157,11 @@ function createFrame(workspaceId: string): FrameState {
     dragging,
     space: spaceController.space,
     fitted,
+    rootElement,
     setPane: (next) => pane.set(next),
     setStage: (next) => stage.set(next),
     setDragging: (next) => dragging.set(next),
+    setRootElement: (next) => rootElement.set(next),
     dispose() {
       unsubLayout();
       unsubSpace();
@@ -170,7 +175,7 @@ function createFrame(workspaceId: string): FrameState {
 interface PaneScope {
   readonly editor: EditorStore;
   readonly explorerStore: EditorStore;
-  readonly shortcuts: HotkeyRegistry;
+  readonly hotkeys: SprocktHotkeys;
   readonly tabs: Subscribable<number>;
   readonly slotRef: Readonly<Record<PhonePane, (element: HTMLElement | null) => void>>;
   measure(splitter: SplitterName): Room;
@@ -213,7 +218,11 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
       showCode();
     },
   };
-  const mac = detectPlatform() === "mac";
+  const hotkeys = createSprocktHotkeys();
+  cleanups.push(() => hotkeys.dispose());
+  const syncRoot = () => hotkeys.attachRoot(frame.rootElement.getSnapshot());
+  syncRoot();
+  cleanups.push(frame.rootElement.subscribe(syncRoot));
   const showOrFocus = (pane: PhonePane) => {
     const current = frame.layout.layout.getSnapshot();
     if (frame.phone.getSnapshot()) {
@@ -259,7 +268,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   cleanups.push(
     session.commands.register(COMMAND.quickOpen, {
       label: ui.search.quickOpen,
-      shortcut: mac ? "⌘P" : "Ctrl P",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.quickOpen),
       run: () => {
         showCode();
         editor.setQuickOpen(true);
@@ -267,13 +276,13 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     }),
     session.commands.register(COMMAND.toggleExplorer, {
       label: ui.workbench.toggleExplorer,
-      shortcut: mac ? "⌘B" : "Ctrl B",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.toggleExplorer),
       icon: "sidebar-left",
       run: () => togglePane("explorer", "files"),
     }),
     session.commands.register(COMMAND.toggleTerminal, {
       label: ui.workbench.toggleTerminal,
-      shortcut: mac ? "⌘J" : "Ctrl J",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.toggleTerminal),
       icon: "panel-bottom",
       run: () => togglePane("terminal", "terminal"),
     }),
@@ -284,44 +293,29 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     }),
     session.commands.register(COMMAND.focusExplorer, {
       label: ui.workbench.focusExplorer,
-      shortcut: mac ? "⇧⌘E" : "Ctrl Shift E",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.focusExplorer),
       icon: "files",
       run: () => showOrFocus("files"),
     }),
     session.commands.register(COMMAND.focusEditor, {
       label: ui.workbench.focusEditor,
-      shortcut: mac ? "⌘1" : "Ctrl 1",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.focusEditor),
       icon: "code",
       run: () => showOrFocus("code"),
     }),
     session.commands.register(COMMAND.focusTerminal, {
       label: ui.workbench.focusTerminal,
-      shortcut: mac ? "⌘3" : "Ctrl 3",
+      shortcut: hotkeys.adapter.formatHint(SPROCKT_HOTKEY.focusTerminal),
       icon: "terminal",
       run: () => showOrFocus("terminal"),
     }),
+    hotkeys.onRoot(SPROCKT_HOTKEY.toggleExplorer, () => togglePane("explorer", "files")),
+    hotkeys.onRoot(SPROCKT_HOTKEY.toggleTerminal, () => togglePane("terminal", "terminal")),
+    hotkeys.onRoot(SPROCKT_HOTKEY.focusExplorer, () => showOrFocus("files")),
+    hotkeys.onRoot(SPROCKT_HOTKEY.focusEditor, () => showOrFocus("code")),
+    hotkeys.onRoot(SPROCKT_HOTKEY.focusPreview, () => showOrFocus("preview")),
+    hotkeys.onRoot(SPROCKT_HOTKEY.focusTerminal, () => showOrFocus("terminal")),
   );
-
-  // Capture workbench shortcuts before pane input handlers. Keep Ctrl+B and Ctrl+J for the shell.
-  const shortcuts = createHotkeyRegistry({ capture: true });
-  cleanups.push(shortcuts.dispose);
-  const toggleOutsideShell = (splitter: SplitterName, slot: PhonePane) => (event: KeyboardEvent) => {
-    if (
-      !mac &&
-      event.target instanceof Element &&
-      event.target.closest(".wb-terminal-view, [data-slot='terminal']")
-    ) {
-      return false;
-    }
-    togglePane(splitter, slot);
-  };
-  shortcuts.register("Mod+B", toggleOutsideShell("explorer", "files"));
-  shortcuts.register("Mod+J", toggleOutsideShell("terminal", "terminal"));
-  shortcuts.register("Control+`", () => togglePane("terminal", "terminal"));
-  shortcuts.register("Mod+Shift+E", () => showOrFocus("files"));
-  shortcuts.register("Mod+1", () => showOrFocus("code"));
-  shortcuts.register("Mod+2", () => showOrFocus("preview"));
-  shortcuts.register("Mod+3", () => showOrFocus("terminal"));
   cleanups.push(
     editor.active.subscribe(() => {
       if (editor.active.getSnapshot()) showCode();
@@ -331,7 +325,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   return {
     editor,
     explorerStore,
-    shortcuts,
+    hotkeys,
     tabs: presence.count,
     slotRef: {
       files: slotRef("files"),
@@ -424,7 +418,7 @@ function PanesBody(props: { session: WorkspaceSession; frame: FrameState; panes:
       </div>
       {handle("explorer", ui.workbench.resizeExplorer, "files")}
       <div className="wb-slot wb-editor wb-card" {...slot("code")}>
-        <EditorPane store={panes.editor} shortcuts={panes.shortcuts} />
+        <EditorPane store={panes.editor} hotkeys={panes.hotkeys} />
       </div>
       {handle("preview", ui.workbench.resizePreview, "preview")}
       <div className="wb-slot wb-preview wb-card" {...slot("preview")}>
@@ -434,6 +428,7 @@ function PanesBody(props: { session: WorkspaceSession; frame: FrameState; panes:
       <div className="wb-slot wb-terminal wb-card" {...slot("terminal")}>
         <TerminalPanel
           scheme={colorScheme}
+          hotkeys={panes.hotkeys.adapter}
           collapsed={terminalState === "collapsed" && !phone}
           shown={phone ? pane === "terminal" : terminalState !== "hidden"}
           onToggleCollapsed={panes.toggleTerminalCollapsed}
@@ -570,9 +565,16 @@ function Frame(props: { frame: FrameState; children: ReactNode }) {
   );
   useKeyboardInset({ onChange: handleKeyboardChange });
   useLongPressContextMenu(rootEl);
+  const handleRootRef = useCallback(
+    (element: HTMLElement | null) => {
+      setRootEl(element);
+      frame.setRootElement(element);
+    },
+    [frame],
+  );
   return (
     <main
-      ref={setRootEl}
+      ref={handleRootRef}
       className={dragging ? "workbench is-dragging" : "workbench"}
       data-testid="workbench"
       data-sprockt-theme=""

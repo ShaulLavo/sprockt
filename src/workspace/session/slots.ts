@@ -97,6 +97,34 @@ export const COMMAND = {
   focusTerminal: "focus-terminal",
 } as const;
 
+/** Keymap command ids shared between the workbench dispatcher and slice panes. */
+export const SPROCKT_HOTKEY = {
+  toggleExplorer: "sprockt.workbench.toggleExplorer",
+  toggleTerminal: "sprockt.workbench.toggleTerminal",
+  focusExplorer: "sprockt.workbench.focusExplorer",
+  focusEditor: "sprockt.workbench.focusEditor",
+  focusPreview: "sprockt.workbench.focusPreview",
+  focusTerminal: "sprockt.workbench.focusTerminal",
+  save: "sprockt.editor.save",
+  quickOpen: "sprockt.workbench.quickOpen",
+  commandPalette: "sprockt.workbench.commandPalette",
+  searchInFiles: "sprockt.workbench.searchInFiles",
+  closeTab: "sprockt.editor.closeTab",
+  prevTab: "sprockt.editor.prevTab",
+  nextTab: "sprockt.editor.nextTab",
+  find: "sprockt.editor.find",
+} as const;
+
+export type SprocktHotkeyCommandId = (typeof SPROCKT_HOTKEY)[keyof typeof SPROCKT_HOTKEY];
+
+export interface EditorHotkeyScope {
+  readonly adapter: { formatHint(commandId: string): string | undefined };
+  attachEditorPane(element: Element | null): () => void;
+  attachEditorSurface(element: Element | null): () => void;
+  onRoot(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
+  onEditorPane(command: string, handler: (event: KeyboardEvent | null) => boolean | void): () => void;
+}
+
 export interface Command {
   /** The button's label, in the registering slice's copy. */
   readonly label: string;

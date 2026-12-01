@@ -72,9 +72,9 @@ function bootWorkspaceNameDeps(
 async function runFirstInstall(terminals: TerminalStore, signal: AbortSignal): Promise<FirstOpenOutcome> {
   terminals.requestReveal();
   const tabId = terminals.create({ title: "dev", named: true });
-  const terminal = await terminals.waitForHandle(tabId, signal);
-  if (!terminal.ok || signal.aborted || terminals.handle(tabId) !== terminal.handle) return "retry";
-  const exit = await terminal.handle.submit("bun install");
+  const waited = await terminals.waitForProcess(tabId, signal);
+  if (!waited.ok || signal.aborted || terminals.process(tabId) !== waited.process) return "retry";
+  const exit = await waited.process.submit("bun install");
   return exit === 0 ? "accepted" : "retry";
 }
 
@@ -161,8 +161,8 @@ export async function openWorkspace(
   }
   opened.resolve();
   const files = createFileService(booted.runtime, booted.id);
-  const terminals = createTerminalStore();
   const shell = withServerEnv(booted.shell, preview.serverEnv);
+  const terminals = createTerminalStore({ runtime: booted.runtime, shell });
   const devServer = createDevServer({
     id,
     runtime: booted.runtime,
