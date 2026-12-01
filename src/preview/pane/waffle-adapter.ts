@@ -1,5 +1,5 @@
-// Adapts Sprockt's PreviewTransport (mounted SW or isolated subdomain) + remote dev-server ports
-// onto @shaulavo/workbench/core's PreviewAdapter and PreviewFrameController.
+// Adapts Sprockt's isolated PreviewTransport + remote dev-server ports onto
+// @shaulavo/workbench/core's PreviewAdapter and PreviewFrameController.
 import type {
   PreviewAdapter,
   PreviewFrameController,
@@ -7,7 +7,7 @@ import type {
   PreviewServerInfo,
   Subscribable,
 } from "@shaulavo/workbench/core";
-import { frameCommand, type FrameMessage } from "../bridge";
+import type { FrameMessage } from "../bridge";
 import { normalizePreviewPath } from "../paths";
 import { listedPorts } from "./server-status";
 import type { PreviewServer, PreviewTransport } from "../transport";
@@ -88,39 +88,12 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
   ): PreviewFrameController {
     let disposed = false;
     let currentPath = normalizePreviewPath(options?.initialPath ?? "/");
-    let helloSeq = 0;
-    let acknowledged = false;
-
-    const sendHello = (): void => {
-      helloSeq += 1;
-      acknowledged = false;
-      const origin = URL.parse(frame.src)?.origin;
-      if (!preview.takesCommands || !origin) {
-        onEvent({ type: "bridge-ready", supported: false });
-        return;
-      }
-      frame.contentWindow?.postMessage(frameCommand({ command: "hello", id: helloSeq }), origin);
-    };
 
     const handleMessage = (message: FrameMessage): void => {
       if (disposed) return;
-      if (message.type === "error") {
-        onEvent({ type: "error", message: message.message });
-        return;
-      }
-      if (message.type === "hello") {
-        if (message.id !== helloSeq) return;
-        acknowledged = true;
-        onEvent({ type: "bridge-ready", supported: true });
-        return;
-      }
       const place = preview.locate(message.href);
       if (!place || place.port !== port) return;
       currentPath = place.path;
-      if (message.type === "started") {
-        onEvent({ type: "started", location: { port, path: place.path } });
-        return;
-      }
       onEvent({ type: "navigate", location: { port, path: place.path } });
       if (message.title) onEvent({ type: "title", title: message.title });
     };
@@ -131,27 +104,19 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
       if (disposed) return;
       const target = normalizePreviewPath(rawPath);
       currentPath = target;
-      const href = preview.frameUrl(port, target);
-      if (acknowledged) {
-        frame.contentWindow?.postMessage(frameCommand({ command: "navigate", href }), new URL(href).origin);
-        return;
-      }
-      frame.src = href;
+      frame.src = preview.frameUrl(port, target);
       onEvent({ type: "navigate", location: { port, path: target } });
     }
 
     return {
-      onFrameLoad: sendHello,
+      onFrameLoad() {
+        onEvent({ type: "bridge-ready", supported: false });
+      },
       navigate: loadPath,
       reload() {
         if (disposed) return;
-        const href = preview.frameUrl(port, currentPath);
-        if (acknowledged) {
-          frame.contentWindow?.postMessage(frameCommand({ command: "reload" }), new URL(href).origin);
-          return;
-        }
-        // Bridgeless reload strips any #fragment so reassigning frame.src performs a real reload,
-        // replacing the current history entry in place so Back returns to the previous page.
+        // Strip any #fragment so reassigning frame.src performs a real reload, replacing the
+        // current history entry in place so Back returns to the previous page.
         const target = withoutFragment(currentPath);
         currentPath = target;
         onEvent({ type: "navigate", location: { port, path: target }, replace: true });
@@ -162,7 +127,6 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
       dispose() {
         if (disposed) return;
         disposed = true;
-        acknowledged = false;
         stopWatch();
       },
     };
@@ -176,7 +140,7 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     tabUrl: (port, path) => preview.tabUrl(port, normalizePreviewPath(path)),
     locate: (href) => preview.locate(href),
     attachFrame,
-    onReloadNeeded: (listener) => preview.onReloadNeeded(listener),
+    onReloadNeeded: () => () => {},
     setRemotePorts(next) {
       remotePorts = next;
       emitServers();

@@ -12,7 +12,9 @@
 import { showPreviewFrame } from "bun-wasm/preview-origins";
 import { ui } from "./copy";
 import { DOMAIN_ATTRIBUTE } from "./frame-page-html";
+import { resolveRuntimePreviewDomain } from "./kind";
 
-const domain = document.currentScript?.getAttribute(DOMAIN_ATTRIBUTE);
+const rawDomain = document.currentScript?.getAttribute(DOMAIN_ATTRIBUTE);
+const domain = rawDomain ? resolveRuntimePreviewDomain(rawDomain, location.port) : undefined;
 document.title = ui.preview;
 showPreviewFrame(domain ? { domain } : null);

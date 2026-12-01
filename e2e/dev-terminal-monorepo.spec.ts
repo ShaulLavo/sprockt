@@ -1,17 +1,21 @@
 import { gzipSync } from "node:zlib";
-import type { Page, Route } from "@playwright/test";
+import type { Route } from "@playwright/test";
 import { buildTar, paxBody, type TarFixtureEntry } from "../src/importer/github/tar-writer.ts";
 import { TAB_POLICY } from "../src/runtime/tab-policy";
 import { expect, newWorkspace, runInTerminal, terminalText, test, writeFile } from "./helpers";
+import { expectPreviewText, PROBE } from "./preview-probe";
 
 const SERVER = (heading: string, port: number) => `
 console.log("DEV_BOOT_${port}");
+const PROBE_JS = ${JSON.stringify(PROBE)};
 Bun.serve({
   port: ${port},
-  fetch: () =>
-    new Response("<!doctype html><html><head><title>${heading}</title></head><body><h1>${heading}</h1></body></html>", {
-      headers: { "content-type": "text/html; charset=utf-8" },
-    }),
+  fetch: (request) =>
+    new URL(request.url).pathname === "/probe.js"
+      ? new Response(PROBE_JS, { headers: { "content-type": "text/javascript" } })
+      : new Response("<!doctype html><html><head><title>${heading}</title><script src='/probe.js'></script></head><body><h1>${heading}</h1></body></html>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
 });
 `;
 
@@ -28,15 +32,6 @@ function archive(files: Readonly<Record<string, string>>): Buffer {
   const fileEntries = Object.entries(files).map(([path, text]) => ({ path: `${root}/${path}`, bytes: text }));
   return gzipSync(buildTar(entries.concat(fileEntries)));
 }
-
-const frame = (page: Page) => page.frameLocator("[data-testid=wb-preview-iframe]");
-
-test.beforeEach(({ browserName }) => {
-  test.skip(
-    browserName === "webkit",
-    "mounted previews run in Chromium and Firefox; WebKit runs isolated previews",
-  );
-});
 
 test("starting dev server unhides terminal, streams live output in a dev tab, and honors Ctrl-C", async ({
   page,
@@ -60,7 +55,7 @@ test("starting dev server unhides terminal, streams live output in a dev tab, an
 
   // Preview auto-connects to the listening server.
   await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3000", { timeout: 15_000 });
-  await expect(frame(page).getByRole("heading")).toHaveText("Visible Dev Terminal");
+  await expectPreviewText(page, "h1", "Visible Dev Terminal");
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 
   // Pressing Ctrl-C inside the visible dev terminal stops the server cleanly.
@@ -101,7 +96,7 @@ test("GitHub import auto-starts the dev server once in a visible dev terminal an
   await expect(page.locator('[data-wb-term-session] [role="tab"]', { hasText: "dev" })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(frame(page).getByRole("heading")).toHaveText("Auto-started Import", { timeout: 20_000 });
+  await expectPreviewText(page, "h1", "Auto-started Import", { timeout: 20_000 });
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 
   // Stop, reload, and verify pendingImport was consumed so the server does not auto-start again.
@@ -136,7 +131,7 @@ test("monorepo app picker starts chosen workspace apps and switches between mult
   // Pick web · dev and start it in the dev terminal.
   await targetSelect.selectOption("apps/web:dev");
   await page.getByTestId("preview-start").click();
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono Web App", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Mono Web App", { timeout: 15_000 });
   const portSelect = page.getByTestId("wb-preview-port-select");
   await expect(portSelect).toHaveValue("3101");
   await expect(portSelect.locator('option[value="3101"]')).toHaveText(":3101 · web");
@@ -149,9 +144,9 @@ test("monorepo app picker starts chosen workspace apps and switches between mult
 
   // Switch between the two live ports in the preview switcher.
   await portSelect.selectOption("3102");
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono API App");
+  await expectPreviewText(page, "h1", "Mono API App");
   await portSelect.selectOption("3101");
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono Web App");
+  await expectPreviewText(page, "h1", "Mono Web App");
 });
 
 test("git and rg run cleanly inside Sprockt terminals", async ({ page }) => {
@@ -176,7 +171,7 @@ test("dev terminal survives interactive cd and shell exit across restarts", asyn
   await expect(page.getByTestId("save-state")).toHaveText("saved");
 
   await page.getByTestId("preview-start").click();
-  await expect(frame(page).getByRole("heading")).toHaveText("Anchored Dev", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Anchored Dev", { timeout: 15_000 });
 
   // Stop the server, change directory inside the reused dev tab, and start again.
   await page.getByTestId("preview-task").click();
@@ -185,7 +180,7 @@ test("dev terminal survives interactive cd and shell exit across restarts", asyn
   await expect.poll(() => terminalText(page), { timeout: 15_000 }).toContain("/workspace/nested");
 
   await page.getByTestId("preview-start").click();
-  await expect(frame(page).getByRole("heading")).toHaveText("Anchored Dev", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Anchored Dev", { timeout: 15_000 });
 
   // Stop again, exit the dev shell completely, and confirm Start creates a fresh dev tab.
   await page.getByTestId("preview-task").click();
@@ -197,7 +192,7 @@ test("dev terminal survives interactive cd and shell exit across restarts", asyn
   await expect(page.locator('[data-wb-term-session] [role="tab"]', { hasText: "dev" })).toHaveCount(2, {
     timeout: 15_000,
   });
-  await expect(frame(page).getByRole("heading")).toHaveText("Anchored Dev", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Anchored Dev", { timeout: 15_000 });
 });
 
 test("monorepo aligns initial picker with preferred app and preserves chosen app on tab takeover", async ({
@@ -230,7 +225,7 @@ test("monorepo aligns initial picker with preferred app and preserves chosen app
   // Explicitly choose api · dev and start it in tab 1.
   await targetSelect.selectOption("apps/api:dev");
   await page.getByTestId("preview-start").click();
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono API App", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Mono API App", { timeout: 15_000 });
   await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3102");
 
   // Open tab 2 on the same workspace: it follows api · dev, and keeps it after tab 1 closes.
@@ -241,7 +236,7 @@ test("monorepo aligns initial picker with preferred app and preserves chosen app
     timeout: 15_000,
   });
   await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
-  await expect(frame(second).getByRole("heading")).toHaveText("Mono API App", { timeout: 15_000 });
+  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
 
   await page.close();
   await expect(second.getByTestId("preview-task")).toBeEnabled({ timeout: 20_000 });
@@ -250,14 +245,14 @@ test("monorepo aligns initial picker with preferred app and preserves chosen app
   });
   await expect(second.getByTestId("preview-target-select")).toHaveValue("apps/api:dev");
   await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
-  await expect(frame(second).getByRole("heading")).toHaveText("Mono API App", { timeout: 15_000 });
+  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
 
   // Stopping and starting again in the successor tab keeps the inherited api · dev selection.
   await second.getByTestId("preview-task").click();
   await expect(second.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
   await expect(second.getByTestId("preview-target-select")).toHaveValue("apps/api:dev");
   await second.getByTestId("preview-start").click();
-  await expect(frame(second).getByRole("heading")).toHaveText("Mono API App", { timeout: 15_000 });
+  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
   await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
 });
 
@@ -280,7 +275,7 @@ test("picker stays on the running target when background edits promote another a
   const targetSelect = page.getByTestId("preview-target-select");
   await expect(targetSelect).toHaveValue("apps/api:dev");
   await page.getByTestId("preview-start").click();
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono API App", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Mono API App", { timeout: 15_000 });
 
   // Edit web's package.json so detection promotes web · dev to default while api · dev is running.
   await page.evaluate((files) => globalThis.sprockt?.workspace?.files.writeMany(files), {
@@ -295,6 +290,6 @@ test("picker stays on the running target when background edits promote another a
   // Picker must stay on apps/api:dev so selecting apps/web:dev actually triggers a switch.
   await expect(targetSelect).toHaveValue("apps/api:dev");
   await targetSelect.selectOption("apps/web:dev");
-  await expect(frame(page).getByRole("heading")).toHaveText("Mono Web App", { timeout: 15_000 });
+  await expectPreviewText(page, "h1", "Mono Web App", { timeout: 15_000 });
   await expect(targetSelect).toHaveValue("apps/web:dev");
 });

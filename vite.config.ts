@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-import { previewScripts } from "./src/preview/vite-plugin";
+import { isolatedPreviewHosts, previewScripts } from "./src/preview/vite-plugin";
 import { createGitHubProxyMiddleware } from "./worker/github-proxy-middleware.ts";
 
 // Waffle shares process state through SharedArrayBuffer, so every response needs cross-origin
@@ -59,7 +59,14 @@ function copyWorkbenchNotices(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), crossOriginIsolation(), githubProxy(), previewScripts(), copyWorkbenchNotices()],
+  plugins: [
+    isolatedPreviewHosts(),
+    react(),
+    crossOriginIsolation(),
+    githubProxy(),
+    previewScripts(),
+    copyWorkbenchNotices(),
+  ],
   resolve: {
     dedupe: [
       "react",
@@ -76,6 +83,6 @@ export default defineConfig({
   // replaces the first's message handler, so in attach mode Waffle's filesystem worker answered
   // programs from an empty tree.
   worker: { format: "es", rolldownOptions: { output: { codeSplitting: false } } },
-  server: { strictPort: true },
-  preview: { strictPort: true },
+  server: { strictPort: true, allowedHosts: [".localhost"] },
+  preview: { strictPort: true, allowedHosts: [".localhost"] },
 });

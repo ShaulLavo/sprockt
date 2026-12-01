@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { PreviewFrameEvent } from "@shaulavo/workbench/core";
-import type { FrameCommand, FrameMessage } from "../bridge";
+import type { FrameMessage } from "../bridge";
 import type { PreviewServer, PreviewTransport } from "../transport";
 import { createWafflePreviewAdapter } from "./waffle-adapter";
 
-function createFakeTransport(options?: { readonly takesCommands?: boolean }) {
+function createFakeTransport() {
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -12,11 +12,9 @@ function createFakeTransport(options?: { readonly takesCommands?: boolean }) {
   let currentServers: readonly PreviewServer[] = [];
   const serverListeners = new Set<(servers: readonly PreviewServer[]) => void>();
   let messageListener: ((message: FrameMessage) => void) | undefined;
-  let reloadListener: (() => void) | undefined;
 
   const transport: PreviewTransport = {
-    kind: "mounted",
-    takesCommands: options?.takesCommands ?? true,
+    kind: "isolated",
     serverEnv: {},
     whenReady: () => ready,
     register: () => {},
@@ -26,10 +24,11 @@ function createFakeTransport(options?: { readonly takesCommands?: boolean }) {
       serverListeners.add(listener);
       return () => serverListeners.delete(listener);
     },
-    frameUrl: (port, path) => `https://sprockt.test/__preview/ws1/${port}${path}`,
-    tabUrl: (port, path) => `https://sprockt.test/__preview/ws1/${port}${path}`,
+    frameUrl: (port, path) => `http://ws1-${port}-pv.localhost:4173${path}`,
+    tabUrl: (port, path) =>
+      `http://localhost:4173/preview-frame?url=${encodeURIComponent(`http://ws1-${port}-pv.localhost:4173${path}`)}`,
     locate(href) {
-      const match = /^https:\/\/sprockt\.test\/__preview\/ws1\/(\d+)(\/.*)$/.exec(href);
+      const match = /^http:\/\/ws1-(\d+)-pv\.localhost:4173(\/.*)$/.exec(href);
       if (!match?.[1] || !match[2]) return undefined;
       return { port: Number(match[1]), path: match[2] };
     },
@@ -37,12 +36,6 @@ function createFakeTransport(options?: { readonly takesCommands?: boolean }) {
       messageListener = listener;
       return () => {
         if (messageListener === listener) messageListener = undefined;
-      };
-    },
-    onReloadNeeded(listener) {
-      reloadListener = listener;
-      return () => {
-        if (reloadListener === listener) reloadListener = undefined;
       };
     },
     dispose: async () => {},
@@ -56,7 +49,6 @@ function createFakeTransport(options?: { readonly takesCommands?: boolean }) {
       for (const listener of serverListeners) listener(next);
     },
     emitMessage: (message: FrameMessage) => messageListener?.(message),
-    emitReloadNeeded: () => reloadListener?.(),
   };
 }
 
@@ -80,62 +72,42 @@ describe("createWafflePreviewAdapter", () => {
     adapter.dispose();
   });
 
-  it("handles bridged hello handshake, navigation, errors, and bridgeless fragment-stripping reload", async () => {
-    const fake = createFakeTransport({ takesCommands: true });
+  it("drives frame navigation, location reports, and fragment-stripping reload on isolated origins", async () => {
+    const fake = createFakeTransport();
     fake.resolveReady();
     const adapter = createWafflePreviewAdapter(fake.transport);
     await adapter.whenReady();
 
-    const posted: Array<{ message: FrameCommand; origin: string }> = [];
     const fakeFrame = {
-      src: "https://sprockt.test/__preview/ws1/3000/",
-      contentWindow: {
-        postMessage(message: FrameCommand, origin: string) {
-          posted.push({ message, origin });
-        },
-      },
+      src: "http://ws1-3000-pv.localhost:4173/",
     } as unknown as HTMLIFrameElement;
 
     const events: PreviewFrameEvent[] = [];
     const controller = adapter.attachFrame(fakeFrame, 3000, (event) => events.push(event));
 
-    // Before handshake acknowledgement, reload strips fragments and reloads via frame.src.
+    controller.onFrameLoad();
+    expect(events.at(-1)).toEqual({ type: "bridge-ready", supported: false });
+
     controller.navigate("/about#team");
-    expect(fakeFrame.src).toBe("https://sprockt.test/__preview/ws1/3000/about#team");
+    expect(fakeFrame.src).toBe("http://ws1-3000-pv.localhost:4173/about#team");
     controller.reload();
-    expect(fakeFrame.src).toBe("https://sprockt.test/__preview/ws1/3000/about");
+    expect(fakeFrame.src).toBe("http://ws1-3000-pv.localhost:4173/about");
     expect(events.at(-1)).toEqual({
       type: "navigate",
       location: { port: 3000, path: "/about" },
       replace: true,
     });
 
-    // onFrameLoad sends hello; matching hello ack marks bridged and routes navigate/reload via postMessage.
-    controller.onFrameLoad();
-    expect(posted).toEqual([
-      { message: { source: "sprockt-preview", command: "hello", id: 1 }, origin: "https://sprockt.test" },
+    fake.emitMessage({
+      source: "sprockt-preview",
+      type: "location",
+      href: "http://ws1-3000-pv.localhost:4173/pushed?x=1",
+      title: "Pushed",
+    });
+    expect(events.slice(-2)).toEqual([
+      { type: "navigate", location: { port: 3000, path: "/pushed?x=1" } },
+      { type: "title", title: "Pushed" },
     ]);
-    fake.emitMessage({ source: "sprockt-preview", type: "hello", id: 1 });
-    expect(events.at(-1)).toEqual({ type: "bridge-ready", supported: true });
-
-    controller.navigate("/../5174/about");
-    expect(posted.at(-1)).toEqual({
-      message: {
-        source: "sprockt-preview",
-        command: "navigate",
-        href: "https://sprockt.test/__preview/ws1/3000/5174/about",
-      },
-      origin: "https://sprockt.test",
-    });
-
-    controller.reload();
-    expect(posted.at(-1)).toEqual({
-      message: { source: "sprockt-preview", command: "reload" },
-      origin: "https://sprockt.test",
-    });
-
-    fake.emitMessage({ source: "sprockt-preview", type: "error", message: "kaboom" });
-    expect(events.at(-1)).toEqual({ type: "error", message: "kaboom" });
 
     controller.dispose();
     adapter.dispose();
