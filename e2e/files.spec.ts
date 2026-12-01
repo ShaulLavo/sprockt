@@ -6,6 +6,7 @@ import {
   expect,
   newWorkspace,
   runInTerminal,
+  terminalText,
   test,
   typeInEditor,
   withoutAutosave,
@@ -548,8 +549,15 @@ test("filtering finds files in unopened folders, batch drag preflights collision
   const filler = Array.from({ length: 100 }, (_, i) => `f-${String(i + 1).padStart(3, "0")}.txt`).join(" ");
   await runInTerminal(
     page,
-    `mkdir -p closed dest && touch closed/needle.txt a.txt b.txt dest/b.txt ${filler}`,
+    `mkdir -p closed dest && touch closed/needle.txt a.txt b.txt dest/b.txt ${filler} && printf 'TOUCH_%s\\n' DONE`,
   );
+  // Wait for the 100-file burst and any watch resync to settle before focusing the tree.
+  await expect.poll(() => terminalText(page)).toContain("TOUCH_DONE");
+  await saved(page);
+  const scroller = page.locator("[data-wb-tree-scroller]");
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThanOrEqual(800);
   await expect(row(page, "closed")).toBeVisible();
   await expect(row(page, "dest")).toBeVisible();
   await expect(row(page, "f-001.txt")).toBeVisible();
@@ -580,7 +588,6 @@ test("filtering finds files in unopened folders, batch drag preflights collision
   await expect(row(page, "dest/b.txt")).toBeVisible();
 
   // Reloading restores the saved scroll offset once the 100 lazy root rows load.
-  const scroller = page.locator("[data-wb-tree-scroller]");
   await expect
     .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
     .toBeGreaterThanOrEqual(800);
@@ -588,6 +595,11 @@ test("filtering finds files in unopened folders, batch drag preflights collision
     el.scrollTop = 800;
   });
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThanOrEqual(700);
+  await expect
+    .poll(() =>
+      page.evaluate((key) => Number(sessionStorage.getItem(key) ?? "0"), `sprockt:${id}:explorer-scroll`),
+    )
+    .toBeGreaterThanOrEqual(700);
   await saved(page);
   await page.goto(`/w/${id}`);
   await expect(page.getByTestId("file-tree")).toBeVisible();
