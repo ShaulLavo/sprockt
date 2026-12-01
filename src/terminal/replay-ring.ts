@@ -16,8 +16,7 @@ type SequenceScanResult =
 export interface ReplayGroundTransition {
   /**
    * The complete buffered sequence (`<= 64 KiB`) or completed UTF-8 code point that returned the
-   * parser to `Ground`, or `null` when an oversized (`> 64 KiB`) or ESC-cancelled sequence was
-   * dropped.
+   * parser to `Ground`, or `null` when an oversized (`> 64 KiB`) sequence was dropped.
    */
   readonly completedSequence: Uint8Array | null;
   /** Remaining bytes from the incoming chunk starting strictly at `Ground`. */
@@ -93,6 +92,7 @@ function utf8SafeSplitEnd(slice: Uint8Array, offset: number, maxEnd: number): nu
 
 function stepEscapeState(byte: number): ParserState {
   if (byte === 0x18 || byte === 0x1a) return "ground";
+  if (byte === 0x1b) return "escape";
   if (byte < 0x20 || byte === 0x7f || (byte >= 0x20 && byte <= 0x2f)) return "escape";
   if (byte === 0x5b) return "csi"; // [
   if (byte === 0x5d) return "osc"; // ]
@@ -211,12 +211,13 @@ export class TerminalReplayRing {
   }
 
   private continuePendingSequence(chunk: Uint8Array): ReplayRingFeedResult {
-    const scan = this.scanSequence(chunk, 0);
+    const scan = this.scanSequence(chunk, 0, this.sequenceBytes, this.overflowed);
     if (scan.kind === "pending") {
       this.appendToSequence(chunk);
       return { groundTransition: null };
     }
     if (scan.kind === "cancelled") {
+      // Only reached when an oversized (>64 KiB) sequence was cancelled by a new ESC.
       this.resetSequence();
       const resumed = scan.prependEsc ? prependByte(0x1b, chunk) : chunk.subarray(scan.restartOffset);
       this.feedFromGround(resumed, 0);
@@ -240,12 +241,14 @@ export class TerminalReplayRing {
       if (pos >= chunk.byteLength) break;
       this.state = "escape";
       this.overflowed = false;
-      const scan = this.scanSequence(chunk, pos + 1);
+      const scan = this.scanSequence(chunk, pos + 1, 1, false);
       if (scan.kind === "pending") {
         this.appendToSequence(chunk.subarray(pos));
         break;
       }
       if (scan.kind === "cancelled") {
+        // An inline >64 KiB sequence was cancelled by a new ESC: drop the oversized prefix and
+        // restart parsing cleanly from the new ESC.
         this.resetSequence();
         pos = scan.restartOffset;
         continue;
@@ -269,22 +272,47 @@ export class TerminalReplayRing {
     if (commitEnd > 0) this.pushGroundText(slice.subarray(0, commitEnd));
   }
 
-  private scanSequence(chunk: Uint8Array, start: number): SequenceScanResult {
+  private scanSequence(
+    chunk: Uint8Array,
+    start: number,
+    priorBytes: number,
+    alreadyOverflowed: boolean,
+  ): SequenceScanResult {
+    let overflowed = alreadyOverflowed;
+    let lastRestart: SequenceScanResult | null = null;
     for (let i = start; i < chunk.byteLength; i += 1) {
       if (this.state === "ground") return { kind: "ground", end: i };
-      const step = stepSequenceByte(this.state, chunk[i]!);
-      if (step === "cancel_current") {
-        return { kind: "cancelled", restartOffset: i, prependEsc: false };
+      const byte = chunk[i]!;
+      const step = stepSequenceByte(this.state, byte);
+      const totalBytes = priorBytes + (i - start) + 1;
+      if (step === "cancel_current" || step === "cancel_previous") {
+        const candidate = this.cancelledAt(step, i);
+        if (overflowed || totalBytes > this.maxSequenceBytes) return candidate;
+        lastRestart = candidate;
+        // Bounded sequence cancelled by a new ESC: keep its bytes (preserving live side effects
+        // like ESC-dispatched OSC titles or C0 controls inside a cancelled CSI) and transition
+        // directly into the new escape sequence.
+        this.state = step === "cancel_current" ? "escape" : stepEscapeState(byte);
+        if (this.state === "ground") return { kind: "ground", end: i + 1 };
+        continue;
       }
-      if (step === "cancel_previous") {
-        return i > 0
-          ? { kind: "cancelled", restartOffset: i - 1, prependEsc: false }
-          : { kind: "cancelled", restartOffset: 0, prependEsc: true };
+      if (totalBytes > this.maxSequenceBytes) {
+        if (lastRestart) return lastRestart;
+        overflowed = true;
       }
       this.state = step;
       if (this.state === "ground") return { kind: "ground", end: i + 1 };
     }
     return { kind: "pending" };
+  }
+
+  private cancelledAt(step: "cancel_current" | "cancel_previous", index: number): SequenceScanResult {
+    if (step === "cancel_current") {
+      return { kind: "cancelled", restartOffset: index, prependEsc: false };
+    }
+    return index > 0
+      ? { kind: "cancelled", restartOffset: index - 1, prependEsc: false }
+      : { kind: "cancelled", restartOffset: 0, prependEsc: true };
   }
 
   private resetSequence(): void {

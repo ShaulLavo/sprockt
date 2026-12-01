@@ -159,14 +159,7 @@ export function createSprocktTerminalThemeSubscribable(
 export interface WaffleTerminalBridge {
   readonly adapter: TerminalAdapter;
   bindTerminalHandle(sessionId: string, terminal: Terminal): void;
-  clearTerminal(terminal: Terminal, attachment: TerminalAttachment | null): void;
-}
-
-function clearTerminal(terminal: Terminal, attachment: TerminalAttachment | null): void {
-  terminal.clearSelection();
-  terminal.write("\x1b[3J\x1b[2J\x1b[H");
-  attachment?.write("\x0c");
-  terminal.focus();
+  clearTerminal(sessionId: string, terminal: Terminal, attachment: TerminalAttachment | null): void;
 }
 
 /** Normalizes a terminal file link candidate (`./foo`, `/workspace/foo`, `foo`) to a project-relative path. */
@@ -261,6 +254,14 @@ export function createWaffleTerminalBridge(
         terminal.write("\x1b[3J\x1b[2J\x1b[H");
       },
     });
+  }
+
+  function clearTerminal(sessionId: string, terminal: Terminal, attachment: TerminalAttachment | null): void {
+    terminals.clearHistory(sessionId);
+    terminal.clearSelection();
+    terminal.write("\x1b[3J\x1b[2J\x1b[H");
+    attachment?.write("\x0c");
+    terminal.focus();
   }
 
   return { adapter, bindTerminalHandle, clearTerminal };

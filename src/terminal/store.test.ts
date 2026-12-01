@@ -411,5 +411,37 @@ describe("createTerminalStore", () => {
     harness.drivers[1]!.emitOutput("\x1b[?2004hHELLO");
     expect(oscEvents.slice(2)).toEqual([{ type: "output", data: encoder.encode("\x1b[?2004hHELLO") }]);
     oscAbort.abort();
+
+    // Bounded OSC title and C0 newline inside a cancelled CSI survive for waiting and late views.
+    const boundedId = store.create();
+    harness.drivers[2]!.resolveBoot();
+    await store.waitForProcess(boundedId);
+    harness.drivers[2]!.emitOutput("HOME\x1b[");
+
+    const waitingEvents: TerminalStreamEvent[] = [];
+    const waitingAbort = new AbortController();
+    await store.attachView(boundedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: waitingAbort.signal,
+      onEvent: (event) => waitingEvents.push(event),
+    });
+    harness.drivers[2]!.emitOutput("\n\x1b[?2004hHELLO");
+    expect(waitingEvents.slice(3)).toEqual([
+      { type: "output", data: encoder.encode("\x1b[\n\x1b[?2004h"), sendReply: null },
+      { type: "output", data: encoder.encode("HELLO") },
+    ]);
+    waitingAbort.abort();
+
+    // clearHistory empties retained replay so reattaching never resurrects cleared scrollback.
+    store.clearHistory(boundedId);
+    const clearedEvents: TerminalStreamEvent[] = [];
+    const clearedAbort = new AbortController();
+    await store.attachView(boundedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: clearedAbort.signal,
+      onEvent: (event) => clearedEvents.push(event),
+    });
+    expect(clearedEvents.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
+    clearedAbort.abort();
   });
 });

@@ -149,7 +149,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }
         }}
         onTitleChange={(sessionId, title) => terminals.setShellTitle(sessionId, title)}
-        onClear={(_sessionId, terminal, attachment) => bridge.clearTerminal(terminal, attachment)}
+        onClear={(sessionId, terminal, attachment) => bridge.clearTerminal(sessionId, terminal, attachment)}
         onError={(message, cause) => console.error("[terminal]", message, cause)}
         onPasteFailed={() => showNotice(ui.menu.pasteFallback)}
         renderEmpty={() => (

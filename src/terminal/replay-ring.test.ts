@@ -159,6 +159,43 @@ describe("TerminalReplayRing", () => {
     expect(decodeAll(splitRing.snapshot())).toBe("\x1b[?2004hHELLO");
   });
 
+  it("preserves bounded sequence effects when ESC starts another sequence", () => {
+    // Bounded OSC title dispatched on cancelling ESC (split across chunks)
+    const oscRing = new TerminalReplayRing();
+    oscRing.feed(enc.encode("\x1b]0;Paint"));
+    expect(oscRing.inGround).toBe(false);
+    const oscRes = oscRing.feed(enc.encode("\x1b[?2004hHELLO"));
+    expect(oscRing.inGround).toBe(true);
+    expect(dec.decode(oscRes.groundTransition!.completedSequence!)).toBe("\x1b]0;Paint\x1b[?2004h");
+    expect(dec.decode(oscRes.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(oscRing.snapshot())).toBe("\x1b]0;Paint\x1b[?2004hHELLO");
+
+    // Bounded CSI with C0 newline cancelled by ESC (split across chunks)
+    const csiRing = new TerminalReplayRing();
+    csiRing.feed(enc.encode("HOME\x1b["));
+    expect(csiRing.inGround).toBe(false);
+    const csiRes = csiRing.feed(enc.encode("\n\x1b[?2004hHELLO"));
+    expect(csiRing.inGround).toBe(true);
+    expect(dec.decode(csiRes.groundTransition!.completedSequence!)).toBe("\x1b[\n\x1b[?2004h");
+    expect(dec.decode(csiRes.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(csiRing.snapshot())).toBe("HOME\x1b[\n\x1b[?2004hHELLO");
+
+    // Inline single-chunk bounded cancellations keep both effects intact.
+    const inlineRing = new TerminalReplayRing();
+    inlineRing.feed(enc.encode("\x1b]0;Paint\x1b[?2004hHOME\x1b[\n\x1b[?2004hHELLO"));
+    expect(inlineRing.inGround).toBe(true);
+    expect(decodeAll(inlineRing.snapshot())).toBe("\x1b]0;Paint\x1b[?2004hHOME\x1b[\n\x1b[?2004hHELLO");
+
+    // Near-64 KiB bounded OSC followed by CSI that crosses 64 KiB drops the OSC prefix and keeps the CSI.
+    const edgeRing = new TerminalReplayRing();
+    edgeRing.feed(enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES - 6)}`));
+    const edgeRes = edgeRing.feed(enc.encode("\x1b[?2004hHELLO"));
+    expect(edgeRing.inGround).toBe(true);
+    expect(edgeRes.groundTransition!.completedSequence).toBeNull();
+    expect(dec.decode(edgeRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(decodeAll(edgeRing.snapshot())).toBe("\x1b[?2004hHELLO");
+  });
+
   it("releases evicted byte arrays from the backing records array immediately", () => {
     const ring = new TerminalReplayRing(MAX_REPLAY_BYTES, MAX_SEQUENCE_BUFFER_BYTES);
     const record = enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES - 6)}\x07`);

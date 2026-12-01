@@ -106,6 +106,8 @@ export interface TerminalStore {
   onRevealRequest(listener: () => void): () => void;
   /** Updates the tab title from OSC shell title sequences. */
   setShellTitle(id: string, title: string): void;
+  /** Clears retained replay history for a session so future attachments do not replay cleared output. */
+  clearHistory(id: string): void;
   /**
    * Stops every shell (including sessions already closed via `close()` whose disposal is still in
    * flight) and closes every tab. Later `create` calls open nothing.
@@ -519,6 +521,9 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       return () => revealListeners.delete(listener);
     },
     setShellTitle: (id, title) => tabs.set((state) => shellTitle(state, id, title)),
+    clearHistory(id) {
+      entries.get(id)?.replayRing.clear();
+    },
     async shutdown() {
       stopped = true;
       const activeDisposals: Promise<void>[] = [];
