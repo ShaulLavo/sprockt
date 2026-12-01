@@ -160,40 +160,47 @@ describe("TerminalReplayRing", () => {
   });
 
   it("preserves bounded sequence effects when ESC starts another sequence", () => {
-    // Bounded OSC title dispatched on cancelling ESC (split across chunks)
+    // Bounded OSC title dispatched on cancelling ESC (split across chunks): historical OSC closes
+    // cleanly with ST while the new CSI starts in postBoundary (so post-attach queries can reply).
     const oscRing = new TerminalReplayRing();
     oscRing.feed(enc.encode("\x1b]0;Paint"));
     expect(oscRing.inGround).toBe(false);
     const oscRes = oscRing.feed(enc.encode("\x1b[?2004hHELLO"));
     expect(oscRing.inGround).toBe(true);
-    expect(dec.decode(oscRes.groundTransition!.completedSequence!)).toBe("\x1b]0;Paint\x1b[?2004h");
-    expect(dec.decode(oscRes.groundTransition!.postBoundary)).toBe("HELLO");
-    expect(decodeAll(oscRing.snapshot())).toBe("\x1b]0;Paint\x1b[?2004hHELLO");
+    expect(dec.decode(oscRes.groundTransition!.completedSequence!)).toBe("\x1b]0;Paint\x1b\\");
+    expect(dec.decode(oscRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(decodeAll(oscRing.snapshot())).toBe("\x1b]0;Paint\x1b\\\x1b[?2004hHELLO");
 
-    // Bounded CSI with C0 newline cancelled by ESC (split across chunks)
+    // Bounded CSI with C0 newline cancelled by ESC (split across chunks): closes with CAN.
     const csiRing = new TerminalReplayRing();
     csiRing.feed(enc.encode("HOME\x1b["));
     expect(csiRing.inGround).toBe(false);
     const csiRes = csiRing.feed(enc.encode("\n\x1b[?2004hHELLO"));
     expect(csiRing.inGround).toBe(true);
-    expect(dec.decode(csiRes.groundTransition!.completedSequence!)).toBe("\x1b[\n\x1b[?2004h");
-    expect(dec.decode(csiRes.groundTransition!.postBoundary)).toBe("HELLO");
-    expect(decodeAll(csiRing.snapshot())).toBe("HOME\x1b[\n\x1b[?2004hHELLO");
+    expect(dec.decode(csiRes.groundTransition!.completedSequence!)).toBe("\x1b[\n\x18");
+    expect(dec.decode(csiRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
+    expect(decodeAll(csiRing.snapshot())).toBe("HOME\x1b[\n\x18\x1b[?2004hHELLO");
 
-    // Inline single-chunk bounded cancellations keep both effects intact.
+    // Inline single-chunk bounded cancellations keep both effects intact as Ground-to-Ground records.
     const inlineRing = new TerminalReplayRing();
     inlineRing.feed(enc.encode("\x1b]0;Paint\x1b[?2004hHOME\x1b[\n\x1b[?2004hHELLO"));
     expect(inlineRing.inGround).toBe(true);
-    expect(decodeAll(inlineRing.snapshot())).toBe("\x1b]0;Paint\x1b[?2004hHOME\x1b[\n\x1b[?2004hHELLO");
+    expect(decodeAll(inlineRing.snapshot())).toBe(
+      "\x1b]0;Paint\x1b\\\x1b[?2004hHOME\x1b[\n\x18\x1b[?2004hHELLO",
+    );
 
-    // Near-64 KiB bounded OSC followed by CSI that crosses 64 KiB drops the OSC prefix and keeps the CSI.
+    // Near-64 KiB bounded OSC followed by split replacement CSI across two chunks preserves CSI.
     const edgeRing = new TerminalReplayRing();
     edgeRing.feed(enc.encode(`\x1b]0;${"a".repeat(MAX_SEQUENCE_BUFFER_BYTES - 6)}`));
-    const edgeRes = edgeRing.feed(enc.encode("\x1b[?2004hHELLO"));
+    const splitCsiStart = edgeRing.feed(enc.encode("\x1b["));
+    expect(edgeRing.inGround).toBe(false);
+    expect(splitCsiStart.groundTransition).not.toBeNull();
+    expect(dec.decode(splitCsiStart.groundTransition!.postBoundary)).toBe("\x1b[");
+    const splitCsiEnd = edgeRing.feed(enc.encode("?2004hHELLO"));
     expect(edgeRing.inGround).toBe(true);
-    expect(edgeRes.groundTransition!.completedSequence).toBeNull();
-    expect(dec.decode(edgeRes.groundTransition!.postBoundary)).toBe("\x1b[?2004hHELLO");
-    expect(decodeAll(edgeRing.snapshot())).toBe("\x1b[?2004hHELLO");
+    expect(dec.decode(splitCsiEnd.groundTransition!.completedSequence!)).toBe("\x1b[?2004h");
+    expect(dec.decode(splitCsiEnd.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(edgeRing.snapshot()).endsWith("\x1b[?2004hHELLO")).toBe(true);
   });
 
   it("releases evicted byte arrays from the backing records array immediately", () => {

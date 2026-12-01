@@ -427,10 +427,30 @@ describe("createTerminalStore", () => {
     });
     harness.drivers[2]!.emitOutput("\n\x1b[?2004hHELLO");
     expect(waitingEvents.slice(3)).toEqual([
-      { type: "output", data: encoder.encode("\x1b[\n\x1b[?2004h"), sendReply: null },
-      { type: "output", data: encoder.encode("HELLO") },
+      { type: "output", data: encoder.encode("\x1b[\n\x18"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b[?2004hHELLO") },
     ]);
     waitingAbort.abort();
+
+    // A new DSR query cancelling a historical OSC starts after attachment and keeps live replies.
+    const dsrAfterOscId = store.create();
+    harness.drivers[3]!.resolveBoot();
+    await store.waitForProcess(dsrAfterOscId);
+    harness.drivers[3]!.emitOutput("\x1b]0;Paint");
+
+    const dsrEvents: TerminalStreamEvent[] = [];
+    const dsrAbort = new AbortController();
+    await store.attachView(dsrAfterOscId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: dsrAbort.signal,
+      onEvent: (event) => dsrEvents.push(event),
+    });
+    harness.drivers[3]!.emitOutput("\x1b[6n");
+    expect(dsrEvents.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;Paint\x1b\\"), sendReply: null },
+      { type: "output", data: encoder.encode("\x1b[6n") },
+    ]);
+    dsrAbort.abort();
 
     // clearHistory empties retained replay so reattaching never resurrects cleared scrollback.
     store.clearHistory(boundedId);
