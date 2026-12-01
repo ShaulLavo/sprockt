@@ -77,6 +77,7 @@ export function runQuickOpenListing(
   void (async () => {
     try {
       const paths = await list({ signal: controller.signal });
+      if (controller.signal.aborted) return;
       const outcome = session.finishListing(request);
       if (outcome.accept) onLanded(paths, outcome.submit);
     } catch {

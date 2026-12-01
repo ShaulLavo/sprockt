@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { createFilesystemConnection, FilesystemClient, FilesystemService, MemoryBackend } from "waffle/fs";
+import {
+  createFilesystemConnection,
+  createFilesystemIdentity,
+  FilesystemClient,
+  FilesystemService,
+  MemoryBackend,
+} from "waffle/fs";
 import { MemFS } from "waffle/fs/memory";
 import {
   createProjectPathIndex,
+  createWafflePathCrawler,
   isValidProjectPath,
   listProjectPaths,
   walkPrunedProjectPaths,
+  type WafflePathCrawlerHost,
   type WalkClient,
 } from "./path-index";
 import { createProjectFiles, type ProjectFilesystem, type ProjectWatchCallbacks } from "./project-files";
@@ -152,6 +160,143 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
     expect(isValidProjectPath("a/../b")).toBe(false);
     expect(isValidProjectPath("a/./b")).toBe(false);
     expect(isValidProjectPath("a\0b")).toBe(false);
+  });
+
+  test("falls back to listProjectPaths when a nested directory hits Waffle's snapshot bound or a regular file is mode 0200", async () => {
+    const mem = new MemFS();
+    const deepDir = Array.from({ length: 130 }, (_, i) => `d${i}`).join("/");
+    mem.mkdirp(`/workspace/${deepDir}`);
+    mem.writeFile("/workspace/root.ts", "root");
+    mem.writeFile(`/workspace/${deepDir}/leaf.ts`, "deep");
+    mem.writeFile("/workspace/write-only.ts", "secret");
+    const rootHandle = mem.preopen("/");
+    const resolved = mem.resolve(rootHandle, "workspace/write-only.ts", false, false);
+    if (typeof resolved === "number" || resolved.node === undefined) throw new Error("missing file");
+    mem.setMode(resolved.node, 0o200);
+
+    const backend = new MemoryBackend(mem);
+    const service = new FilesystemService(backend);
+    let listFallbackCalls = 0;
+    const host: WafflePathCrawlerHost = {
+      filesystem: {
+        drain: async () => {},
+        fork: () => {
+          const pair = createFilesystemConnection();
+          service.connect(pair.server);
+          return pair.client;
+        },
+        listFiles: async (path) => {
+          listFallbackCalls += 1;
+          return mem.listFiles(path);
+        },
+      },
+    };
+    const crawler = createWafflePathCrawler(host);
+    const projectFs: ProjectFilesystem = {
+      mkdirp: async (path) => {
+        mem.mkdirp(path);
+      },
+      writeFile: async (path, content) => {
+        mem.writeFile(path, content);
+      },
+      readFile: async (path) => mem.readFile(path),
+      listFiles: async (path) => mem.listFiles(path),
+      remove: async (path) => mem.remove(path),
+      move: async () => {},
+      flush: async () => {},
+      resolvePath: async (path) => {
+        const entry = mem.lookup(path);
+        return entry ? { path, kind: entry.kind } : undefined;
+      },
+      lookup: async (path) => mem.lookup(path),
+    };
+    const files = createProjectFiles(projectFs, () => () => {}, undefined, undefined, crawler);
+    try {
+      const listed = await files.list();
+      expect(listed).toEqual([`${deepDir}/leaf.ts`, "root.ts", "write-only.ts"]);
+      expect(listFallbackCalls).toBe(1);
+
+      // Remove deep dir so only the mode-0200 file remains and verify FileService still preserves its name.
+      mem.remove("/workspace/d0");
+      const listedWriteOnly = await files.list();
+      expect(listedWriteOnly).toEqual(["root.ts", "write-only.ts"]);
+      expect(listFallbackCalls).toBe(2);
+    } finally {
+      files.dispose();
+      service.dispose();
+    }
+  });
+
+  test("recreates the client and retries after a transient preopen failure, and never opens a fork after dispose", async () => {
+    const mem = new MemFS();
+    mem.mkdirp("/workspace");
+    mem.writeFile("/workspace/ok.ts", "ok");
+    const backend = new MemoryBackend(mem);
+    const service = new FilesystemService(backend);
+    const identity = createFilesystemIdentity();
+
+    let forks = 0;
+    let preopenAttempts = 0;
+    const drainGate = Promise.withResolvers<void>();
+    let blockDrain = false;
+
+    const host: WafflePathCrawlerHost = {
+      filesystem: {
+        drain: async () => {
+          if (blockDrain) await drainGate.promise;
+        },
+        fork: () => {
+          forks += 1;
+          const pair = createFilesystemConnection(identity);
+          service.connect(pair.server);
+          return pair.client;
+        },
+        listFiles: async (path) => mem.listFiles(path),
+      },
+    };
+
+    const crawler = createWafflePathCrawler(host, (connection) => {
+      const real = new FilesystemClient(connection);
+      return {
+        async asyncCall(operation, args) {
+          if (operation === "preopen") {
+            preopenAttempts += 1;
+            if (preopenAttempts === 1) throw Object.assign(new Error("revoked"), { errno: 11 });
+          }
+          return real.asyncCall(operation, args);
+        },
+        dispose: () => real.dispose(),
+      };
+    });
+
+    try {
+      await expect(crawler.crawl()).rejects.toThrow("revoked");
+      expect(await crawler.crawl()).toEqual(["ok.ts"]);
+      expect(preopenAttempts).toBe(2);
+      expect(forks).toBe(2);
+    } finally {
+      crawler.dispose();
+    }
+
+    // Disposing while drain() is paused must prevent opening any new fork.
+    let forksAfterDispose = 0;
+    blockDrain = true;
+    const disposedCrawler = createWafflePathCrawler({
+      filesystem: {
+        drain: () => drainGate.promise,
+        fork: () => {
+          forksAfterDispose += 1;
+          return host.filesystem.fork();
+        },
+        listFiles: async (path) => mem.listFiles(path),
+      },
+    });
+    const pendingCrawl = disposedCrawler.crawl();
+    disposedCrawler.dispose();
+    drainGate.resolve();
+    await expect(pendingCrawl).rejects.toThrow("disposed");
+    expect(forksAfterDispose).toBe(0);
+    service.dispose();
   });
 });
 

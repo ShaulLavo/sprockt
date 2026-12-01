@@ -84,6 +84,38 @@ test("aborting a superseded listing does not disarm pending Enter for its replac
   cancelSecond();
 });
 
+test("canceling an already-fulfilled listing before its continuation runs does not consume deferred Enter", async () => {
+  const session = createQuickOpenSession();
+  const landed: { readonly paths: readonly string[]; readonly submit: boolean }[] = [];
+  const first = Promise.withResolvers<readonly string[]>();
+  const second = Promise.withResolvers<readonly string[]>();
+
+  const cancelFirst = runQuickOpenListing(
+    session,
+    () => first.promise,
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  expect(session.submit(false)).toBe("wait");
+
+  // Resolve the first listing and immediately cancel it before its async continuation runs.
+  first.resolve(["stale.ts"]);
+  cancelFirst();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(landed).toEqual([]);
+
+  const cancelSecond = runQuickOpenListing(
+    session,
+    () => second.promise,
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  second.resolve(["fresh.ts"]);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(landed).toEqual([{ paths: ["fresh.ts"], submit: true }]);
+  cancelSecond();
+});
+
 test("a non-aborted listing failure still disarms pending Enter", async () => {
   const session = createQuickOpenSession();
   const landed: { readonly paths: readonly string[]; readonly submit: boolean }[] = [];

@@ -12,7 +12,9 @@ import type { WatchEvent } from "./watch";
 
 const PROJECT_DIRECTORY = PROJECT_ROOT.slice(1);
 const WALK_PAGE_SIZE = 128;
-const WALK_FALLBACK_ERRNOS = new Set([6, 37, 58]);
+const WALK_SKIP_ERRNOS = new Set([44, 54]);
+const WALK_FALLBACK_ERRNOS = new Set([2, 6, 37, 58]);
+const WALK_RECONNECT_ERRNOS = new Set([11]);
 
 export interface WalkGlobPattern {
   readonly kind: "basename" | "path";
@@ -103,10 +105,24 @@ export function isValidProjectPath(path: string): boolean {
   return path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 }
 
-function isWalkFallbackError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("errno" in error)) return false;
+function errorCode(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null || !("errno" in error)) return undefined;
   const code = (error as { readonly errno?: unknown }).errno;
-  return typeof code === "number" && WALK_FALLBACK_ERRNOS.has(code);
+  return typeof code === "number" ? code : undefined;
+}
+
+function isWalkFallbackError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code !== undefined && WALK_FALLBACK_ERRNOS.has(code);
+}
+
+function isWalkReconnectError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code !== undefined && WALK_RECONNECT_ERRNOS.has(code);
+}
+
+function makeWalkErrnoError(errno: number, path: string): Error & { readonly errno: number } {
+  return Object.assign(new Error(`Waffle walk failed on "${path}" with errno ${errno}`), { errno });
 }
 
 async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -126,7 +142,11 @@ async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pro
 
 function collectWalkEntries(entries: readonly WalkEntry[], files: string[]): void {
   for (const entry of entries) {
-    if (entry.kind === "file" && isValidProjectPath(entry.path)) files.push(entry.path);
+    if (entry.kind === "file") {
+      if (isValidProjectPath(entry.path)) files.push(entry.path);
+      continue;
+    }
+    if (!WALK_SKIP_ERRNOS.has(entry.errno)) throw makeWalkErrnoError(entry.errno, entry.path);
   }
 }
 
@@ -182,41 +202,77 @@ export async function listProjectPaths(filesystem: {
   return Object.freeze(files.sort());
 }
 
+export interface WafflePathCrawlerHost {
+  readonly filesystem: Pick<Runtime["filesystem"], "drain" | "fork" | "listFiles">;
+}
+
 /**
  * Kernel-confined project path crawler backed by a forked Waffle `FilesystemClient`.
- * Falls back to `listFiles` only if the backend does not support walks or hits a walk bound.
+ * Falls back to `listFiles` only if the backend does not support walks, hits a walk bound,
+ * or encounters a permission-checked entry (e.g. a mode `0200` file) whose name `listFiles` still lists.
  */
-export function createWafflePathCrawler(runtime: Runtime): ProjectPathCrawler {
-  let client: FilesystemClient | undefined;
+export function createWafflePathCrawler(
+  runtime: WafflePathCrawlerHost,
+  openClient: (connection: ReturnType<Runtime["filesystem"]["fork"]>) => WalkClient = (connection) =>
+    new FilesystemClient(connection),
+): ProjectPathCrawler {
+  let disposed = false;
+  let client: WalkClient | undefined;
   let rootHandle: Promise<number> | undefined;
 
-  async function ensureRoot(): Promise<{ readonly client: FilesystemClient; readonly root: number }> {
-    const connection = (client ??= new FilesystemClient(runtime.filesystem.fork()));
+  function resetClient(target?: WalkClient): void {
+    if (target && client !== target) return;
+    client?.dispose();
+    client = undefined;
+    rootHandle = undefined;
+  }
+
+  function assertAlive(): void {
+    if (disposed) throw new Error("Project path crawler has been disposed");
+  }
+
+  async function ensureRoot(): Promise<{ readonly client: WalkClient; readonly root: number }> {
+    assertAlive();
+    const connection = (client ??= openClient(runtime.filesystem.fork()));
     if (!rootHandle) {
-      const pending = connection.asyncCall("preopen", ["/"]) as Promise<number>;
-      rootHandle = pending.catch((error: unknown) => {
-        if (rootHandle === pending) rootHandle = undefined;
+      let tracked: Promise<number>;
+      tracked = (connection.asyncCall("preopen", ["/"]) as Promise<number>).catch((error: unknown) => {
+        if (rootHandle === tracked) rootHandle = undefined;
+        resetClient(connection);
         throw error;
       });
+      rootHandle = tracked;
     }
-    return { client: connection, root: await rootHandle };
+    const root = await rootHandle;
+    assertAlive();
+    return { client: connection, root };
   }
 
   return {
     async crawl() {
+      assertAlive();
       await runtime.filesystem.drain();
+      assertAlive();
+      let activeClient: WalkClient | undefined;
       try {
-        const { client: connection, root } = await ensureRoot();
-        return await walkPrunedProjectPaths(connection, root);
+        const opened = await ensureRoot();
+        activeClient = opened.client;
+        const paths = await walkPrunedProjectPaths(opened.client, opened.root);
+        assertAlive();
+        return paths;
       } catch (error) {
-        if (isWalkFallbackError(error)) return listProjectPaths(runtime.filesystem);
+        if (isWalkReconnectError(error)) resetClient(activeClient);
+        if (!disposed && isWalkFallbackError(error)) {
+          const paths = await listProjectPaths(runtime.filesystem);
+          assertAlive();
+          return paths;
+        }
         throw error;
       }
     },
     dispose() {
-      client?.dispose();
-      client = undefined;
-      rootHandle = undefined;
+      disposed = true;
+      resetClient();
     },
   };
 }
