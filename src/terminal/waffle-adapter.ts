@@ -2,7 +2,6 @@
 // @shaulavo/workbench/core's TerminalAdapter and @shaulavo/workbench/terminal's TerminalThemeInput.
 import { BrowserSession } from "bash-web/session";
 import {
-  createDerivedSubscribable,
   type Subscribable,
   type TerminalAdapter,
   type TerminalAttachment,
@@ -80,7 +79,7 @@ function combineSubscribables<TLeft, TRight, TOut>(
       if (listeners.size === 1) {
         lastNotified = recompute();
         stopLeft = left.subscribe(notify);
-        stopRight = right.subscribe(notify);
+        stopRight = Object.is(right, left) ? undefined : right.subscribe(notify);
       }
       return () => {
         if (!listeners.delete(listener) || listeners.size > 0) return;
@@ -154,7 +153,10 @@ export function readSprocktTerminalTheme(scheme: "light" | "dark"): TerminalThem
 export function createSprocktTerminalThemeSubscribable(
   scheme: Subscribable<"light" | "dark">,
 ): Subscribable<TerminalThemeInput> {
-  return createDerivedSubscribable(scheme, readSprocktTerminalTheme);
+  // Workbench 0.1.24's createDerivedSubscribable skips subsequent subscribers on the same update
+  // (fixed in 0.1.25, adopted in Slice 4d). Derive via combineSubscribables so every mounted
+  // terminal receives palette updates.
+  return combineSubscribables(scheme, scheme, readSprocktTerminalTheme);
 }
 
 interface AttachedSessionRecord {

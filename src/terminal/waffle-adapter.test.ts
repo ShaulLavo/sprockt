@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import { createSubscribable } from "@shaulavo/workbench/core";
 import type { WorkspaceSession } from "../workspace/session";
 import { createTerminalStore } from "./store";
-import { createWaffleTerminalBridge, normalizeTerminalLinkPath } from "./waffle-adapter";
+import {
+  createSprocktTerminalThemeSubscribable,
+  createWaffleTerminalBridge,
+  normalizeTerminalLinkPath,
+} from "./waffle-adapter";
 
 describe("normalizeTerminalLinkPath", () => {
   it("normalizes project-relative, dot-relative, and /workspace paths", () => {
@@ -93,5 +98,46 @@ describe("createWaffleTerminalBridge split wiring", () => {
     });
     expect(terminals.stateOf(devId)).toBe("failed");
     expect(terminals.stateOf(bashId)).toBe("starting");
+  });
+
+  it("notifies every mounted subscriber when the shared terminal theme scheme changes", () => {
+    const prevDocument = globalThis.document;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    const fakeProbe = {
+      style: { cssText: "", colorScheme: "", color: "" },
+      remove() {},
+    };
+    Object.assign(globalThis, {
+      document: {
+        createElement: () => fakeProbe,
+        body: { append() {} },
+      },
+      getComputedStyle: () => ({
+        get color() {
+          return fakeProbe.style.colorScheme === "dark" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
+        },
+      }),
+    });
+    try {
+      const scheme = createSubscribable<"light" | "dark">("light");
+      const theme = createSprocktTerminalThemeSubscribable(scheme);
+      const firstSchemes: Array<"light" | "dark" | undefined> = [];
+      const secondSchemes: Array<"light" | "dark" | undefined> = [];
+      const unsubFirst = theme.subscribe(() => firstSchemes.push(theme.getSnapshot().colorScheme));
+      const unsubSecond = theme.subscribe(() => secondSchemes.push(theme.getSnapshot().colorScheme));
+
+      scheme.set("dark");
+      expect(firstSchemes).toEqual(["dark"]);
+      expect(secondSchemes).toEqual(["dark"]);
+
+      scheme.set("light");
+      expect(firstSchemes).toEqual(["dark", "light"]);
+      expect(secondSchemes).toEqual(["dark", "light"]);
+
+      unsubFirst();
+      unsubSecond();
+    } finally {
+      Object.assign(globalThis, { document: prevDocument, getComputedStyle: prevGetComputedStyle });
+    }
   });
 });

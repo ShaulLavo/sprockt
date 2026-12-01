@@ -72,6 +72,7 @@ export function TabBar(props: { store: EditorStore }) {
   const { store } = props;
   const strip = useRef<HTMLDivElement | null>(null);
   useSubscribable(store.tabs);
+  useSubscribable(store.buffers.dirtyPaths);
   useSubscribable(store.buffers.generation);
   const tabs = buildSprocktEditorTabs(store);
   const active = useSubscribable(store.active);

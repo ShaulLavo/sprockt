@@ -214,8 +214,8 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
   }
 
   function membershipChanged(): void {
-    bumpGeneration();
     publishDirty();
+    bumpGeneration();
   }
 
   /**
@@ -236,7 +236,6 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     const dirty = isUnsaved(entry);
     if (dirty === entry.buffer.dirty.getSnapshot()) return;
     entry.setDirty(dirty);
-    publishDirty();
     if (dirty && !entry.applying) options.onEdit?.(entry.buffer.path);
   }
 
@@ -248,6 +247,7 @@ export function createBufferSet(files: Files, options: BufferSetOptions = {}): B
     const setDirty = (next: boolean) => {
       if (dirty.getSnapshot() === next) return;
       dirty.set(next);
+      publishDirty();
       bumpGeneration();
     };
     const setConflict = (next: Conflict | undefined) => {

@@ -189,6 +189,19 @@ function buildPaletteCommands(store: EditorStore, registry: Commands): readonly 
   return saveCommands.concat(registered);
 }
 
+function registerSaveCommands(
+  store: EditorStore,
+  registry: Commands,
+  saveAllBadge: Subscribable<number>,
+): (() => void)[] {
+  const list = buildSaveCommands(store, store.autosave.getSnapshot());
+  return list.map((command) => {
+    const icon = command.id === COMMAND.autosave ? "auto" : "save";
+    const badge = command.id === COMMAND.saveAll ? saveAllBadge : undefined;
+    return registry.register(command.id, { ...command, icon, badge });
+  });
+}
+
 /** Registers Save, Save all and Autosave in the workspace command registry while mounted. */
 function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<readonly PaletteCommand[]> {
   const commands = useMemo(
@@ -207,12 +220,7 @@ function useSaveCommands(store: EditorStore, registry: Commands): Subscribable<r
     let unregisters: (() => void)[] = [];
     const registerAll = () => {
       for (const unregister of unregisters) unregister();
-      const list = buildSaveCommands(store, store.autosave.getSnapshot());
-      unregisters = list.map((command) => {
-        const icon = command.id === COMMAND.autosave ? "auto" : "save";
-        const badge = command.id === COMMAND.saveAll ? saveAllBadge : undefined;
-        return registry.register(command.id, { ...command, icon, badge });
-      });
+      unregisters = registerSaveCommands(store, registry, saveAllBadge);
     };
 
     registerAll();

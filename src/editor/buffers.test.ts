@@ -673,3 +673,24 @@ test("a detached draft loads from recovery without calling FileService.read", as
   expect(buffer?.missing.getSnapshot()).toBe(true);
   expect(buffer?.conflict.getSnapshot()).toBeUndefined();
 });
+
+test("generation subscribers observe updated dirtyPaths synchronously on edit and save", async () => {
+  const { buffers } = setUp({ "a.txt": "one" });
+  const buffer = await buffers.load("a.txt");
+  expect(buffer).toBeDefined();
+
+  const observed: Array<{ readonly dirty: boolean; readonly dirtyPaths: readonly string[] }> = [];
+  const unsub = buffers.generation.subscribe(() => {
+    observed.push({
+      dirty: buffer!.dirty.getSnapshot(),
+      dirtyPaths: Array.from(buffers.dirtyPaths.getSnapshot()),
+    });
+  });
+
+  type(buffers, "a.txt", " two");
+  expect(observed.at(-1)).toEqual({ dirty: true, dirtyPaths: ["a.txt"] });
+
+  await buffers.save("a.txt");
+  expect(observed.at(-1)).toEqual({ dirty: false, dirtyPaths: [] });
+  unsub();
+});

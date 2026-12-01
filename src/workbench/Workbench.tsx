@@ -362,7 +362,8 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
       frame.layout.set(toggleTerminalCollapsed(frame.layout.layout.getSnapshot()));
     },
     dispose() {
-      for (const cleanup of cleanups.toReversed()) cleanup();
+      cleanups.reverse();
+      for (const cleanup of cleanups) cleanup();
     },
   };
 }
