@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previewOriginId } from "bun-wasm/preview-origins";
 import { createServer, preview } from "vite";
-import { isolatedPreviewHosts, parseLocalPreviewAuthority, previewScripts } from "./vite-plugin";
+import { parseLocalPreviewAuthority } from "./vite-plugin";
 
 test("parseLocalPreviewAuthority omits canonical HTTP port 80 and preserves explicit ports", () => {
   expect(parseLocalPreviewAuthority("sub.localhost", 80)).toEqual({
@@ -100,12 +100,10 @@ test("real Vite preview server excludes *.localhost from IDE CORS, routes previe
   await writeFile(join(outDir, "preview-frame.html"), "<!doctype html><title>Frame</title>");
 
   const server = await preview({
-    configFile: false,
     root: process.cwd(),
     logLevel: "silent",
     build: { outDir },
-    plugins: [isolatedPreviewHosts(), previewScripts()],
-    preview: { host: "127.0.0.1", port: 0, strictPort: false, cors: false },
+    preview: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   try {
     const address = server.httpServer.address();

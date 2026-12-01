@@ -480,15 +480,16 @@ test("the Bun.serve + bun:sqlite starter starts automatically and renders", asyn
   await expect(page.getByTestId("file-tree")).toContainText("server.ts");
   await writeFile(page, "probe.js", PROBE);
   const serverSrc = await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("server.ts"));
-  if (serverSrc && !serverSrc.includes("/probe.js")) {
-    const patched = serverSrc
-      .replace("</head>", '<script src="/probe.js"></script></head>')
-      .replace(
-        "const url = new URL(req.url);",
-        'const url = new URL(req.url);\n    if (url.pathname === "/probe.js") return new Response(Bun.file("probe.js"), { headers: { "content-type": "text/javascript" } });',
-      );
-    await writeFile(page, "server.ts", patched);
-  }
+  expect(serverSrc).toContain("</head>");
+  expect(serverSrc).toContain("const url = new URL(request.url);");
+  const withScript = serverSrc!.replace("</head>", '<script src="/probe.js"></script></head>');
+  const patched = withScript.replace(
+    "const url = new URL(request.url);",
+    'const url = new URL(request.url);\n    if (url.pathname === "/probe.js") return new Response(Bun.file("probe.js"), { headers: { "content-type": "text/javascript" } });',
+  );
+  expect(withScript).not.toBe(serverSrc);
+  expect(patched).not.toBe(withScript);
+  await writeFile(page, "server.ts", patched);
 
   await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("5173", patient);
   await expectPreviewText(page, "h1", "Bun.serve + bun:sqlite", patient);
@@ -524,11 +525,12 @@ test("the Vite + React catalog starter starts automatically on its own preview o
 
   await expect(page.getByTestId("file-tree")).toContainText("index.html");
   const indexHtml = await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("index.html"));
+  expect(indexHtml).toContain("</head>");
   await writeFile(page, "public/probe.js", PROBE);
   await writeFile(
     page,
     "index.html",
-    (indexHtml ?? "").replace("</head>", '<script src="/probe.js"></script></head>'),
+    indexHtml!.replace("</head>", '<script src="/probe.js"></script></head>'),
   );
 
   await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("5173", patient);
@@ -537,7 +539,11 @@ test("the Vite + React catalog starter starts automatically on its own preview o
   await expectPreviewText(page, "button", "count is 1");
 });
 
-test("the Vite + React starter starts automatically before opening Preview on a phone", async ({ page }) => {
+test("the Vite + React starter starts automatically before opening Preview on a phone", async ({
+  page,
+  context,
+  browserName,
+}) => {
   test.setTimeout(900_000);
   const patient = { timeout: 600_000 };
   await page.setViewportSize({ width: 390, height: 844 });
@@ -545,16 +551,21 @@ test("the Vite + React starter starts automatically before opening Preview on a 
   const started = performance.now();
   await page.getByTestId("template-vite-react").click();
   await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
+  const workspaceUrl = page.url();
 
   await expect(page.getByTestId("wb-preview-iframe")).toBeHidden();
-  await expect(page.getByTestId("dev-server")).toHaveText(":5173", patient);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.sprockt?.workspace?.files.read("index.html")))
+    .toContain("</head>");
   const indexHtml = await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("index.html"));
+  expect(indexHtml).toContain("</head>");
   await writeFile(page, "public/probe.js", PROBE);
   await writeFile(
     page,
     "index.html",
-    (indexHtml ?? "").replace("</head>", '<script src="/probe.js"></script></head>'),
+    indexHtml!.replace("</head>", '<script src="/probe.js"></script></head>'),
   );
+  await expect(page.getByTestId("dev-server")).toHaveText(":5173", patient);
   await page.getByTestId("pane-switcher").getByRole("button", { name: "Preview" }).click();
   await expectPreviewText(page, "h1", "Hello from bun.wasm", patient);
   await test.info().attach("starter-cold-boot", {
@@ -567,6 +578,19 @@ test("the Vite + React starter starts automatically before opening Preview on a 
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
   await page.getByTestId("wb-preview-reload").click();
   await expectPreviewText(page, "button", "count is 0");
+
+  // Reopen the workspace and confirm first-open auto-start was consumed (Start dev server is shown).
+  let reopened = page;
+  if (browserName === "firefox") {
+    reopened = await context.newPage();
+    await reopened.setViewportSize({ width: 390, height: 844 });
+    await page.close();
+    await reopened.goto(workspaceUrl);
+  } else {
+    await reopened.reload();
+  }
+  await reopened.getByTestId("pane-switcher").getByRole("button", { name: "Preview" }).click();
+  await expect(reopened.getByTestId("preview-start")).toBeVisible(patient);
 });
 
 test("a tab that takes the workspace over is not left following the old tab's dev server", async ({
@@ -688,17 +712,20 @@ test("transition retirement: an active legacy /__preview/ worker is unregistered
     )
     .toEqual([expect.stringContaining("/__preview/")]);
 
-  const legacyBody = await page.evaluate(async () => {
-    const iframe = document.createElement("iframe");
-    iframe.src = "/__preview/legacy-check";
-    document.body.append(iframe);
-    await new Promise<void>((resolve) => {
-      iframe.addEventListener("load", () => resolve(), { once: true });
+  const readLegacyCheckIframe = () =>
+    page.evaluate(async () => {
+      const iframe = document.createElement("iframe");
+      iframe.src = "/__preview/legacy-check";
+      document.body.append(iframe);
+      await new Promise<void>((resolve) => {
+        iframe.addEventListener("load", () => resolve(), { once: true });
+      });
+      const text = iframe.contentDocument?.body?.textContent ?? "";
+      iframe.remove();
+      return text;
     });
-    const text = iframe.contentDocument?.body?.textContent ?? "";
-    iframe.remove();
-    return text;
-  });
+
+  const legacyBody = await readLegacyCheckIframe();
   expect(legacyBody).toBe("stale-mounted-preview");
 
   // 2. Reload the app so startup invokes `retirePreviewsIfOff()`, unregistering the active
@@ -709,9 +736,6 @@ test("transition retirement: an active legacy /__preview/ worker is unregistered
     .poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length))
     .toBe(0);
 
-  const afterBody = await page.evaluate(async () => {
-    const response = await fetch("/__preview/legacy-check");
-    return response.text();
-  });
+  const afterBody = await readLegacyCheckIframe();
   expect(afterBody).not.toContain("stale-mounted-preview");
 });

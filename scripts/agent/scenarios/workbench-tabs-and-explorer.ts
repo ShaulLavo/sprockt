@@ -79,6 +79,7 @@ export const workbenchTabsAndExplorerScenario: AgentScenario = {
 
     const layout = await evidence.snapshotLayout(page);
     assertCondition(layout.overflowX === 0, `Workbench desktop overflowX=${layout.overflowX}`);
+    assertCondition(!layout.hasE2eFixture, "Regular build exposed globalThis.sprockt on a ready workspace");
     evidence.writeJson("layout.json", layout);
     evidence.notes.push(
       `Explorer filter, new file creation, ${tabCount} tabs, and command palette verified.`,

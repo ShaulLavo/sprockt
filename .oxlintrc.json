@@ -25,13 +25,5 @@
       "rules": { "no-console": "off" }
     }
   ],
-  "ignorePatterns": [
-    "dist",
-    "dist-e2e",
-    "dist-previews-off",
-    "dist-isolated",
-    "public/guests",
-    "test-results",
-    "playwright-report"
-  ]
+  "ignorePatterns": ["dist", "dist-e2e", "public/guests", "test-results", "playwright-report"]
 }

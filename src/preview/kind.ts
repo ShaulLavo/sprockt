@@ -45,11 +45,6 @@ function running(): PreviewBuild {
   };
 }
 
-/** What the running build has. Only for code Vite bundles; the build plugin reads its config. */
-export function buildPreviewKind(): PreviewKind {
-  return previewKind(running());
-}
-
 /** The running build's preview domain; only an `isolated` build has one. */
 export function buildPreviewDomain(): string | undefined {
   return previewDomain(running());
