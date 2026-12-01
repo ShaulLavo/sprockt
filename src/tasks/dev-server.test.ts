@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import type { SessionOptions } from "bash-web/session";
 import type { Runtime } from "waffle";
-import type { TerminalHandle } from "../terminal/session";
-import { createTerminalStore } from "../terminal/store";
+import { createTerminalStore, type ManagedBrowserSession } from "../terminal/store";
 import { FakeChannels, FakeLocks } from "../workspace/coordinator-fakes";
 import { createDevServer, type DevServer, type DevServerHost } from "./dev-server";
 
@@ -10,11 +10,17 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
 });
 
+interface FakeShellController {
+  readonly options: SessionOptions;
+  resolve(onSubmit?: (cmd: string) => Promise<void>): void;
+  reject(error: Error): void;
+  exit(): void;
+}
+
 function fakeHost(
   filesMap: Readonly<Record<string, string>>,
   shared?: { id: string; tabId: string; locks: FakeLocks; channels: FakeChannels },
 ) {
-  const terminals = createTerminalStore();
   const encoder = new TextEncoder();
   const files: DevServerHost["files"] = {
     async readdir(path) {
@@ -39,6 +45,55 @@ function fakeHost(
           : undefined,
     },
   } as unknown as Runtime;
+  const shell = {
+    wasmUrl: new URL("http://localhost/shell.wasm"),
+    workerUrl: new URL("http://localhost/shell.worker.js"),
+    cwd: "/workspace",
+    env: {},
+  };
+
+  const shells: FakeShellController[] = [];
+  const terminals = createTerminalStore({
+    runtime,
+    shell,
+    createSession(options) {
+      const boot = Promise.withResolvers<ManagedBrowserSession>();
+      const controller: FakeShellController = {
+        options,
+        resolve(onSubmit = async () => {}) {
+          let running = false;
+          boot.resolve({
+            lastExit: 0,
+            get running() {
+              return running;
+            },
+            async submit(cmd) {
+              running = true;
+              try {
+                await onSubmit(cmd);
+              } finally {
+                running = false;
+              }
+            },
+            input: () => {},
+            interrupt: () => {},
+            resize: () => {},
+            markRendered: () => {},
+            dispose: async () => {},
+          });
+        },
+        reject(error) {
+          boot.reject(error);
+        },
+        exit() {
+          options.onState?.("exited");
+        },
+      };
+      shells.push(controller);
+      return boot.promise;
+    },
+  });
+
   const portListeners = new Set<Parameters<DevServerHost["preview"]["subscribe"]>[0]>();
   let openPorts: readonly number[] = [];
   const preview: DevServerHost["preview"] = {
@@ -53,12 +108,7 @@ function fakeHost(
   return {
     id: shared?.id ?? `test-${crypto.randomUUID()}`,
     runtime,
-    shell: {
-      wasmUrl: new URL("http://localhost/shell.wasm"),
-      workerUrl: new URL("http://localhost/shell.worker.js"),
-      cwd: "/workspace",
-      env: {},
-    },
+    shell,
     files,
     preview,
     readiness: {
@@ -68,6 +118,7 @@ function fakeHost(
       },
     },
     terminals,
+    shells,
     coordinator: {
       tabId: shared?.tabId,
       locks,
@@ -78,32 +129,6 @@ function fakeHost(
       for (const listener of portListeners) listener(preview.servers());
     },
   };
-}
-
-function makeFakeHandle(onSubmit: (cmd: string) => Promise<void>): TerminalHandle & { running: boolean } {
-  const handle: TerminalHandle & { running: boolean } = {
-    running: false,
-    lines: () => [],
-    size: () => ({ screen: { columns: 80, rows: 24 }, shell: { columns: 80, rows: 24 } }),
-    focus: () => {},
-    async submit(cmd) {
-      handle.running = true;
-      try {
-        await onSubmit(cmd);
-        return 0;
-      } finally {
-        handle.running = false;
-      }
-    },
-    input: () => {},
-    interrupt: () => {},
-    isRunning: () => handle.running,
-    clear: () => {},
-    getSelection: () => undefined,
-    paste: () => {},
-    dispose: async () => {},
-  };
-  return handle;
 }
 
 const tick = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -124,8 +149,8 @@ describe("createDevServer terminal lifecycle", () => {
     expect(devTab).toBeDefined();
     if (!devTab) return;
 
-    // Simulate BrowserSession.create failing before any handle attaches.
-    host.terminals.setState(devTab.id, "failed", "Shell WASM fetch failed");
+    // Simulate BrowserSession.create failing before the workspace-owned process boots.
+    host.shells[0]!.reject(new Error("Shell WASM fetch failed"));
     await tick(30);
 
     expect(server.status.getSnapshot()).toBe("stopped");
@@ -150,13 +175,10 @@ describe("createDevServer terminal lifecycle", () => {
     expect(firstTab).toBeDefined();
     if (!firstTab) return;
 
-    host.terminals.attach(
-      firstTab.id,
-      makeFakeHandle(async (cmd) => {
-        submitted.push(cmd);
-        await firstFinish.promise;
-      }),
-    );
+    host.shells[0]!.resolve(async (cmd) => {
+      submitted.push(cmd);
+      await firstFinish.promise;
+    });
     await tick();
     expect(submitted).toEqual(["(cd /workspace && bun server.ts)"]);
 
@@ -164,7 +186,7 @@ describe("createDevServer terminal lifecycle", () => {
     server.stop();
     firstFinish.resolve();
     await tick(20);
-    host.terminals.setState(firstTab.id, "exited");
+    host.shells[0]!.exit();
     await tick();
 
     // Starting again must create a fresh dev terminal rather than reusing the exited one.
@@ -176,13 +198,10 @@ describe("createDevServer terminal lifecycle", () => {
     expect(secondTab?.id).not.toBe(firstTab.id);
     if (!secondTab) return;
 
-    host.terminals.attach(
-      secondTab.id,
-      makeFakeHandle(async (cmd) => {
-        submitted.push(cmd);
-        await secondFinish.promise;
-      }),
-    );
+    host.shells[1]!.resolve(async (cmd) => {
+      submitted.push(cmd);
+      await secondFinish.promise;
+    });
     await tick();
     expect(submitted).toEqual(["(cd /workspace && bun server.ts)", "(cd /workspace && bun server.ts)"]);
     server.stop();
@@ -214,8 +233,6 @@ describe("createDevServer terminal lifecycle", () => {
     servers.push(first, second);
     await tick();
 
-    // Default target is apps/web:dev (Vite); tab 2 even had an older local Web selection before
-    // tab 1 started apps/api:dev — takeover must still adopt API for subsequent Stop -> Start.
     expect(first.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
     expect(second.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
     second.selectTarget("apps/web:dev");
@@ -228,16 +245,10 @@ describe("createDevServer terminal lifecycle", () => {
 
     await first.start();
     await tick();
-    const firstTab = firstHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    expect(firstTab).toBeDefined();
-    if (!firstTab) return;
-    firstHost.terminals.attach(
-      firstTab.id,
-      makeFakeHandle(async (cmd) => {
-        submittedFirst.push(cmd);
-        await firstFinish.promise;
-      }),
-    );
+    firstHost.shells[0]!.resolve(async (cmd) => {
+      submittedFirst.push(cmd);
+      await firstFinish.promise;
+    });
     firstHost.listen([3102]);
     await tick(25);
 
@@ -250,17 +261,11 @@ describe("createDevServer terminal lifecycle", () => {
     await first.dispose();
     await tick(25);
 
-    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    expect(secondTab).toBeDefined();
-    if (!secondTab) return;
     let activeSecondFinish = secondFinish;
-    secondHost.terminals.attach(
-      secondTab.id,
-      makeFakeHandle(async (cmd) => {
-        submittedSecond.push(cmd);
-        await activeSecondFinish.promise;
-      }),
-    );
+    secondHost.shells[0]!.resolve(async (cmd) => {
+      submittedSecond.push(cmd);
+      await activeSecondFinish.promise;
+    });
     await tick(25);
 
     expect(second.owned.getSnapshot()).toBe(true);
@@ -313,22 +318,15 @@ describe("createDevServer terminal lifecycle", () => {
     servers.push(first, second);
     await tick();
 
-    // Tab 1 starts API.
     first.selectTarget("apps/api:dev");
     const firstFinish = Promise.withResolvers<void>();
     await first.start();
     await tick();
-    const firstTab = firstHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    if (!firstTab) throw new Error("missing first dev tab");
-    firstHost.terminals.attach(
-      firstTab.id,
-      makeFakeHandle(async () => firstFinish.promise),
-    );
+    firstHost.shells[0]!.resolve(async () => firstFinish.promise);
     firstHost.listen([3102]);
     await tick(25);
     expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:dev");
 
-    // Gate Tab 2's takeover lookup so we can cancel it before it resolves.
     const takeoverListGate = Promise.withResolvers<void>();
     let rootReads = 0;
     const original = secondHost.files.readdir;
@@ -340,33 +338,24 @@ describe("createDevServer terminal lifecycle", () => {
       return original(path);
     };
 
-    // Tab 1 closes -> Tab 2 starts takeover lookup for API (now blocked on takeoverListGate).
     firstFinish.resolve();
     await first.dispose();
     await tick(15);
     expect(rootReads).toBe(1);
 
-    // User cancels takeover in Tab 2 by selecting Web, stopping, and starting fresh.
     second.selectTarget("apps/web:dev");
     second.stop();
     const restartPromise = second.start();
-    // Resolve the canceled takeover lookup FIRST; it must not clobber selectedTargetId.
     takeoverListGate.resolve();
     await restartPromise;
     await tick(25);
 
     const submittedSecond: string[] = [];
     const secondFinish = Promise.withResolvers<void>();
-    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    expect(secondTab).toBeDefined();
-    if (!secondTab) return;
-    secondHost.terminals.attach(
-      secondTab.id,
-      makeFakeHandle(async (cmd) => {
-        submittedSecond.push(cmd);
-        await secondFinish.promise;
-      }),
-    );
+    secondHost.shells[0]!.resolve(async (cmd) => {
+      submittedSecond.push(cmd);
+      await secondFinish.promise;
+    });
     await tick(25);
 
     expect(second.selectedTargetId.getSnapshot()).toBe("apps/web:dev");
@@ -397,20 +386,13 @@ describe("createDevServer terminal lifecycle", () => {
     await tick();
     expect(server.defaultTargetId.getSnapshot()).toBe("apps/api:dev");
 
-    // Default start (selectedTargetId remains undefined) runs API.
     const finish = Promise.withResolvers<void>();
     await server.start();
     await tick();
-    const devTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    if (!devTab) throw new Error("missing dev tab");
-    host.terminals.attach(
-      devTab.id,
-      makeFakeHandle(async () => finish.promise),
-    );
+    host.shells[0]!.resolve(async () => finish.promise);
     await tick();
     expect(server.runningTargetId.getSnapshot()).toBe("apps/api:dev");
 
-    // Background edit promotes Web to Vite -> defaultTargetId changes, runningTargetId stays API.
     files["apps/web/package.json"] = JSON.stringify({
       name: "web",
       scripts: { dev: "vite" },
@@ -428,7 +410,7 @@ describe("createDevServer terminal lifecycle", () => {
     expect(server.runningTargetId.getSnapshot()).toBeUndefined();
   });
 
-  test("does not submit a dev command if Stop runs after handle attaches and before continuation resumes", async () => {
+  test("does not submit a dev command if Stop runs after process boots and before continuation resumes", async () => {
     const host = fakeHost({
       "server.ts": "Bun.serve({ port: 3000, fetch: () => new Response('ok') })",
     });
@@ -438,17 +420,11 @@ describe("createDevServer terminal lifecycle", () => {
     const submitted: string[] = [];
     await server.start();
     await tick();
-    const devTab = host.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    expect(devTab).toBeDefined();
-    if (!devTab) return;
 
-    // Attach resolves waitForHandle, then Stop aborts the lease before the microtask resumes.
-    host.terminals.attach(
-      devTab.id,
-      makeFakeHandle(async (cmd) => {
-        submitted.push(cmd);
-      }),
-    );
+    // Boot resolves waitForProcess, then Stop aborts the lease before the microtask resumes.
+    host.shells[0]!.resolve(async (cmd) => {
+      submitted.push(cmd);
+    });
     server.stop();
     await tick(25);
 
@@ -485,7 +461,6 @@ describe("createDevServer terminal lifecycle", () => {
     await first.start();
     await tick(20);
 
-    // Owner is still waiting for its terminal handle (never attached), yet follower already knows the target.
     expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:start");
 
     await first.dispose();
@@ -493,16 +468,10 @@ describe("createDevServer terminal lifecycle", () => {
 
     const submittedSecond: string[] = [];
     const secondFinish = Promise.withResolvers<void>();
-    const secondTab = secondHost.terminals.tabs.getSnapshot().tabs.find((tab) => tab.title === "dev");
-    expect(secondTab).toBeDefined();
-    if (!secondTab) return;
-    secondHost.terminals.attach(
-      secondTab.id,
-      makeFakeHandle(async (cmd) => {
-        submittedSecond.push(cmd);
-        await secondFinish.promise;
-      }),
-    );
+    secondHost.shells[0]!.resolve(async (cmd) => {
+      submittedSecond.push(cmd);
+      await secondFinish.promise;
+    });
     await tick(25);
 
     expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/api && bun run start))"]);

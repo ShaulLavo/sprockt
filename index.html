@@ -15,6 +15,7 @@
         var theme = localStorage.getItem("sprockt:theme");
         if (theme === "light" || theme === "dark") {
           document.documentElement.dataset.theme = theme;
+          document.documentElement.dataset.wbColorScheme = theme;
           document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) {
             meta.content = theme === "light" ? "#ffffff" : "#0a0d14";
           });

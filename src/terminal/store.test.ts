@@ -1,75 +1,161 @@
 import { describe, expect, test } from "bun:test";
-import type { TerminalHandle } from "./session";
-import { createTerminalStore } from "./store";
+import type { SessionOptions } from "bash-web/session";
+import type { TerminalStreamEvent } from "@shaulavo/workbench/core";
+import type { Runtime } from "waffle";
+import { MAX_REPLAY_BYTES } from "./replay-ring";
+import { createTerminalStore, type ManagedBrowserSession } from "./store";
 
-function stubHandle(): TerminalHandle {
-  return {
-    lines: () => [],
-    size: () => ({ screen: { columns: 80, rows: 24 }, shell: { columns: 80, rows: 24 } }),
-    focus: () => {},
-    submit: async () => 0,
-    input: () => {},
-    interrupt: () => {},
-    isRunning: () => false,
-    clear: () => {},
-    getSelection: () => undefined,
-    paste: () => {},
-    dispose: async () => {},
-  };
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const FAKE_RUNTIME = {} as unknown as Runtime;
+const FAKE_SHELL = {
+  wasmUrl: new URL("http://localhost/shell.wasm"),
+  workerUrl: new URL("http://localhost/shell.worker.js"),
+  cwd: "/workspace",
+  env: {},
+};
+
+interface FakeSessionDriver {
+  readonly options: SessionOptions;
+  readonly session: ManagedBrowserSession;
+  readonly inputs: string[];
+  disposed: boolean;
+  resolveBoot(): void;
+  rejectBoot(error: Error): void;
+  emitOutput(text: string): void;
+  emitState(state: "starting" | "ready" | "running" | "exited" | "failed", detail?: string): void;
+}
+
+function createFakeSessionHarness() {
+  const drivers: FakeSessionDriver[] = [];
+
+  function createSession(options: SessionOptions): Promise<ManagedBrowserSession> {
+    const boot = Promise.withResolvers<ManagedBrowserSession>();
+    const inputs: string[] = [];
+    let disposed = false;
+    const session: ManagedBrowserSession = {
+      lastExit: 0,
+      running: false,
+      submit: async () => {},
+      input(data) {
+        inputs.push(typeof data === "string" ? data : decoder.decode(data));
+      },
+      interrupt: () => {},
+      resize: () => {},
+      markRendered: () => {},
+      dispose: async () => {
+        disposed = true;
+      },
+    };
+    const driver: FakeSessionDriver = {
+      options,
+      session,
+      inputs,
+      get disposed() {
+        return disposed;
+      },
+      set disposed(next: boolean) {
+        disposed = next;
+      },
+      resolveBoot: () => boot.resolve(session),
+      rejectBoot: (error: Error) => boot.reject(error),
+      emitOutput: (text: string) => options.onOutput?.(encoder.encode(text)),
+      emitState: (state, detail) => options.onState?.(state, detail),
+    };
+    drivers.push(driver);
+    return boot.promise;
+  }
+
+  return { drivers, createSession };
+}
+
+function eventDataText(event: TerminalStreamEvent): string {
+  if (event.type !== "replay" && event.type !== "output") return "";
+  return typeof event.data === "string" ? event.data : decoder.decode(event.data);
 }
 
 describe("createTerminalStore", () => {
   test("pins named tabs against shell OSC title updates", () => {
-    const store = createTerminalStore();
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
     const id = store.create({ title: "dev", named: true });
     store.setShellTitle(id, "bun run dev");
     expect(store.tabs.getSnapshot().tabs.find((tab) => tab.id === id)?.title).toBe("dev");
   });
 
-  test("waitForHandle resolves on attach and settles on close, abort, exit, or startup failure", async () => {
-    const store = createTerminalStore();
-    const first = store.create({ title: "dev", named: true });
-    const pending = store.waitForHandle(first);
-    const handle = stubHandle();
-    store.attach(first, handle);
-    expect(await pending).toEqual({ ok: true, handle });
+  test("waitForProcess resolves on boot and settles on close, abort, exit, or startup failure", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
 
-    // Exiting clears the handle so a subsequent wait reports exited instead of returning a dead handle.
-    store.setState(first, "exited");
-    expect(store.handle(first)).toBeUndefined();
-    expect(await store.waitForHandle(first)).toEqual({ ok: false, reason: "exited" });
+    const first = store.create({ title: "dev", named: true });
+    const pending = store.waitForProcess(first);
+    harness.drivers[0]!.resolveBoot();
+    const firstResult = await pending;
+    expect(firstResult.ok).toBe(true);
+    expect(store.process(first)).toBeDefined();
+
+    // Exiting clears the live process so a subsequent wait reports exited.
+    harness.drivers[0]!.emitState("exited");
+    expect(store.process(first)).toBeUndefined();
+    expect(await store.waitForProcess(first)).toEqual({ ok: false, reason: "exited" });
 
     const second = store.create();
-    const closing = store.waitForHandle(second);
+    const closing = store.waitForProcess(second);
     store.close(second);
     expect(await closing).toEqual({ ok: false, reason: "closed" });
 
     const third = store.create();
     const controller = new AbortController();
-    const aborted = store.waitForHandle(third, controller.signal);
+    const aborted = store.waitForProcess(third, controller.signal);
     controller.abort();
     expect(await aborted).toEqual({ ok: false, reason: "aborted" });
 
     const fourth = store.create({ title: "dev", named: true });
-    const failing = store.waitForHandle(fourth);
-    store.setState(fourth, "failed", "Shell WASM failed");
+    const failing = store.waitForProcess(fourth);
+    harness.drivers[3]!.rejectBoot(new Error("Shell WASM failed"));
     expect(await failing).toEqual({ ok: false, reason: "failed", message: "Shell WASM failed" });
-    expect(await store.waitForHandle(fourth)).toEqual({
+    expect(await store.waitForProcess(fourth)).toEqual({
       ok: false,
       reason: "failed",
       message: "Shell WASM failed",
     });
   });
 
-  test("delivers output taps and reveal requests to subscribers", () => {
-    const store = createTerminalStore();
+  test("delivers output taps, reveal requests, and joins pending disposals on shutdown", async () => {
+    const disposeGate = Promise.withResolvers<void>();
+    let disposeDone = false;
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession(opts) {
+        const promise = harness.createSession(opts);
+        const driver = harness.drivers.at(-1)!;
+        driver.session.dispose = async () => {
+          await disposeGate.promise;
+          disposeDone = true;
+        };
+        return promise;
+      },
+    });
     const id = store.create({ title: "dev", named: true });
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+
     const chunks: string[] = [];
-    const decoder = new TextDecoder();
     const stopOut = store.subscribeOutput(id, (bytes) => chunks.push(decoder.decode(bytes)));
-    store.emitOutput(id, new TextEncoder().encode("ready on :3000"));
+    harness.drivers[0]!.emitOutput("ready on :3000");
     stopOut();
-    store.emitOutput(id, new TextEncoder().encode("ignored"));
+    harness.drivers[0]!.emitOutput("ignored");
     expect(chunks).toEqual(["ready on :3000"]);
 
     let reveals = 0;
@@ -80,5 +166,182 @@ describe("createTerminalStore", () => {
     stopReveal();
     store.requestReveal();
     expect(reveals).toBe(1);
+
+    // Close starts async disposal; shutdown() must wait for that in-flight disposal.
+    store.close(id);
+    let shutdownSettled = false;
+    const shutdownPromise = (async () => {
+      await store.shutdown();
+      shutdownSettled = true;
+    })();
+    await Promise.resolve();
+    expect(shutdownSettled).toBe(false);
+    disposeGate.resolve();
+    await shutdownPromise;
+    expect(disposeDone).toBe(true);
+    expect(shutdownSettled).toBe(true);
+  });
+
+  test("mid-sequence live attach holds split CSI mode and DSR until Ground without stray text or replies", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+
+    // Case 1: split bracketed-paste mode (\x1b[?2004 + hHELLO)
+    const id1 = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id1);
+    harness.drivers[0]!.emitOutput("BEFORE\x1b[?2004");
+
+    const events1: TerminalStreamEvent[] = [];
+    const controller1 = new AbortController();
+    await store.attachView(id1, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: controller1.signal,
+      onEvent: (event) => events1.push(event),
+    });
+    expect(events1.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(events1[1]!)).toBe("BEFORE");
+
+    harness.drivers[0]!.emitOutput("hHELLO");
+    expect(events1.slice(3)).toEqual([
+      { type: "output", data: encoder.encode("\x1b[?2004h"), sendReply: null },
+      { type: "output", data: encoder.encode("HELLO") },
+    ]);
+    controller1.abort();
+
+    // Case 2: split DSR query (\x1b[6 + nHELLO) — completed DSR delivered with sendReply: null
+    const id2 = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(id2);
+    harness.drivers[1]!.emitOutput("\x1b[6");
+
+    const events2: TerminalStreamEvent[] = [];
+    const controller2 = new AbortController();
+    await store.attachView(id2, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: controller2.signal,
+      onEvent: (event) => events2.push(event),
+    });
+    expect(events2.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
+
+    harness.drivers[1]!.emitOutput("nHELLO");
+    expect(events2.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b[6n"), sendReply: null },
+      { type: "output", data: encoder.encode("HELLO") },
+    ]);
+    controller2.abort();
+  });
+
+  test("drops >64 KiB OSC overflow before and after BEL across live, exited, and failed sessions", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const hugeOscPayload = "A".repeat(300 * 1024);
+
+    // Live session: attach BEFORE BEL, then receive BEL + HELLO, then attach a second view AFTER BEL
+    const liveId = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(liveId);
+    harness.drivers[0]!.emitOutput(`\x1b]0;${hugeOscPayload}`);
+
+    const beforeBelEvents: TerminalStreamEvent[] = [];
+    const beforeBelAbort = new AbortController();
+    await store.attachView(liveId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: beforeBelAbort.signal,
+      onEvent: (event) => beforeBelEvents.push(event),
+    });
+    expect(beforeBelEvents.map((e) => e.type)).toEqual(["ready", "replay-complete"]);
+
+    harness.drivers[0]!.emitOutput("\x07HELLO");
+    expect(beforeBelEvents.slice(2)).toEqual([{ type: "output", data: encoder.encode("HELLO") }]);
+    beforeBelAbort.abort();
+
+    const afterBelEvents: TerminalStreamEvent[] = [];
+    const afterBelAbort = new AbortController();
+    await store.attachView(liveId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: afterBelAbort.signal,
+      onEvent: (event) => afterBelEvents.push(event),
+    });
+    expect(afterBelEvents.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(afterBelEvents[1]!)).toBe("HELLO");
+    afterBelAbort.abort();
+
+    // Exited session after BEL + HELLO
+    const exitedId = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(exitedId);
+    harness.drivers[1]!.emitOutput(`\x1b]0;${hugeOscPayload}\x07HELLO`);
+    harness.drivers[1]!.emitState("exited");
+
+    const exitedEvents: TerminalStreamEvent[] = [];
+    const exitedAbort = new AbortController();
+    await store.attachView(exitedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: exitedAbort.signal,
+      onEvent: (event) => exitedEvents.push(event),
+    });
+    expect(exitedEvents.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete", "exit"]);
+    expect(eventDataText(exitedEvents[1]!)).toBe("HELLO");
+    exitedAbort.abort();
+
+    // Failed session with oversized OSC emitted before failure
+    const failedId = store.create();
+    harness.drivers[2]!.emitOutput(`\x1b]0;${hugeOscPayload}\x07HELLO`);
+    harness.drivers[2]!.rejectBoot(new Error("boot failed"));
+    await store.waitForProcess(failedId);
+
+    const failedEvents: TerminalStreamEvent[] = [];
+    const failedAbort = new AbortController();
+    await store.attachView(failedId, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: failedAbort.signal,
+      onEvent: (event) => failedEvents.push(event),
+    });
+    expect(failedEvents.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete", "error"]);
+    expect(eventDataText(failedEvents[1]!)).toBe("HELLO");
+    failedAbort.abort();
+  });
+
+  test("256 KiB ring eviction drops whole escape sequences so replay always starts at Ground", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+
+    const oscSequence = `\x1b]0;${"X".repeat(30 * 1024)}\x07`;
+    const filler = "Y".repeat(MAX_REPLAY_BYTES - 10 * 1024);
+    harness.drivers[0]!.emitOutput(oscSequence);
+    harness.drivers[0]!.emitOutput(filler);
+    harness.drivers[0]!.emitOutput("TAIL");
+
+    const events: TerminalStreamEvent[] = [];
+    const abort = new AbortController();
+    await store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: abort.signal,
+      onEvent: (event) => events.push(event),
+    });
+    const replayed = events
+      .filter((event) => event.type === "replay")
+      .map(eventDataText)
+      .join("");
+    expect(replayed.includes("X")).toBe(false);
+    expect(replayed.endsWith("TAIL")).toBe(true);
+    expect(replayed.length).toBeLessThanOrEqual(MAX_REPLAY_BYTES);
+    abort.abort();
   });
 });

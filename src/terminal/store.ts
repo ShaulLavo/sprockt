@@ -1,9 +1,24 @@
-// The workspace's terminal tabs. The store holds the tab list and each shell's state; every tab's
-// view starts its own Ghostty + bash-web session on the shared runtime and reports its handle
-// here, so other parts of the workbench (a dev-server task, an install step) can open a tab
-// and run a command in it without reaching into the terminal pane.
-import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import type { SessionState, TerminalHandle } from "./session";
+// Workspace-owned terminal sessions. TerminalStore owns every bash-web BrowserSession directly,
+// feeds a single onOutput callback through a Ground-aligned 256 KiB replay ring (64 KiB ECMA-48
+// sequence-boundary cap), separates task admission (waitForProcess) from view attachment
+// (attachView), and joins all in-flight disposals on shutdown().
+import { BrowserSession, type SessionOptions } from "bash-web/session";
+import {
+  createSubscribable,
+  type Subscribable,
+  type TerminalAttachment,
+  type TerminalStreamEvent,
+} from "@shaulavo/workbench/core";
+import type { Runtime } from "waffle";
+import type { ShellSettings } from "../runtime/boot";
+import { TerminalReplayRing } from "./replay-ring";
+import type {
+  SessionState,
+  TerminalHandle,
+  TerminalProcess,
+  TerminalSize,
+  TerminalViewBinding,
+} from "./session";
 import {
   addTab,
   closeTab,
@@ -25,76 +40,433 @@ export interface NewTerminal {
   readonly placement?: "tab" | "split";
 }
 
-export type TerminalWaitResult =
-  | { readonly ok: true; readonly handle: TerminalHandle }
+export type TerminalProcessWaitResult =
+  | { readonly ok: true; readonly process: TerminalProcess }
   | {
       readonly ok: false;
       readonly reason: "closed" | "aborted" | "exited" | "failed";
       readonly message?: string;
     };
 
+/** Minimal BrowserSession surface required by TerminalStore (allows fast fake sessions in tests). */
+export interface ManagedBrowserSession {
+  readonly lastExit: number;
+  readonly running: boolean;
+  submit(command: string): Promise<void>;
+  input(data: string | Uint8Array): void;
+  interrupt(): void;
+  resize(cols: number, rows: number): void;
+  markRendered(): void;
+  dispose(): Promise<void>;
+}
+
+export type CreateBrowserSession = (options: SessionOptions) => Promise<ManagedBrowserSession>;
+
+export interface TerminalStoreOptions {
+  readonly runtime: Runtime;
+  readonly shell: ShellSettings;
+  readonly createSession?: CreateBrowserSession;
+}
+
+export interface AttachViewOptions {
+  readonly initialSize: { readonly cols: number; readonly rows: number };
+  readonly signal: AbortSignal;
+  readonly onEvent: (event: TerminalStreamEvent) => void;
+}
+
 export interface TerminalStore {
   readonly tabs: Subscribable<TerminalTabs>;
   readonly states: Subscribable<Readonly<Record<string, SessionState>>>;
-  /** The shell state of one tab; `starting` until its view reports otherwise. */
+  /** The shell state of one tab; `starting` until the process reports otherwise. */
   stateOf(id: string): SessionState;
-  /** Opens a tab and returns its id. */
+  /** Opens a tab, starts its workspace-owned BrowserSession immediately, and returns its id. */
   create(options?: NewTerminal): string;
-  /** Closes a tab; its view stops the shell. */
+  /** Closes a tab and disposes its BrowserSession (tracked until settled for shutdown()). */
   close(id: string): void;
   rename(id: string, title: string): void;
   select(id: string): void;
   cycle(direction: 1 | -1): void;
   /** Splits the panel with a new shell, or ends the split if there is one. */
   toggleSplit(): void;
-  /** The live handle of a tab whose shell has started. */
+  /** Live process handle of a booted tab (undefined while starting or after exit/failure/close). */
+  process(id: string): TerminalProcess | undefined;
+  /** Resolves once `id` boots its workspace-owned process, or reports why startup ended. */
+  waitForProcess(id: string, signal?: AbortSignal): Promise<TerminalProcessWaitResult>;
+  /** Combined process + optional view handle for UI actions and Playwright diagnostics. */
   handle(id: string): TerminalHandle | undefined;
-  /** Resolves once `id` attaches a live handle, or reports why startup ended (`closed`, `aborted`, `exited`, `failed`). */
-  waitForHandle(id: string, signal?: AbortSignal): Promise<TerminalWaitResult>;
+  /** Attaches a UI renderer view to a live, exited, or failed session still in the tab list. */
+  attachView(id: string, options: AttachViewOptions): Promise<TerminalAttachment>;
+  /** Binds or clears optional Ghostty view callbacks for `handle(id)` without owning process lifetime. */
+  bindView(id: string, binding: TerminalViewBinding | undefined): void;
   /** Taps raw output bytes written by one terminal session. Returns the unsubscribe function. */
   subscribeOutput(id: string, listener: (bytes: Uint8Array) => void): () => void;
   /** Asks the workbench to expand/unhide the terminal panel (e.g. when a dev server starts). */
   requestReveal(): void;
   /** Subscribes to reveal requests from tasks such as the dev server. */
   onRevealRequest(listener: () => void): () => void;
+  /** Updates the tab title from OSC shell title sequences. */
+  setShellTitle(id: string, title: string): void;
   /**
-   * Stops every shell and closes every tab, for good: another tab took the workspace. Resolves
-   * once the shells have stopped; later `create` calls open nothing.
+   * Stops every shell (including sessions already closed via `close()` whose disposal is still in
+   * flight) and closes every tab. Later `create` calls open nothing.
    */
   shutdown(): Promise<void>;
-
-  // Called by the tab's own view.
-  attach(id: string, handle: TerminalHandle | undefined): void;
-  emitOutput(id: string, bytes: Uint8Array): void;
-  setState(id: string, state: SessionState, detail?: string): void;
-  setShellTitle(id: string, title: string): void;
 }
 
-export function createTerminalStore(): TerminalStore {
+interface AttachedViewSink {
+  readonly onEvent: (event: TerminalStreamEvent) => void;
+  awaitingSequenceGround: boolean;
+}
+
+interface SessionEntry {
+  readonly id: string;
+  readonly abort: AbortController;
+  readonly replayRing: TerminalReplayRing;
+  readonly views: Set<AttachedViewSink>;
+  readonly boot: Promise<ManagedBrowserSession>;
+  state: SessionState;
+  toldSize: TerminalSize;
+  closed: boolean;
+  exitCode?: number;
+  failureMessage?: string;
+  browserSession?: ManagedBrowserSession;
+  process?: TerminalProcess;
+  viewBinding?: TerminalViewBinding;
+  disposal?: Promise<void>;
+}
+
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
+const NOOP_ATTACHMENT: TerminalAttachment = {
+  write: () => {},
+  writeBytes: () => {},
+  resize: () => {},
+  detach: () => {},
+};
+
+function wrapBrowserSession(
+  browserSession: ManagedBrowserSession,
+  onResize: (cols: number, rows: number) => void,
+  onDispose: () => Promise<void>,
+): TerminalProcess {
+  return {
+    get lastExit() {
+      return browserSession.lastExit;
+    },
+    async submit(command) {
+      await browserSession.submit(command);
+      return browserSession.lastExit;
+    },
+    input: (data) => browserSession.input(data),
+    interrupt: () => browserSession.interrupt(),
+    isRunning: () => browserSession.running,
+    resize: onResize,
+    markRendered: () => browserSession.markRendered(),
+    dispose: onDispose,
+  };
+}
+
+function buildHandle(entry: SessionEntry, process: TerminalProcess): TerminalHandle {
+  return {
+    lines: () => entry.viewBinding?.lines() ?? [],
+    size: () => ({
+      screen: entry.viewBinding?.screenSize() ?? entry.toldSize,
+      shell: entry.toldSize,
+    }),
+    focus: () => entry.viewBinding?.focus(),
+    submit: (command) => process.submit(command),
+    input: (data) => process.input(data),
+    interrupt: () => process.interrupt(),
+    isRunning: () => process.isRunning(),
+    clear() {
+      entry.replayRing.clear();
+      entry.viewBinding?.clearScreen();
+      process.input("\x0c");
+    },
+    getSelection: () => entry.viewBinding?.getSelection(),
+    paste: (text) => entry.viewBinding?.paste(text),
+    dispose: () => process.dispose(),
+  };
+}
+
+function emitReplaySnapshot(ring: TerminalReplayRing, onEvent: (event: TerminalStreamEvent) => void): void {
+  onEvent({ type: "ready" });
+  for (const chunk of ring.snapshot()) {
+    onEvent({ type: "replay", data: chunk });
+  }
+  onEvent({ type: "replay-complete" });
+}
+
+function deliverOutputToView(
+  view: AttachedViewSink,
+  bytes: Uint8Array,
+  transition: { readonly completedSequence: Uint8Array | null; readonly postBoundary: Uint8Array } | null,
+): void {
+  if (!view.awaitingSequenceGround) {
+    view.onEvent({ type: "output", data: bytes });
+    return;
+  }
+  if (!transition) return;
+  view.awaitingSequenceGround = false;
+  if (transition.completedSequence) {
+    view.onEvent({ type: "output", data: transition.completedSequence, sendReply: null });
+  }
+  if (transition.postBoundary.byteLength > 0) {
+    view.onEvent({ type: "output", data: transition.postBoundary });
+  }
+}
+
+export function createTerminalStore(options: TerminalStoreOptions): TerminalStore {
+  const createSession: CreateBrowserSession =
+    options.createSession ?? ((sessionOptions) => BrowserSession.create(sessionOptions));
   const tabs = createSubscribable<TerminalTabs>(NO_TABS);
   const states = createSubscribable<Readonly<Record<string, SessionState>>>({});
-  const handles = new Map<string, TerminalHandle>();
-  const failureMessages = new Map<string, string>();
-  const handleWaiters = new Map<string, Set<(result: TerminalWaitResult) => void>>();
+  const entries = new Map<string, SessionEntry>();
+  const pendingDisposals = new Set<Promise<void>>();
+  const processWaiters = new Map<string, Set<(result: TerminalProcessWaitResult) => void>>();
   const outputListeners = new Map<string, Set<(bytes: Uint8Array) => void>>();
   const revealListeners = new Set<() => void>();
   let revealPending = false;
   let counter = 0;
   let stopped = false;
 
-  function resolveWaiters(id: string, result: TerminalWaitResult): void {
-    const waiters = handleWaiters.get(id);
+  function resolveWaiters(id: string, result: TerminalProcessWaitResult): void {
+    const waiters = processWaiters.get(id);
     if (!waiters) return;
-    handleWaiters.delete(id);
+    processWaiters.delete(id);
     for (const resolve of waiters) resolve(result);
   }
 
-  function create(options: NewTerminal = {}): string {
+  function updateEntryState(entry: SessionEntry, next: SessionState): void {
+    entry.state = next;
+    if (entry.closed || !entries.has(entry.id)) return;
+    states.set((current) => (current[entry.id] === next ? current : { ...current, [entry.id]: next }));
+  }
+
+  function trackDisposal(entry: SessionEntry): Promise<void> {
+    if (entry.disposal) return entry.disposal;
+    entry.abort.abort();
+    const promise = entry.boot
+      .then(
+        (session) => session.dispose().catch(() => {}),
+        () => {},
+      )
+      .finally(() => {
+        pendingDisposals.delete(promise);
+      });
+    entry.disposal = promise;
+    pendingDisposals.add(promise);
+    return promise;
+  }
+
+  function handleOutput(entry: SessionEntry, bytes: Uint8Array): void {
+    if (entry.closed || bytes.byteLength === 0) return;
+    const { groundTransition } = entry.replayRing.feed(bytes);
+    const listeners = outputListeners.get(entry.id);
+    if (listeners) {
+      for (const listener of Array.from(listeners)) listener(bytes);
+    }
+    for (const view of Array.from(entry.views)) {
+      deliverOutputToView(view, bytes, groundTransition);
+    }
+  }
+
+  function handleSessionState(entry: SessionEntry, nextState: SessionState, detail?: string): void {
+    if (entry.closed) return;
+    if (nextState === "failed") {
+      const message = detail ?? entry.failureMessage ?? "Terminal failed to start.";
+      entry.failureMessage = message;
+      entry.process = undefined;
+      updateEntryState(entry, "failed");
+      resolveWaiters(entry.id, { ok: false, reason: "failed", message });
+      for (const view of Array.from(entry.views)) {
+        view.awaitingSequenceGround = false;
+        view.onEvent({ type: "error", message });
+      }
+      return;
+    }
+    if (nextState === "exited") {
+      entry.exitCode = entry.browserSession?.lastExit ?? 0;
+      entry.process = undefined;
+      updateEntryState(entry, "exited");
+      resolveWaiters(entry.id, { ok: false, reason: "exited" });
+      for (const view of Array.from(entry.views)) {
+        view.awaitingSequenceGround = false;
+        view.onEvent({ type: "exit", exitCode: entry.exitCode });
+      }
+      return;
+    }
+    updateEntryState(entry, nextState);
+  }
+
+  function create(newOptions: NewTerminal = {}): string {
     if (stopped) return "";
     counter += 1;
     const id = `t${counter}`;
-    tabs.set((state) => addTab(state, id, options.title, options.placement, options.named));
+    const abort = new AbortController();
+    const replayRing = new TerminalReplayRing();
+
+    const entry: SessionEntry = {
+      id,
+      abort,
+      replayRing,
+      views: new Set(),
+      boot: undefined as unknown as Promise<ManagedBrowserSession>,
+      state: "starting",
+      toldSize: { columns: DEFAULT_COLS, rows: DEFAULT_ROWS },
+      closed: false,
+    };
+
+    const boot = createSession({
+      runtime: options.runtime,
+      wasmUrl: options.shell.wasmUrl,
+      workerUrl: options.shell.workerUrl,
+      cwd: options.shell.cwd,
+      env: { ...options.shell.env },
+      cols: DEFAULT_COLS,
+      rows: DEFAULT_ROWS,
+      signal: abort.signal,
+      onOutput: (bytes) => handleOutput(entry, bytes),
+      onState: (nextState, detail) => handleSessionState(entry, nextState, detail),
+    });
+
+    (entry as { boot: Promise<ManagedBrowserSession> }).boot = boot;
+    entries.set(id, entry);
+    tabs.set((state) => addTab(state, id, newOptions.title, newOptions.placement, newOptions.named));
+    states.set((current) => ({ ...current, [id]: "starting" }));
+
+    // Attach settlement handlers immediately so an unawaited boot rejection never escapes unhandled.
+    void boot.then(
+      (browserSession) => {
+        if (entry.closed || stopped) {
+          void trackDisposal(entry);
+          return undefined;
+        }
+        entry.browserSession = browserSession;
+        const resize = (cols: number, rows: number): void => {
+          if (cols === entry.toldSize.columns && rows === entry.toldSize.rows) return;
+          entry.toldSize = { columns: cols, rows };
+          browserSession.resize(cols, rows);
+        };
+        const proc = wrapBrowserSession(browserSession, resize, () => trackDisposal(entry));
+        if (entry.state === "exited" || entry.state === "failed") return undefined;
+        entry.process = proc;
+        if (entry.state === "starting") updateEntryState(entry, "ready");
+        resolveWaiters(id, { ok: true, process: proc });
+        return undefined;
+      },
+      (error: unknown) => {
+        if (entry.closed || abort.signal.aborted) return undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        handleSessionState(entry, "failed", message);
+        return undefined;
+      },
+    );
+
     return id;
+  }
+
+  function close(id: string): void {
+    const entry = entries.get(id);
+    if (entry) {
+      entry.closed = true;
+      entry.process = undefined;
+      entry.viewBinding = undefined;
+      entry.views.clear();
+      entries.delete(id);
+      void trackDisposal(entry);
+    }
+    resolveWaiters(id, { ok: false, reason: "closed" });
+    outputListeners.delete(id);
+    tabs.set((state) => closeTab(state, id));
+    states.set(({ [id]: _closed, ...rest }) => rest);
+  }
+
+  function waitForProcess(id: string, signal?: AbortSignal): Promise<TerminalProcessWaitResult> {
+    const entry = entries.get(id);
+    if (!entry || entry.closed || stopped) {
+      return Promise.resolve({ ok: false, reason: "closed" });
+    }
+    if (entry.process && entry.state !== "exited" && entry.state !== "failed") {
+      return Promise.resolve({ ok: true, process: entry.process });
+    }
+    if (signal?.aborted) return Promise.resolve({ ok: false, reason: "aborted" });
+    if (entry.state === "failed") {
+      return Promise.resolve({ ok: false, reason: "failed", message: entry.failureMessage });
+    }
+    if (entry.state === "exited") {
+      return Promise.resolve({ ok: false, reason: "exited" });
+    }
+    return new Promise<TerminalProcessWaitResult>((resolve) => {
+      const finish = (result: TerminalProcessWaitResult): void => {
+        signal?.removeEventListener("abort", onAbort);
+        const set = processWaiters.get(id);
+        set?.delete(finish);
+        if (set && set.size === 0) processWaiters.delete(id);
+        resolve(result);
+      };
+      const onAbort = (): void => finish({ ok: false, reason: "aborted" });
+      let set = processWaiters.get(id);
+      if (!set) {
+        set = new Set();
+        processWaiters.set(id, set);
+      }
+      set.add(finish);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function attachView(id: string, attachOptions: AttachViewOptions): Promise<TerminalAttachment> {
+    const entry = entries.get(id);
+    if (!entry || entry.closed || attachOptions.signal.aborted) return NOOP_ATTACHMENT;
+
+    if (entry.state === "starting") {
+      await waitForProcess(id, attachOptions.signal);
+    }
+    if (entry.closed || attachOptions.signal.aborted || !entries.has(id)) {
+      return NOOP_ATTACHMENT;
+    }
+
+    const { initialSize, onEvent } = attachOptions;
+    if (entry.state === "failed") {
+      emitReplaySnapshot(entry.replayRing, onEvent);
+      onEvent({ type: "error", message: entry.failureMessage ?? "Terminal failed to start." });
+      return NOOP_ATTACHMENT;
+    }
+    if (entry.state === "exited" || !entry.process) {
+      emitReplaySnapshot(entry.replayRing, onEvent);
+      onEvent({ type: "exit", exitCode: entry.exitCode ?? 0 });
+      return NOOP_ATTACHMENT;
+    }
+
+    const proc = entry.process;
+    proc.resize(initialSize.cols, initialSize.rows);
+    emitReplaySnapshot(entry.replayRing, onEvent);
+
+    const sink: AttachedViewSink = {
+      onEvent,
+      awaitingSequenceGround: !entry.replayRing.inGround,
+    };
+    entry.views.add(sink);
+
+    return {
+      write(data) {
+        proc.input(data);
+      },
+      writeBytes(bytes) {
+        proc.input(bytes);
+      },
+      resize(cols, rows) {
+        proc.resize(cols, rows);
+      },
+      markRendered() {
+        proc.markRendered();
+      },
+      detach() {
+        entry.views.delete(sink);
+        if (entry.views.size === 0) entry.viewBinding = undefined;
+      },
+    };
   }
 
   return {
@@ -102,14 +474,7 @@ export function createTerminalStore(): TerminalStore {
     states,
     stateOf: (id) => states.getSnapshot()[id] ?? "starting",
     create,
-    close(id) {
-      handles.delete(id);
-      failureMessages.delete(id);
-      resolveWaiters(id, { ok: false, reason: "closed" });
-      outputListeners.delete(id);
-      tabs.set((state) => closeTab(state, id));
-      states.set(({ [id]: _closed, ...rest }) => rest);
-    },
+    close,
     rename: (id, title) => tabs.set((state) => renameTab(state, id, title)),
     select: (id) => tabs.set((state) => selectTab(state, id)),
     cycle: (direction) => tabs.set((state) => cycleTab(state, direction)),
@@ -117,40 +482,18 @@ export function createTerminalStore(): TerminalStore {
       if (tabs.getSnapshot().split) tabs.set(unsplit);
       else create({ placement: "split" });
     },
-    handle: (id) => handles.get(id),
-    waitForHandle(id, signal) {
-      const currentState = states.getSnapshot()[id] ?? "starting";
-      const existing = handles.get(id);
-      if (existing && currentState !== "exited" && currentState !== "failed") {
-        return Promise.resolve({ ok: true, handle: existing });
-      }
-      if (signal?.aborted) return Promise.resolve({ ok: false, reason: "aborted" });
-      if (stopped || !tabs.getSnapshot().tabs.some((tab) => tab.id === id)) {
-        return Promise.resolve({ ok: false, reason: "closed" });
-      }
-      if (currentState === "failed") {
-        return Promise.resolve({ ok: false, reason: "failed", message: failureMessages.get(id) });
-      }
-      if (currentState === "exited") {
-        return Promise.resolve({ ok: false, reason: "exited" });
-      }
-      return new Promise<TerminalWaitResult>((resolve) => {
-        const finish = (result: TerminalWaitResult): void => {
-          signal?.removeEventListener("abort", onAbort);
-          const set = handleWaiters.get(id);
-          set?.delete(finish);
-          if (set && set.size === 0) handleWaiters.delete(id);
-          resolve(result);
-        };
-        const onAbort = (): void => finish({ ok: false, reason: "aborted" });
-        let set = handleWaiters.get(id);
-        if (!set) {
-          set = new Set();
-          handleWaiters.set(id, set);
-        }
-        set.add(finish);
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
+    process: (id) => entries.get(id)?.process,
+    waitForProcess,
+    handle(id) {
+      const entry = entries.get(id);
+      if (!entry?.process) return undefined;
+      return buildHandle(entry, entry.process);
+    },
+    attachView,
+    bindView(id, binding) {
+      const entry = entries.get(id);
+      if (!entry || entry.closed) return;
+      entry.viewBinding = binding;
     },
     subscribeOutput(id, listener) {
       let set = outputListeners.get(id);
@@ -177,49 +520,25 @@ export function createTerminalStore(): TerminalStore {
       }
       return () => revealListeners.delete(listener);
     },
+    setShellTitle: (id, title) => tabs.set((state) => shellTitle(state, id, title)),
     async shutdown() {
       stopped = true;
-      const running = Array.from(handles.values(), (handle) => handle.dispose());
-      for (const id of Array.from(handleWaiters.keys())) {
+      const activeDisposals: Promise<void>[] = [];
+      for (const entry of Array.from(entries.values())) {
+        entry.closed = true;
+        entry.process = undefined;
+        entry.viewBinding = undefined;
+        entry.views.clear();
+        activeDisposals.push(trackDisposal(entry));
+      }
+      for (const id of Array.from(processWaiters.keys())) {
         resolveWaiters(id, { ok: false, reason: "closed" });
       }
-      handles.clear();
-      failureMessages.clear();
+      entries.clear();
       outputListeners.clear();
-      // Unmounting the views aborts shells that are still starting and frees their screens.
       tabs.set(NO_TABS);
       states.set({});
-      await Promise.allSettled(running);
+      await Promise.allSettled(activeDisposals.concat(Array.from(pendingDisposals)));
     },
-    attach(id, handle) {
-      if (handle) {
-        handles.set(id, handle);
-        resolveWaiters(id, { ok: true, handle });
-      } else {
-        handles.delete(id);
-      }
-    },
-    emitOutput(id, bytes) {
-      const listeners = outputListeners.get(id);
-      if (!listeners) return;
-      for (const listener of Array.from(listeners)) listener(bytes);
-    },
-    setState(id, state, detail) {
-      if (state === "failed") {
-        if (detail) failureMessages.set(id, detail);
-        handles.delete(id);
-        states.set((current) => ({ ...current, [id]: state }));
-        resolveWaiters(id, { ok: false, reason: "failed", message: detail });
-        return;
-      }
-      if (state === "exited") {
-        handles.delete(id);
-        states.set((current) => ({ ...current, [id]: state }));
-        resolveWaiters(id, { ok: false, reason: "exited" });
-        return;
-      }
-      states.set((current) => ({ ...current, [id]: state }));
-    },
-    setShellTitle: (id, title) => tabs.set((state) => shellTitle(state, id, title)),
   };
 }

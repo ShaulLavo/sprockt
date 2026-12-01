@@ -171,7 +171,6 @@ export function PreviewPane() {
       className="pane preview-pane"
       sandbox={null}
       allow="cross-origin-isolated"
-      historyMode="pane"
       errorDisplay="toggle"
       alwaysShowPortSelect
       hideViewportsWhenEmpty

@@ -1,0 +1,106 @@
+import { describe, expect, it } from "bun:test";
+import { MAX_REPLAY_BYTES, MAX_SEQUENCE_BUFFER_BYTES, TerminalReplayRing } from "./replay-ring";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function decodeAll(chunks: readonly Uint8Array[]): string {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return dec.decode(out);
+}
+
+describe("TerminalReplayRing", () => {
+  it("buffers split CSI mode changes and emits complete sequence plus post-boundary text on Ground", () => {
+    const ring = new TerminalReplayRing();
+    const first = ring.feed(enc.encode("prefix\x1b[?2004"));
+    expect(first.groundTransition).toBeNull();
+    expect(ring.inGround).toBe(false);
+    // Mid-sequence bytes are never written to the replay ring until Ground.
+    expect(decodeAll(ring.snapshot())).toBe("prefix");
+
+    const second = ring.feed(enc.encode("hHELLO"));
+    expect(ring.inGround).toBe(true);
+    expect(second.groundTransition).not.toBeNull();
+    expect(dec.decode(second.groundTransition!.completedSequence!)).toBe("\x1b[?2004h");
+    expect(dec.decode(second.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(ring.snapshot())).toBe("prefix\x1b[?2004hHELLO");
+  });
+
+  it("handles split DSR queries cleanly across chunk boundaries", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("before\x1b[6"));
+    expect(ring.inGround).toBe(false);
+    expect(decodeAll(ring.snapshot())).toBe("before");
+
+    const res = ring.feed(enc.encode("nHELLO"));
+    expect(ring.inGround).toBe(true);
+    expect(dec.decode(res.groundTransition!.completedSequence!)).toBe("\x1b[6n");
+    expect(dec.decode(res.groundTransition!.postBoundary)).toBe("HELLO");
+  });
+
+  it("drops >64 KiB unfinished OSC sequences immediately and commits zero OSC bytes even after BEL", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("START:"));
+    const oscHeader = enc.encode("\x1b]0;");
+    const bodyChunk = enc.encode("x".repeat(40 * 1024));
+    ring.feed(oscHeader);
+    ring.feed(bodyChunk);
+    expect(ring.inGround).toBe(false);
+    expect(ring.isOverflowed).toBe(false);
+    expect(ring.bufferedSequenceBytes).toBe(oscHeader.byteLength + bodyChunk.byteLength);
+
+    // Pushing past 64 KiB flips overflowed and releases sequenceBuffer immediately (O(1) memory).
+    ring.feed(bodyChunk);
+    expect(ring.inGround).toBe(false);
+    expect(ring.isOverflowed).toBe(true);
+    expect(ring.bufferedSequenceBytes).toBe(0);
+    // Replay before BEL contains zero OSC bytes.
+    expect(decodeAll(ring.snapshot())).toBe("START:");
+
+    // Remaining 220 KiB + BEL + HELLO returns cleanly to Ground with zero OSC bytes committed.
+    const tail = enc.encode(`${"y".repeat(220 * 1024)}\x07HELLO`);
+    const transition = ring.feed(tail);
+    expect(ring.inGround).toBe(true);
+    expect(ring.isOverflowed).toBe(false);
+    expect(transition.groundTransition?.completedSequence).toBeNull();
+    expect(dec.decode(transition.groundTransition!.postBoundary)).toBe("HELLO");
+    expect(decodeAll(ring.snapshot())).toBe("START:HELLO");
+  });
+
+  it("drops single-chunk >64 KiB OSC sequences without writing any OSC payload to replay", () => {
+    const ring = new TerminalReplayRing();
+    const giant = enc.encode(`A\x1b]0;${"z".repeat(300 * 1024)}\x07HELLO`);
+    ring.feed(giant);
+    expect(ring.inGround).toBe(true);
+    expect(decodeAll(ring.snapshot())).toBe("AHELLO");
+  });
+
+  it("evicts whole Ground-to-Ground records at the 256 KiB cap so replay never starts mid-sequence", () => {
+    const ring = new TerminalReplayRing(MAX_REPLAY_BYTES, MAX_SEQUENCE_BUFFER_BYTES);
+    const largeSeq = `\x1b]0;${"a".repeat(32 * 1024)}\x07`;
+    ring.feed(enc.encode(largeSeq));
+    // Fill past 256 KiB with plain text so the 32 KiB OSC record is evicted whole.
+    ring.feed(enc.encode("B".repeat(240 * 1024)));
+    expect(ring.retainedBytes).toBeLessThanOrEqual(MAX_REPLAY_BYTES);
+    const replayed = decodeAll(ring.snapshot());
+    expect(replayed.includes("a")).toBe(false);
+    expect(replayed.startsWith("B")).toBe(true);
+  });
+
+  it("recognizes ST (ESC \\) termination for DCS/APC/OSC sequences", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("\x1bPq#0;2;0;0;0"));
+    expect(ring.inGround).toBe(false);
+    const res = ring.feed(enc.encode("\x1b\\DONE"));
+    expect(ring.inGround).toBe(true);
+    expect(dec.decode(res.groundTransition!.completedSequence!)).toBe("\x1bPq#0;2;0;0;0\x1b\\");
+    expect(dec.decode(res.groundTransition!.postBoundary)).toBe("DONE");
+    expect(decodeAll(ring.snapshot())).toBe("\x1bPq#0;2;0;0;0\x1b\\DONE");
+  });
+});

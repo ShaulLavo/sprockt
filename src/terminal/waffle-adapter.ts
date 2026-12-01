@@ -1,7 +1,7 @@
-// Adapts Sprockt's Waffle + bash-web TerminalStore and CSS light-dark() tokens onto
+// Adapts Sprockt's workspace-owned TerminalStore and CSS light-dark() tokens onto
 // @shaulavo/workbench/core's TerminalAdapter and @shaulavo/workbench/terminal's TerminalThemeInput.
-import { BrowserSession } from "bash-web/session";
 import {
+  createDerivedSubscribable,
   type Subscribable,
   type TerminalAdapter,
   type TerminalAttachment,
@@ -13,7 +13,7 @@ import { parseCssColor, type RgbColor } from "@shaulavo/workbench/tokens";
 import type { Terminal } from "ghostty-webgpu";
 import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import type { WorkspaceSession } from "../workspace/session";
-import type { SessionState, TerminalHandle, TerminalSize } from "./session";
+import type { SessionState } from "./session";
 
 const ANSI_TOKENS = [
   "--ansi-black",
@@ -153,21 +153,12 @@ export function readSprocktTerminalTheme(scheme: "light" | "dark"): TerminalThem
 export function createSprocktTerminalThemeSubscribable(
   scheme: Subscribable<"light" | "dark">,
 ): Subscribable<TerminalThemeInput> {
-  // Workbench 0.1.24's createDerivedSubscribable skips subsequent subscribers on the same update
-  // (fixed in 0.1.25, adopted in Slice 4d). Derive via combineSubscribables so every mounted
-  // terminal receives palette updates.
-  return combineSubscribables(scheme, scheme, readSprocktTerminalTheme);
-}
-
-interface AttachedSessionRecord {
-  readonly browserSession: BrowserSession;
-  readonly getToldSize: () => TerminalSize;
+  return createDerivedSubscribable(scheme, readSprocktTerminalTheme);
 }
 
 export interface WaffleTerminalBridge {
   readonly adapter: TerminalAdapter;
   bindTerminalHandle(sessionId: string, terminal: Terminal): void;
-  reportRendererError(sessionId: string, message: string, cause?: unknown): void;
   clearTerminal(terminal: Terminal, attachment: TerminalAttachment | null): void;
 }
 
@@ -200,25 +191,6 @@ export function createWaffleTerminalBridge(
   onOpenFile?: (path: string, location?: { readonly line?: number; readonly column?: number }) => void,
 ): WaffleTerminalBridge {
   const { terminals } = workspace;
-  const attached = new Map<string, AttachedSessionRecord>();
-  const handledErrorObjects = new WeakSet<object>();
-  const handledPrimitiveErrors = new Set<unknown>();
-
-  function markAdapterError(error: unknown): void {
-    if (typeof error === "object" && error !== null) handledErrorObjects.add(error);
-    else handledPrimitiveErrors.add(error);
-  }
-
-  function consumeAdapterError(cause: unknown): boolean {
-    if (typeof cause === "object" && cause !== null) {
-      if (!handledErrorObjects.has(cause)) return false;
-      handledErrorObjects.delete(cause);
-      return true;
-    }
-    if (!handledPrimitiveErrors.has(cause)) return false;
-    handledPrimitiveErrors.delete(cause);
-    return true;
-  }
 
   const sessions = combineSubscribables(
     terminals.tabs,
@@ -232,19 +204,12 @@ export function createWaffleTerminalBridge(
     sameSessions,
   );
 
-  // Workbench 0.1.24's createDerivedSubscribable drops notifications when a sibling listener reads
-  // getSnapshot() during the same flush (fixed in 0.1.25, adopted in Slice 4d). Derive via
-  // combineSubscribables so sibling reads stay isolated until the 0.1.26 upgrade.
-  const activeId = combineSubscribables(terminals.tabs, terminals.tabs, (state) => state.focused);
-  const splitId = combineSubscribables(terminals.tabs, terminals.tabs, (state) => state.split);
-  const splitPair = combineSubscribables<
-    ReturnType<typeof terminals.tabs.getSnapshot>,
-    ReturnType<typeof terminals.tabs.getSnapshot>,
-    readonly [string, string] | undefined
-  >(
+  const activeId = createDerivedSubscribable(terminals.tabs, (state) => state.focused);
+  const splitId = createDerivedSubscribable(terminals.tabs, (state) => state.split);
+  const splitPair = createDerivedSubscribable(
     terminals.tabs,
-    terminals.tabs,
-    ({ active, split }) => (active && split ? [active, split] : undefined),
+    ({ active, split }): readonly [string, string] | undefined =>
+      active && split ? [active, split] : undefined,
     sameSplitPair,
   );
 
@@ -276,117 +241,27 @@ export function createWaffleTerminalBridge(
     openFileLink(resolvedPath, location) {
       onOpenFile?.(resolvedPath, location);
     },
-    async attach(sessionId, { initialSize, signal, onEvent }) {
-      let told: TerminalSize = { columns: initialSize.cols, rows: initialSize.rows };
-      let browserSession: BrowserSession;
-      try {
-        browserSession = await BrowserSession.create({
-          runtime: workspace.runtime,
-          wasmUrl: workspace.shell.wasmUrl,
-          workerUrl: workspace.shell.workerUrl,
-          cwd: workspace.shell.cwd,
-          env: { ...workspace.shell.env },
-          cols: initialSize.cols,
-          rows: initialSize.rows,
-          signal,
-          onOutput: (bytes) => {
-            terminals.emitOutput(sessionId, bytes);
-            onEvent({ type: "output", data: bytes });
-          },
-          onState: (state, detail) => {
-            if (signal.aborted) return;
-            terminals.setState(sessionId, state, detail);
-            if (state === "failed" && detail) {
-              onEvent({ type: "error", message: detail });
-            }
-          },
-        });
-      } catch (error: unknown) {
-        if (!signal.aborted) {
-          const detail = error instanceof Error ? error.message : String(error);
-          markAdapterError(error);
-          terminals.setState(sessionId, "failed", detail);
-        }
-        throw error;
-      }
-      if (signal.aborted) {
-        void browserSession.dispose().catch(() => {});
-        return { write: () => {}, resize: () => {}, detach: () => {} };
-      }
-
-      attached.set(sessionId, { browserSession, getToldSize: () => told });
-
-      // bash-web has no historical replay stream; open ReplayGate immediately after creation.
-      onEvent({ type: "ready" });
-      onEvent({ type: "replay-complete" });
-
-      let disposed = false;
-      const disposeSession = (): void => {
-        if (disposed) return;
-        disposed = true;
-        attached.delete(sessionId);
-        terminals.attach(sessionId, undefined);
-        void browserSession.dispose().catch(() => {});
-      };
-
-      const attachment: TerminalAttachment = {
-        write(data) {
-          browserSession.input(data);
-        },
-        writeBytes(bytes) {
-          browserSession.input(bytes);
-        },
-        resize(cols, rows) {
-          if (cols === told.columns && rows === told.rows) return;
-          told = { columns: cols, rows };
-          browserSession.resize(cols, rows);
-        },
-        markRendered() {
-          browserSession.markRendered();
-        },
-        detach: disposeSession,
-      };
-      return attachment;
+    attach(sessionId, options) {
+      return terminals.attachView(sessionId, options);
     },
   };
 
   function bindTerminalHandle(sessionId: string, terminal: Terminal): void {
-    const record = attached.get(sessionId);
-    if (!record) return;
-    const { browserSession, getToldSize } = record;
-    let disposal: Promise<void> | undefined;
-    const handle: TerminalHandle = {
+    terminals.bindView(sessionId, {
       lines: () => terminal.visibleLines().map((line) => line.trimEnd()),
-      size: () => {
+      screenSize: () => {
         const { columns, rows } = terminal.geometry();
-        return { screen: { columns, rows }, shell: getToldSize() };
+        return { columns, rows };
       },
       focus: () => terminal.focus(),
-      async submit(command) {
-        await browserSession.submit(command);
-        return browserSession.lastExit;
-      },
-      input: (data) => browserSession.input(data),
-      interrupt: () => browserSession.interrupt(),
-      isRunning: () => browserSession.running,
-      clear() {
-        terminal.clearSelection();
-        terminal.write("\x1b[3J\x1b[2J\x1b[H");
-        browserSession.input("\x0c");
-      },
       getSelection: () => terminal.getSelection(),
       paste: (text) => void terminal.paste(text),
-      dispose: () => (disposal ??= browserSession.dispose().catch(() => {})),
-    };
-    terminals.attach(sessionId, handle);
+      clearScreen: () => {
+        terminal.clearSelection();
+        terminal.write("\x1b[3J\x1b[2J\x1b[H");
+      },
+    });
   }
 
-  function reportRendererError(sessionId: string, message: string, cause?: unknown): void {
-    if (cause !== undefined && consumeAdapterError(cause)) return;
-    if (!terminals.handle(sessionId) && terminals.stateOf(sessionId) === "starting") {
-      terminals.setState(sessionId, "failed", message);
-    }
-  }
-
-  return { adapter, bindTerminalHandle, reportRendererError, clearTerminal };
+  return { adapter, bindTerminalHandle, clearTerminal };
 }

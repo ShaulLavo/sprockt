@@ -74,7 +74,17 @@ export default defineConfig({
       "@shaulavo/hotkeys",
       "@base-ui/react",
       "@singapore-editor/core",
+      "@singapore-editor/dom",
       "ghostty-webgpu",
+    ],
+  },
+  optimizeDeps: {
+    include: ["@singapore-editor/core/internals"],
+    exclude: [
+      "ghostty-webgpu",
+      "@singapore-editor/markdown",
+      "@singapore-editor/tree-sitter",
+      "@singapore-editor/tree-sitter-languages",
     ],
   },
   build: { target: "esnext", sourcemap: true },

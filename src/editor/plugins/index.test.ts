@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorPlugin } from "@singapore-editor/dom";
 import type { Runtime } from "waffle";
 import {
   mountEditorPlugins,

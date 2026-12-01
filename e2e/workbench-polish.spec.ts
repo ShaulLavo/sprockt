@@ -49,6 +49,29 @@ test("workbench hotkeys toggle panes and Mod+Shift+P opens command mode", async 
   await expect(page.getByTestId("quick-open-command").first()).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("quick-open")).toHaveCount(0);
+
+  // Tab cycling and EditorPane-scoped Mod+F from the tab bar work through the unified dispatcher.
+  await writeFile(page, "first.ts", "export const first = 1;\n");
+  await writeFile(page, "second.ts", "export const second = 2;\n");
+  await openFile(page, "first.ts");
+  await openFile(page, "second.ts");
+  await expect(page.locator('[data-testid="editor-tab"][data-path="second.ts"]')).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  const mac = await page.evaluate(() => /mac/i.test(`${navigator.platform} ${navigator.userAgent}`));
+  await page.keyboard.press(mac ? "Meta+Alt+ArrowLeft" : "Control+PageUp");
+  await expect(page.locator('[data-testid="editor-tab"][data-path="first.ts"]')).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  await page.locator('[data-testid="editor-tab"][data-path="first.ts"] [role="tab"]').focus();
+  await pressMod(page, "Mod+f");
+  await expect(
+    page.locator(
+      ".sg-find-widget, [data-singapore-find], input[aria-label*='Find' i], input[placeholder*='Find' i]",
+    ),
+  ).toBeVisible();
 });
 
 test("closing a dirty tab opens the Sheet & Biro save dialog and tab context menu closes others", async ({
@@ -384,23 +407,26 @@ test("terminal updates its theme live across light and dark toggles, even when h
   await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
   await expect(page.getByTestId("phone-menu")).toBeVisible();
 
-  // Wait until Ghostty mounted with its initial light background while the shell is still held.
+  // Open the terminal pane so TerminalView measures a non-zero host and mounts Ghostty with its
+  // initial light theme while shell-engine.wasm is still paused (mid-boot window).
+  await page.getByTestId("pane-switcher").getByRole("button", { name: "Terminal" }).click();
   await expect
     .poll(() => terminalRootInlineBackground(page))
     .toMatch(/rgb\(255,\s*255,\s*255\)|rgb\(255 255 255/);
   await expect(page.getByTestId("terminal-state")).not.toHaveText("ready");
 
-  // Mid-boot toggle: switch to dark while startTerminal is paused (handle.current is undefined).
+  // Mid-boot toggle: switch to dark while shell startup is paused.
   await page.getByTestId("phone-menu").click();
   await page.getByRole("button", { name: "Use dark theme" }).click();
   await page.locator(".wb-scrim").click();
 
-  // Release startup and verify the post-boot resync turns the hidden terminal dark before reveal.
+  // Release startup and verify the terminal finishes booting in dark theme.
   releaseShell();
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
   await expect.poll(() => terminalRootInlineBackground(page)).toMatch(/rgb\(10,\s*13,\s*20\)|rgb\(10 13 20/);
 
-  // Toggle dark -> light -> dark while still hidden, checking the hidden terminal before reveal.
+  // Hide the mounted terminal behind the Files pane and toggle dark -> light -> dark while hidden.
+  await page.getByTestId("pane-switcher").getByRole("button", { name: "Files" }).click();
   await page.getByTestId("phone-menu").click();
   await page.getByRole("button", { name: "Use light theme" }).click();
   await expect

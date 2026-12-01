@@ -86,14 +86,34 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     options?: { readonly initialPath?: string },
   ): PreviewFrameController {
     let disposed = false;
+    let documentGeneration = 0;
     let currentPath = normalizePreviewPath(options?.initialPath ?? "/");
+    let history: string[] = [currentPath];
+    let historyIndex = 0;
+
+    function emitSnapshot(status: "pending" | "bridgeless"): void {
+      onEvent({
+        type: "snapshot",
+        snapshot: {
+          location: { port, path: currentPath },
+          documentGeneration,
+          status,
+          canGoBack: historyIndex > 0,
+          canGoForward: historyIndex < history.length - 1,
+        },
+      });
+    }
 
     const handleMessage = (report: PreviewLocationReport): void => {
       if (disposed) return;
       const place = preview.locate(report.href);
       if (!place || place.port !== port) return;
-      currentPath = place.path;
-      onEvent({ type: "navigate", location: { port, path: place.path } });
+      if (place.path !== currentPath) {
+        currentPath = place.path;
+        history = history.slice(0, historyIndex + 1).concat([currentPath]);
+        historyIndex = history.length - 1;
+      }
+      emitSnapshot("bridgeless");
       if (report.title) onEvent({ type: "title", title: report.title });
     };
 
@@ -102,14 +122,20 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     function loadPath(rawPath: string): void {
       if (disposed) return;
       const target = normalizePreviewPath(rawPath);
-      currentPath = target;
+      if (target !== currentPath) {
+        currentPath = target;
+        history = history.slice(0, historyIndex + 1).concat([currentPath]);
+        historyIndex = history.length - 1;
+      }
       frame.src = preview.frameUrl(port, target);
-      onEvent({ type: "navigate", location: { port, path: target } });
+      emitSnapshot("pending");
     }
 
     return {
       onFrameLoad() {
-        onEvent({ type: "bridge-ready", supported: false });
+        if (disposed) return;
+        documentGeneration += 1;
+        emitSnapshot("bridgeless");
       },
       navigate: loadPath,
       reload() {
@@ -118,11 +144,24 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
         // current history entry in place so Back returns to the previous page.
         const target = withoutFragment(currentPath);
         currentPath = target;
-        onEvent({ type: "navigate", location: { port, path: target }, replace: true });
+        history[historyIndex] = target;
         frame.src = preview.frameUrl(port, target);
+        emitSnapshot("pending");
       },
-      back() {},
-      forward() {},
+      back() {
+        if (disposed || historyIndex <= 0) return;
+        historyIndex -= 1;
+        currentPath = history[historyIndex] ?? currentPath;
+        frame.src = preview.frameUrl(port, currentPath);
+        emitSnapshot("pending");
+      },
+      forward() {
+        if (disposed || historyIndex >= history.length - 1) return;
+        historyIndex += 1;
+        currentPath = history[historyIndex] ?? currentPath;
+        frame.src = preview.frameUrl(port, currentPath);
+        emitSnapshot("pending");
+      },
       dispose() {
         if (disposed) return;
         disposed = true;

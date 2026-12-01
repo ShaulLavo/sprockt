@@ -3,7 +3,11 @@ import type {
   DirectoryLoadState,
   FileSystemAdapter,
   LazyInvalidationEvent,
+  LazyInvalidationOperation,
   Subscribable,
+  TreeEditOptions,
+  TreeEditResult,
+  TreeMoveTarget,
 } from "@shaulavo/workbench/core";
 import {
   ancestorsOf,
@@ -139,8 +143,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       const resetEvent: LazyInvalidationEvent = {
         reset: true,
         directories: [],
-        moves: [],
-        removed: [],
+        operations: [],
       };
       for (const listener of invalidationListeners) listener(resetEvent);
       return;
@@ -177,11 +180,13 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     }
 
     if (directories.size === 0 && change.moves.length === 0 && change.removed.length === 0) return;
+    const operations: LazyInvalidationOperation[] = change.moves
+      .map((m): LazyInvalidationOperation => ({ kind: "move", from: m.from, to: m.to }))
+      .concat(change.removed.map((path): LazyInvalidationOperation => ({ kind: "remove", path })));
     const event: LazyInvalidationEvent = {
       reset: false,
       directories: Array.from(directories),
-      moves: change.moves,
-      removed: change.removed,
+      operations,
     };
     for (const listener of invalidationListeners) listener(event);
   });
@@ -200,15 +205,20 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     }
   }
 
-  async function movePaths(moves: readonly { readonly from: string; readonly to: string }[]): Promise<void> {
+  async function runMoveBatch(
+    moves: readonly TreeMoveTarget[],
+    moveOptions?: TreeEditOptions,
+  ): Promise<TreeEditResult> {
     const normalized = moves
       .map((move) => ({ from: normalizeTreePath(move.from), to: normalizeTreePath(move.to) }))
       .filter((move) => move.from.length > 0 && move.to.length > 0);
-    if (normalized.length === 0) return;
+    if (normalized.length === 0) return { status: "completed" };
 
     const seenDestinations = new Set<string>();
     for (const move of normalized) {
-      if (seenDestinations.has(move.to)) throw new DestinationExistsError(move.to);
+      if (seenDestinations.has(move.to)) {
+        return { status: "failed", count: 0, error: new DestinationExistsError(move.to) };
+      }
       seenDestinations.add(move.to);
     }
 
@@ -216,12 +226,27 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     const toCheck = normalized.filter((move) => !sourceSet.has(move.to));
     const occupied = await Promise.all(toCheck.map((move) => files.exists(move.to)));
     const collisionIndex = occupied.findIndex(Boolean);
-    if (collisionIndex >= 0) throw new DestinationExistsError(toCheck[collisionIndex]!.to);
-
-    for (const move of normalized) {
-      // oxlint-disable-next-line no-await-in-loop
-      await moveOne(move.from, move.to);
+    if (collisionIndex >= 0) {
+      return { status: "failed", count: 0, error: new DestinationExistsError(toCheck[collisionIndex]!.to) };
     }
+
+    let count = 0;
+    for (const move of normalized) {
+      if (moveOptions?.signal?.aborted) return { status: "stopped", count };
+      try {
+        // oxlint-disable-next-line no-await-in-loop
+        await moveOne(move.from, move.to);
+        count += 1;
+      } catch (error) {
+        return { status: "failed", count, error };
+      }
+    }
+    return { status: "completed" };
+  }
+
+  async function movePaths(moves: readonly { readonly from: string; readonly to: string }[]): Promise<void> {
+    const result = await runMoveBatch(moves);
+    if (result.status === "failed") throw result.error;
   }
 
   async function removePaths(rawPaths: readonly string[]): Promise<void> {
@@ -259,7 +284,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
         await loadDirectory(parentOf(target), { force: true });
       }
     },
-    move: moveOne,
+    move: runMoveBatch,
     remove: (path) => removePaths([path]),
     upload: (dirPath, items) => files.upload(items, normalizeTreePath(dirPath)),
     lazy: {
