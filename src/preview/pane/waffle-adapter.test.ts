@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { PreviewFrameEvent } from "@shaulavo/workbench/core";
-import type { FrameMessage } from "../bridge";
-import type { PreviewServer, PreviewTransport } from "../transport";
+import type { PreviewLocationReport, PreviewServer, PreviewTransport } from "../transport";
 import { createWafflePreviewAdapter } from "./waffle-adapter";
 
 function createFakeTransport() {
@@ -11,7 +10,7 @@ function createFakeTransport() {
   });
   let currentServers: readonly PreviewServer[] = [];
   const serverListeners = new Set<(servers: readonly PreviewServer[]) => void>();
-  let messageListener: ((message: FrameMessage) => void) | undefined;
+  let messageListener: ((report: PreviewLocationReport) => void) | undefined;
 
   const transport: PreviewTransport = {
     kind: "isolated",
@@ -48,7 +47,7 @@ function createFakeTransport() {
       currentServers = next;
       for (const listener of serverListeners) listener(next);
     },
-    emitMessage: (message: FrameMessage) => messageListener?.(message),
+    emitMessage: (report: PreviewLocationReport) => messageListener?.(report),
   };
 }
 
@@ -99,8 +98,6 @@ describe("createWafflePreviewAdapter", () => {
     });
 
     fake.emitMessage({
-      source: "sprockt-preview",
-      type: "location",
       href: "http://ws1-3000-pv.localhost:4173/pushed?x=1",
       title: "Pushed",
     });

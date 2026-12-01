@@ -1,19 +1,18 @@
 import { previewIdentity } from "./identity";
 import { createIsolatedPreviewTransport } from "./isolated";
-import { buildPreviewDomain, buildPreviewKind } from "./kind";
+import { buildPreviewDomain } from "./kind";
 import { createInactivePreviewTransport, type PreviewTransport } from "./transport";
 
 /**
- * The preview transport of a workspace, as this build allows (see `previewKind`).
+ * The preview transport of a workspace, as this build allows (see `previewDomain`).
  *
  * `opened` resolves once this tab has the workspace's storage open. The preview identity is
  * claimed only after that: a tab that holds the storage open cannot meet a deletion of it,
  * which is the one place an identity is forgotten (workspace/storage-lifecycle.ts).
  */
 export function createPreviewTransport(workspace: string, opened: Promise<unknown>): PreviewTransport {
-  const kind = buildPreviewKind();
   const domain = buildPreviewDomain();
-  if (kind !== "isolated" || !domain) return createInactivePreviewTransport();
+  if (!domain) return createInactivePreviewTransport();
   // The identity is the IDE's own record of the workspace, never something in its files.
   const identity = async (): Promise<string> => {
     await opened;

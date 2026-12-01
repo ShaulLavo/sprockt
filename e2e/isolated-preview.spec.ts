@@ -629,7 +629,30 @@ test("a dev command that fails leaves its output on screen", async ({ page }) =>
   await expect(page.getByTestId("preview-start")).toHaveCount(0);
 });
 
-test("transition retirement: /preview-sw.js serves the inert worker that unregisters stale /__preview/ registrations", async ({
+test("same-preview redirects land on the target path and update the address bar", async ({ page }) => {
+  await newWorkspace(page);
+  await writeFile(page, "probe.js", PROBE);
+  const server = [
+    'const script = "<script src=\\"/probe.js\\"></script>";',
+    "Bun.serve({ port: 3000, fetch(req) {",
+    "  const { pathname } = new URL(req.url);",
+    '  if (pathname === "/probe.js") return new Response(Bun.file("probe.js"), { headers: { "content-type": "text/javascript" } });',
+    '  if (pathname === "/go") return Response.redirect("/dest?from=go", 302);',
+    '  if (pathname === "/dest") return new Response(`<!doctype html><head><title>Dest</title>${script}</head><body><h1>Reached Dest</h1></body>`, { headers: { "content-type": "text/html; charset=utf-8" } });',
+    '  return new Response(`<!doctype html><head><title>Start</title>${script}</head><body><h1>Start</h1><a id="go" href="/go">Go</a></body>`, { headers: { "content-type": "text/html; charset=utf-8" } });',
+    "} });",
+  ].join("\n");
+  await writeFile(page, "server.ts", server);
+  await runInTerminal(page, "bun server.ts");
+  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3000", { timeout: 20_000 });
+  await expectPreviewText(page, "h1", "Start");
+
+  await clickInPreview(page, "#go");
+  await expectPreviewText(page, "h1", "Reached Dest");
+  await expect(urlBar(page)).toHaveValue("/dest?from=go");
+});
+
+test("transition retirement: an active legacy /__preview/ worker is unregistered on startup", async ({
   page,
 }) => {
   await page.goto("/");
@@ -641,15 +664,54 @@ test("transition retirement: /preview-sw.js serves the inert worker that unregis
   expect(source).toContain("unregister");
   expect(source).not.toContain("preview-socket");
   expect(source).not.toContain("fetch");
-  const client = await page.request.get("/preview-client.js");
-  // Cloudflare Worker returns 404 for missing static assets; `vite preview` falls back to HTML.
-  expect(client.status() === 404 || (client.headers()["content-type"] ?? "").includes("text/html")).toBe(
-    true,
-  );
-  expect(await client.text()).not.toContain("sprockt-preview");
 
-  await page.evaluate(() => navigator.serviceWorker.register("/preview-sw.js", { scope: "/__preview/" }));
+  // 1. Register an active legacy worker at scope `/__preview/` (emitted only in `--mode e2e`)
+  //    and confirm it actively intercepts `/__preview/legacy-check`.
+  await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.register("/__preview/e2e-legacy-sw.js", {
+      scope: "/__preview/",
+    });
+    if (reg.active?.state === "activated") return;
+    const candidate = reg.installing ?? reg.waiting ?? reg.active;
+    if (!candidate) return;
+    await new Promise<void>((resolve, reject) => {
+      if (candidate.state === "activated") return resolve();
+      candidate.addEventListener("statechange", () => {
+        if (candidate.state === "activated") resolve();
+        else if (candidate.state === "redundant") reject(new Error("Legacy SW became redundant"));
+      });
+    });
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map((r) => r.scope)),
+    )
+    .toEqual([expect.stringContaining("/__preview/")]);
+
+  const legacyBody = await page.evaluate(async () => {
+    const iframe = document.createElement("iframe");
+    iframe.src = "/__preview/legacy-check";
+    document.body.append(iframe);
+    await new Promise<void>((resolve) => {
+      iframe.addEventListener("load", () => resolve(), { once: true });
+    });
+    const text = iframe.contentDocument?.body?.textContent ?? "";
+    iframe.remove();
+    return text;
+  });
+  expect(legacyBody).toBe("stale-mounted-preview");
+
+  // 2. Reload the app so startup invokes `retirePreviewsIfOff()`, unregistering the active
+  //    `/__preview/` worker and stopping it from answering `/__preview/legacy-check`.
+  await page.reload();
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
   await expect
     .poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length))
     .toBe(0);
+
+  const afterBody = await page.evaluate(async () => {
+    const response = await fetch("/__preview/legacy-check");
+    return response.text();
+  });
+  expect(afterBody).not.toContain("stale-mounted-preview");
 });

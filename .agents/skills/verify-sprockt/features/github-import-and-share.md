@@ -28,4 +28,4 @@ bun run agent:browser scenario github-real-repo --url https://sprockt.dev/ --liv
 ## Gotchas
 
 - Unauthenticated GitHub API requests share a 60 req/hr per-IP limit across lanes, so run `github-real-repo` deliberately rather than hammering live GitHub endpoints in tight loops. `github-import-and-share` covers form validation and `/s#share=...` round-trips without hitting GitHub.
-- `vite dev`, `vite preview`, and `scripts/serve-builds.ts` mount `/api/github/*` via `worker/github-proxy.ts`, matching the Cloudflare Worker (including `/api/github/release/...` for tagged `.tgz` assets). Static-only Mesh previews without the Cloudflare Worker do not serve `/api/github/*`.
+- `vite dev` and `vite preview` mount `/api/github/*` via `worker/github-proxy.ts`, matching the Cloudflare Worker (including `/api/github/release/...` for tagged `.tgz` assets). Static-only Mesh previews without the Cloudflare Worker do not serve `/api/github/*`.

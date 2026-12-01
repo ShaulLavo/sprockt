@@ -56,6 +56,7 @@ function collectDoctorProblems(
     problems.push("no Sprockt app surface marker found (expected landing-page, workbench, or import-page)");
   }
   if (!layout.crossOriginIsolated) problems.push("crossOriginIsolated is false (missing COOP/COEP headers)");
+  if (layout.hasE2eFixture) problems.push("regular build leaked globalThis.sprockt E2E fixture");
   if (layout.overflowX > 0) problems.push(`horizontal overflow detected (${layout.overflowX}px)`);
   if (layout.visibleAlerts.length > 0) problems.push(`visible alert(s): ${layout.visibleAlerts.join("; ")}`);
   if (layout.brokenImages.length > 0) problems.push(`broken image(s): ${layout.brokenImages.join(", ")}`);

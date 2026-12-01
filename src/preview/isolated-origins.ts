@@ -8,9 +8,8 @@ import {
   type FrameMessage as OriginMessage,
   type PreviewOriginConfig,
 } from "bun-wasm/preview-origins";
-import { frameMessage, type FrameMessage } from "./bridge";
 import { FRAME_PAGE_PATH, normalizePreviewPath } from "./paths";
-import type { PreviewPlace } from "./transport";
+import type { PreviewLocationReport, PreviewPlace } from "./transport";
 
 export interface PreviewOrigins {
   /** The origin a server's pages live on. */
@@ -51,9 +50,9 @@ export function previewOrigins(config: PreviewOriginConfig, id: string): Preview
  * document commits, when it finished loading, and after every history change. A report that
  * the server did not answer says nothing about a place and is not passed on.
  */
-export function placeReport(message: OriginMessage): FrameMessage | undefined {
+export function placeReport(message: OriginMessage): PreviewLocationReport | undefined {
   if (message.event === "error") return undefined;
-  return frameMessage({ type: "location", href: message.href, title: message.title ?? "" });
+  return { href: message.href, title: message.title ?? "" };
 }
 
 /**

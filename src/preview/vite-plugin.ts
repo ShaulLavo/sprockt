@@ -6,7 +6,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { build, type Connect, type Plugin } from "vite";
 import { handlePreviewHostRequest, type PreviewHostsEnv } from "../../worker/preview.ts";
 import { framePageHtml } from "./frame-page-html";
-import { previewDomain, previewKind, type PreviewKind } from "./kind";
+import { previewDomain, type PreviewKind } from "./kind";
 import { FRAME_PAGE_PATH, FRAME_PAGE_SCRIPT_PATH, SERVICE_WORKER_PATH } from "./paths";
 
 type Entries = Readonly<Record<string, string>>;
@@ -52,7 +52,7 @@ function toWebHeaders(raw: IncomingHttpHeaders): Headers {
   return headers;
 }
 
-function parseHostHeader(
+export function parseLocalPreviewAuthority(
   hostHeader: string | undefined,
   fallbackPort: number | undefined,
 ): { readonly host: string; readonly hostname: string; readonly port: string } | undefined {
@@ -60,8 +60,11 @@ function parseHostHeader(
   if (!raw) return undefined;
   const parsed = URL.parse(`http://${raw}`);
   if (!parsed) return undefined;
-  const port = parsed.port || (fallbackPort ? String(fallbackPort) : "");
-  return { host: parsed.host, hostname: parsed.hostname, port };
+  // HTTP default port 80 is omitted in canonical browser origins (`http://localhost`).
+  const fallback = fallbackPort && fallbackPort !== 80 ? String(fallbackPort) : "";
+  const port = parsed.port || fallback;
+  const host = port ? `${parsed.hostname}:${port}` : parsed.hostname;
+  return { host, hostname: parsed.hostname, port };
 }
 
 function localPreviewHostsEnv(root: string, port: string): PreviewHostsEnv {
@@ -98,7 +101,7 @@ async function writePreviewHostResponse(
 
 function createPreviewHostMiddleware(getRoot: () => string): Connect.NextHandleFunction {
   return (request, response, next) => {
-    const parsed = parseHostHeader(request.headers.host, request.socket.localPort);
+    const parsed = parseLocalPreviewAuthority(request.headers.host, request.socket.localPort);
     if (!parsed || !parsed.hostname.endsWith(".localhost")) return next();
     const webRequest = new Request(`http://${parsed.host}${request.url ?? "/"}`, {
       method: request.method ?? "GET",
@@ -149,22 +152,44 @@ async function bundle(root: string, entry: string, minify: boolean): Promise<str
   return files[0].code;
 }
 
+/** Test-only legacy worker fixture emitted strictly in `--mode e2e` to exercise stale-SW retirement. */
+const E2E_LEGACY_SW_FILE = "__preview/e2e-legacy-sw.js";
+const E2E_LEGACY_SW_SOURCE = [
+  "self.addEventListener('install', () => self.skipWaiting());",
+  "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));",
+  "self.addEventListener('fetch', (e) => {",
+  "  if (new URL(e.request.url).pathname === '/__preview/legacy-check') {",
+  "    e.respondWith(new Response('stale-mounted-preview', {",
+  "      status: 200,",
+  "      headers: {",
+  "        'content-type': 'text/html; charset=utf-8',",
+  "        'cross-origin-embedder-policy': 'require-corp',",
+  "        'cross-origin-resource-policy': 'same-origin',",
+  "      },",
+  "    }));",
+  "  }",
+  "});",
+  "",
+].join("\n");
+
 export function previewScripts(): Plugin {
   let root = process.cwd();
   let kind: PreviewKind = "none";
   let domain: string | undefined;
+  let isE2eMode = false;
   const cache = new Map<string, Promise<string>>();
   return {
     name: "sprockt:preview-scripts",
     configResolved(config) {
       root = config.root;
+      isE2eMode = config.mode === "e2e";
       const settings = {
         DEV: config.env.DEV === true,
         VITE_SPROCKT_PREVIEW_DOMAIN: config.env.VITE_SPROCKT_PREVIEW_DOMAIN,
       };
       // A malformed domain fails the build here, not in a visitor's browser.
       domain = previewDomain(settings);
-      kind = previewKind(settings);
+      kind = domain === undefined ? "none" : "isolated";
     },
     async generateBundle() {
       const published = publishedEntries(kind);
@@ -180,6 +205,9 @@ export function previewScripts(): Plugin {
           fileName: `${FRAME_PAGE_PATH.slice(1)}.html`,
           source: framePageHtml(domain),
         });
+      if (isE2eMode) {
+        this.emitFile({ type: "asset", fileName: E2E_LEGACY_SW_FILE, source: E2E_LEGACY_SW_SOURCE });
+      }
     },
     configureServer(server) {
       server.watcher.on("change", () => cache.clear());

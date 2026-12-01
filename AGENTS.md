@@ -21,16 +21,17 @@ the route in `wrangler.preview.jsonc`); details in `ARCHITECTURE.md`, "Deploy".
 
 ## Previews
 
-- Only `isolated` previews separate previewed code from the IDE and from other workspaces.
-- `mounted` previews are for trusted code only (development, tests, the owner's private
-  preview) and isolate nothing. A build that names a preview domain cannot be mounted.
+- All builds with previews (`vite dev`, `agent:browser`, E2E, and production) use `isolated`
+  previews (`<id>-<port>-pv.<domain>`), separating previewed code from the IDE and from other
+  workspaces. Local builds use `VITE_SPROCKT_PREVIEW_DOMAIN=localhost`; production builds set
+  `VITE_SPROCKT_PREVIEW_DOMAIN=sprockt.dev`.
 
 ## Live verification
 
 Before calling any UI, starter, LSP, terminal, preview, or mobile change done, drive the real
 running app using `.agents/skills/verify-sprockt/SKILL.md` and `bun run agent:browser`:
 
-- Build locally with `VITE_SPROCKT_PREVIEWS=mounted bun run build` (or pass `--url` for a live preview).
+- Build locally with `VITE_SPROCKT_PREVIEW_DOMAIN=localhost bun run build` (or pass `--url` for a live preview).
 - Run `bun run agent:browser look --doctor` and the scenarios covering every surface you touched
   (`bun run agent:browser list`), then visually inspect every captured screenshot.
 - Push every real bug or quirk uncovered during live verification down into an automated Playwright

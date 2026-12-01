@@ -23,6 +23,7 @@ export interface LayoutSnapshot {
   readonly title: string;
   readonly appSurface: "landing" | "workbench" | "import" | "unknown";
   readonly crossOriginIsolated: boolean;
+  readonly hasE2eFixture: boolean;
   readonly colorScheme: string;
   readonly themeAttr: string | null;
   readonly viewport: { readonly width: number; readonly height: number };
@@ -98,6 +99,7 @@ async function snapshotLayout(page: Page): Promise<LayoutSnapshot> {
       title: document.title,
       appSurface,
       crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+      hasE2eFixture: "sprockt" in globalThis,
       colorScheme: getComputedStyle(docEl).colorScheme,
       themeAttr: docEl.getAttribute("data-theme"),
       viewport: { width: window.innerWidth, height: window.innerHeight },

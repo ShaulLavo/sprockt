@@ -83,6 +83,8 @@ export default defineConfig({
   // replaces the first's message handler, so in attach mode Waffle's filesystem worker answered
   // programs from an empty tree.
   worker: { format: "es", rolldownOptions: { output: { codeSplitting: false } } },
-  server: { strictPort: true, allowedHosts: [".localhost"] },
-  preview: { strictPort: true, allowedHosts: [".localhost"] },
+  // Disable Vite's default localhost CORS allowlist so `*.localhost` preview origins cannot read
+  // cross-origin HTTP responses from the IDE origin in dev or preview.
+  server: { strictPort: true, cors: false },
+  preview: { strictPort: true, cors: false },
 });

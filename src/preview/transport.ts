@@ -4,9 +4,14 @@
 // `isolated` keeps previewed code apart from the IDE, from other workspaces and from other
 // servers: each server gets an origin of its own (`<id>-<port>-pv.<preview domain>`).
 import type { PreviewServer as PreviewBackend } from "waffle/browser/preview";
-import type { FrameMessage } from "./bridge";
 
 export type { PreviewBackend };
+
+/** Location and title reported by a page running on an isolated preview origin. */
+export interface PreviewLocationReport {
+  readonly href: string;
+  readonly title: string;
+}
 
 export interface PreviewServer {
   /** The port the dev server listens on inside the workspace. */
@@ -51,7 +56,7 @@ export interface PreviewTransport {
    * Calls back with what the page in `frame` says about itself: only messages that really come
    * from that frame and from an origin this transport serves. Returns the function that stops it.
    */
-  watch(frame: HTMLIFrameElement, listener: (message: FrameMessage) => void): () => void;
+  watch(frame: HTMLIFrameElement, listener: (report: PreviewLocationReport) => void): () => void;
   dispose(): Promise<void>;
 }
 

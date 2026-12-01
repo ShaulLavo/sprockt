@@ -69,6 +69,8 @@ test("starting dev server unhides terminal, streams live output in a dev tab, an
 
 test("GitHub import auto-starts the dev server once in a visible dev terminal and not again on reload", async ({
   page,
+  context,
+  browserName,
 }) => {
   const repoFiles = {
     "server.ts": SERVER("Auto-started Import", 3000),
@@ -99,13 +101,23 @@ test("GitHub import auto-starts the dev server once in a visible dev terminal an
   await expectPreviewText(page, "h1", "Auto-started Import", { timeout: 20_000 });
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 
-  // Stop, reload, and verify pendingImport was consumed so the server does not auto-start again.
+  // Stop, reopen/reload, and verify pendingImport was consumed so the server does not auto-start again.
+  // Firefox Known Gap 10: a tab that mounted an isolated relay iframe can hang on same-tab reload,
+  // so verify persisted first-open consumption in a fresh page of the same context on Firefox.
   await page.getByTestId("preview-task").click();
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
-  await page.reload();
-  await expect(page.getByTestId("terminal-state")).toHaveText("ready", { timeout: 20_000 });
-  await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
-  await expect(page.getByTestId("preview-start")).toBeVisible();
+  const workspaceUrl = page.url();
+  let checkPage = page;
+  if (browserName === "firefox") {
+    await page.close();
+    checkPage = await context.newPage();
+    await checkPage.goto(workspaceUrl);
+  } else {
+    await page.reload();
+  }
+  await expect(checkPage.getByTestId("terminal-state")).toHaveText("ready", { timeout: 20_000 });
+  await expect(checkPage.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
+  await expect(checkPage.getByTestId("preview-start")).toBeVisible();
 });
 
 test("monorepo app picker starts chosen workspace apps and switches between multiple preview ports", async ({

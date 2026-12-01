@@ -7,10 +7,9 @@ import type {
   PreviewServerInfo,
   Subscribable,
 } from "@shaulavo/workbench/core";
-import type { FrameMessage } from "../bridge";
 import { normalizePreviewPath } from "../paths";
 import { listedPorts } from "./server-status";
-import type { PreviewServer, PreviewTransport } from "../transport";
+import type { PreviewLocationReport, PreviewServer, PreviewTransport } from "../transport";
 
 function withoutFragment(path: string): string {
   const hash = path.indexOf("#");
@@ -89,13 +88,13 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     let disposed = false;
     let currentPath = normalizePreviewPath(options?.initialPath ?? "/");
 
-    const handleMessage = (message: FrameMessage): void => {
+    const handleMessage = (report: PreviewLocationReport): void => {
       if (disposed) return;
-      const place = preview.locate(message.href);
+      const place = preview.locate(report.href);
       if (!place || place.port !== port) return;
       currentPath = place.path;
       onEvent({ type: "navigate", location: { port, path: place.path } });
-      if (message.title) onEvent({ type: "title", title: message.title });
+      if (report.title) onEvent({ type: "title", title: report.title });
     };
 
     const stopWatch = preview.watch(frame, handleMessage);
@@ -140,7 +139,6 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     tabUrl: (port, path) => preview.tabUrl(port, normalizePreviewPath(path)),
     locate: (href) => preview.locate(href),
     attachFrame,
-    onReloadNeeded: () => () => {},
     setRemotePorts(next) {
       remotePorts = next;
       emitServers();
