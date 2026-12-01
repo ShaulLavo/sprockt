@@ -41,7 +41,7 @@ test("starting dev server unhides terminal, streams live output in a dev tab, an
   await expect(page.getByTestId("save-state")).toHaveText("saved");
 
   // Hide the terminal completely first so Start must reveal it.
-  await page.getByTestId("toggle-terminal").click();
+  await page.getByTestId("activity-terminal").click();
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
 
   await page.getByTestId("preview-start").click();

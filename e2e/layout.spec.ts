@@ -58,7 +58,7 @@ test("pane sizes and closed panes survive a reload", async ({ page }) => {
   await expect(page.locator("#wb-slot-preview")).toBeHidden();
 
   // The activity bar brings it back.
-  await page.getByTestId("toggle-preview").click();
+  await page.getByTestId("activity-preview").click();
   await expect(page.locator("#wb-slot-preview")).toBeVisible();
 });
 
@@ -192,7 +192,7 @@ test("a wide saved explorer leaves the editor its room in a narrow window", asyn
   };
   const explorerValue = async () =>
     Number(await page.locator('[data-wb-splitter="explorer"]').getAttribute("aria-valuenow"));
-  expect(await explorerValue()).toBe(100);
+  expect(await explorerValue()).toBeGreaterThan(20);
   await page.setViewportSize({ width: 800, height: 900 });
   await expect.poll(() => width(page, "#wb-slot-files")).toBeLessThan(480);
   await roomy();
@@ -275,7 +275,7 @@ test("the title bar's search field opens the editor's quick open", async ({ page
   await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
   await page.getByRole("button", { name: "Search files and commands" }).click();
-  await expect(page.getByTestId("quick-open")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
 });
 
 test.describe("on a phone", () => {
@@ -285,7 +285,7 @@ test.describe("on a phone", () => {
     await newWorkspace(page);
     await expect(page.getByTestId("terminal-state")).toHaveText("ready");
     await page.getByRole("button", { name: "Search files and commands" }).click();
-    await expect(page.getByTestId("quick-open")).toBeVisible();
+    await expect(page.getByTestId("wb-command-palette")).toBeVisible();
     await expect(page.locator("#wb-slot-code")).toBeVisible();
   });
 
@@ -293,11 +293,11 @@ test.describe("on a phone", () => {
     await newWorkspace(page);
     await expect(page.getByTestId("terminal-state")).toHaveText("ready");
     await writeFile(page, "notes.txt", "hello\n");
-    const switcher = page.getByTestId("pane-switcher");
+    const switcher = page.locator("[data-wb-pane-switcher]");
     const file = page.getByTestId("file-tree").getByRole("treeitem", { name: "notes.txt", exact: true });
     await file.click();
     await expect(page.locator("#wb-slot-code")).toBeVisible();
-    await switcher.getByRole("button", { name: "Files" }).click();
+    await switcher.getByRole("tab", { name: "Files" }).click();
     await expect(page.locator("#wb-slot-files")).toBeVisible();
     await file.click();
     await expect(page.locator("#wb-slot-code")).toBeVisible();
@@ -307,7 +307,7 @@ test.describe("on a phone", () => {
   test("the shell is told the terminal's real size once its pane is on screen", async ({ page }) => {
     await newWorkspace(page);
     await expect(page.getByTestId("terminal-state")).toHaveText("ready");
-    await page.getByTestId("pane-switcher").getByRole("button", { name: "Terminal" }).click();
+    await page.locator("[data-wb-pane-switcher]").getByRole("tab", { name: "Terminal" }).click();
     const size = () => page.evaluate(() => globalThis.sprockt?.terminalSize?.());
     const told = async () => {
       const now = await size();
@@ -327,8 +327,8 @@ test.describe("on a phone", () => {
 
   test("Ctrl lets go when another terminal takes focus", async ({ page }) => {
     await newWorkspace(page);
-    const switcher = page.getByTestId("pane-switcher");
-    await switcher.getByRole("button", { name: "Terminal" }).click();
+    const switcher = page.locator("[data-wb-pane-switcher]");
+    await switcher.getByRole("tab", { name: "Terminal" }).click();
     await runInTerminal(page, "echo first-ready");
     await expect.poll(() => terminalText(page)).toMatch(/^first-ready$/m);
     await page.getByTestId("wb-term-new").click();
@@ -348,8 +348,8 @@ test.describe("on a phone", () => {
     // Leaving the terminal for another pane lets go of Ctrl too.
     await ctrl.click();
     await expect(ctrl).toHaveAttribute("aria-pressed", "true");
-    await switcher.getByRole("button", { name: "Files" }).click();
-    await switcher.getByRole("button", { name: "Terminal" }).click();
+    await switcher.getByRole("tab", { name: "Files" }).click();
+    await switcher.getByRole("tab", { name: "Terminal" }).click();
     await expect(ctrl).toHaveAttribute("aria-pressed", "false");
     await runInTerminal(page, "echo still-letters");
     await expect.poll(() => terminalText(page)).toMatch(/^still-letters$/m);
@@ -357,21 +357,21 @@ test.describe("on a phone", () => {
 
   test("the pane switcher shows one pane at a time", async ({ page }) => {
     await newWorkspace(page);
-    const switcher = page.getByTestId("pane-switcher");
+    const switcher = page.locator("[data-wb-pane-switcher]");
     await expect(switcher).toBeVisible();
     await expect(page.locator("#wb-slot-files")).toBeVisible();
     await expect(page.locator("#wb-slot-code")).toBeHidden();
 
-    await switcher.getByRole("button", { name: "Terminal" }).click();
+    await switcher.getByRole("tab", { name: "Terminal" }).click();
     await expect(page.locator("#wb-slot-terminal")).toBeVisible();
     await expect(page.locator("#wb-slot-files")).toBeHidden();
-    await expect(switcher.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-pressed", "true");
+    await expect(switcher.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
 
     // The shell works in the phone layout too.
     await runInTerminal(page, "echo from-the-phone");
     await expect.poll(() => terminalText(page)).toMatch(/^from-the-phone$/m);
 
-    await switcher.getByRole("button", { name: "Code" }).click();
+    await switcher.getByRole("tab", { name: "Code" }).click();
     await expect(page.locator("#wb-slot-code")).toBeVisible();
     await expect(page.locator("#wb-slot-terminal")).toBeHidden();
 

@@ -1,11 +1,14 @@
-// The desktop activity bar: one toggle per pane that can be closed.
-import { useSubscribable } from "@shaulavo/workbench";
+// The desktop activity bar backed by `@shaulavo/workbench`'s `ActivityBar`.
+import {
+  ActivityBar as WorkbenchActivityBar,
+  useSubscribable,
+  type ActivityBarItem,
+} from "@shaulavo/workbench";
 import { Icon, type IconName } from "../ui/icons";
 import { ui } from "./copy";
 import { focusPane } from "./focus";
-import { isOpen, setOpen, type Splitter } from "./layout";
+import { isOpen, setOpen, type PhonePane, type Splitter } from "./layout";
 import type { LayoutStore } from "./layout-store";
-import type { PhonePane } from "./PaneSwitcher";
 
 const ITEMS: readonly { pane: Splitter; slot: PhonePane; label: string; icon: IconName }[] = [
   { pane: "explorer", slot: "files", label: ui.panels.explorer, icon: "files" },
@@ -15,30 +18,20 @@ const ITEMS: readonly { pane: Splitter; slot: PhonePane; label: string; icon: Ic
 
 export function ActivityBar(props: { layout: LayoutStore }) {
   const layout = useSubscribable(props.layout.layout);
-  return (
-    <nav className="wb-activity" aria-label={ui.workbench.views}>
-      {ITEMS.map((item) => {
-        const open = isOpen(layout, item.pane);
-        return (
-          <button
-            key={item.pane}
-            type="button"
-            className="wb-act"
-            aria-label={item.label}
-            title={item.label}
-            aria-pressed={open}
-            data-pane={item.pane}
-            data-testid={`toggle-${item.pane}`}
-            onClick={() => {
-              const nextOpen = !open;
-              props.layout.set(setOpen(props.layout.layout.getSnapshot(), item.pane, nextOpen));
-              queueMicrotask(() => focusPane(nextOpen ? item.slot : "code"));
-            }}
-          >
-            <Icon name={item.icon} />
-          </button>
-        );
-      })}
-    </nav>
-  );
+  const items: readonly ActivityBarItem[] = ITEMS.map((item) => {
+    const open = isOpen(layout, item.pane);
+    return {
+      id: item.pane,
+      label: item.label,
+      icon: <Icon name={item.icon} />,
+      active: open,
+      onSelect: () => {
+        const nextOpen = !open;
+        props.layout.set(setOpen(props.layout.layout.getSnapshot(), item.pane, nextOpen));
+        queueMicrotask(() => focusPane(nextOpen ? item.slot : "code"));
+      },
+    };
+  });
+
+  return <WorkbenchActivityBar className="wb-activity" label={ui.workbench.views} items={items} />;
 }

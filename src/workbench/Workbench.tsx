@@ -1,18 +1,15 @@
-// The IDE frame. Desktop: title bar, activity bar, Explorer | Editor | Preview over a Terminal,
-// with drag handles between them, and a status bar. Phones and small tablets: one pane at a
-// time, picked from a tab bar at the bottom. Each slice's pane mounts into its own slot here,
-// and its service joins WorkspaceSession in workspace/session/index.ts.
-//
-// The frame's state (layout, window size, phone or not, the shown pane, the boot stage) lives in
-// workbench Subscribable stores, read by components through `useSubscribable`.
-import { memo, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+// The IDE frame built over `@shaulavo/workbench`'s `WorkbenchShell`, `DesktopSplitGrid`, and
+// `MobilePaneShell`. Desktop: title bar, activity bar, Explorer | Editor | Preview over Terminal,
+// and status bar. Phone: single-pane shell with bottom WAI-ARIA tablist switcher.
+import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import { createDerivedSubscribable, createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import {
-  FileIconSprite,
-  useKeyboardInset,
-  useLongPressContextMenu,
+  DesktopSplitGrid,
+  MobilePaneShell,
   useSubscribable,
-  WorkbenchPortalProvider,
+  useViewportMode,
+  WorkbenchShell,
+  type MobilePaneItem,
 } from "@shaulavo/workbench";
 import { installWorkspaceFixture } from "../diagnostics/playwright-fixture";
 import { navigate } from "../routing/router";
@@ -26,8 +23,10 @@ import { TAB_POLICY } from "../runtime/tab-policy";
 import { ShareButton } from "../share/ShareButton";
 import { TerminalPanel } from "../terminal/pane/TerminalPanel";
 import { Icon } from "../ui/icons";
+import { applyStoredTheme, colorScheme } from "../ui/theme";
 import { workspaceTurnstile } from "../workspace/lifecycle";
 import { openWorkspace, WorkspaceContext, type WorkspaceSession } from "../workspace/session";
+import { COMMAND } from "../workspace/session/slots";
 import { ActivityBar } from "./ActivityBar";
 import { currentStepLabel } from "./boot-steps";
 import { BootProgress } from "./BootProgress";
@@ -35,139 +34,42 @@ import { ui } from "./copy";
 import { focusPane } from "./focus";
 import { createSprocktHotkeys, SPROCKT_HOTKEY, type SprocktHotkeys } from "./hotkeys";
 import {
-  fitLayout,
   isOpen,
   setOpen,
   setTerminalState,
   toggleTerminalCollapsed,
-  ariaValue,
-  type Fitted,
-  type PaneLayout,
-  type Room,
-  type Space,
-  type Splitter as SplitterName,
-  type TerminalState,
+  type PhonePane,
+  type Splitter,
 } from "./layout";
 import { createLayoutStore, type LayoutStore } from "./layout-store";
-import { PaneSwitcher, type PhonePane } from "./PaneSwitcher";
 import { trackPresence } from "./presence";
-import { Splitter } from "./Splitter";
-import { COMMAND } from "../workspace/session/slots";
 import { StatusBar } from "./StatusBar";
-import { applyStoredTheme, colorScheme } from "../ui/theme";
 import { TitleBar } from "./TitleBar";
 import "./workbench.css";
 
-/** Matches the phone layout in workbench.css. */
-const PHONE_QUERY = "(max-width: 768px)";
-
-function createMediaQuery(query: string): { readonly matches: Subscribable<boolean>; dispose(): void } {
-  const list = matchMedia(query);
-  const matches = createSubscribable(list.matches);
-  const update = (event: MediaQueryListEvent) => matches.set(event.matches);
-  list.addEventListener("change", update);
-  return {
-    matches,
-    dispose: () => list.removeEventListener("change", update),
-  };
-}
-
-/**
- * The fixed parts of the desktop frame in CSS pixels, as workbench.css lays them out: the
- * activity bar and three hairline gaps across; the title bar, status bar and one gap down.
- */
-const FRAME_WIDTH_PX = 46 + 3 * 1;
-const FRAME_HEIGHT_PX = 42 + 24 + 1;
-
-const paneSpace = (): Space => ({
-  width: innerWidth - FRAME_WIDTH_PX,
-  height: innerHeight - FRAME_HEIGHT_PX,
-});
-
-/** The space the panes share in the current window, updated as it resizes. */
-function createPaneSpace(): { readonly space: Subscribable<Space>; dispose(): void } {
-  const space = createSubscribable(paneSpace());
-  const update = () => space.set(paneSpace());
-  addEventListener("resize", update);
-  return {
-    space,
-    dispose: () => removeEventListener("resize", update),
-  };
-}
-
-function terminalRowSize(layout: PaneLayout, fitted: Fitted): string {
-  if (layout.terminalState === "open") return `${fitted.terminal}px`;
-  if (layout.terminalState === "collapsed") return "var(--tab-h)";
-  return "0px";
-}
-
-/** The frame's grid sizes as CSS custom properties: the saved layout, fitted to the window. */
-function frameStyle(layout: PaneLayout, fitted: Fitted): CSSProperties {
-  return {
-    "--explorer-col": `${fitted.explorer}px`,
-    "--preview-col": `${fitted.preview}px`,
-    "--terminal-row": terminalRowSize(layout, fitted),
-  } as CSSProperties;
-}
+const isPhoneViewport = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(max-width: 768px)").matches;
 
 /** What the frame shares with the panes of an open workspace. */
 interface FrameState {
   readonly layout: LayoutStore;
-  /** The terminal's visibility state alone, so readers skip drag frames that do not change it. */
-  readonly terminalState: Subscribable<TerminalState>;
-  readonly phone: Subscribable<boolean>;
-  readonly pane: Subscribable<PhonePane>;
   readonly stage: Subscribable<BootStage>;
-  readonly dragging: Subscribable<boolean>;
-  /** The space the panes share, and the saved layout fitted into it. */
-  readonly space: Subscribable<Space>;
-  readonly fitted: Subscribable<Fitted>;
   readonly rootElement: Subscribable<HTMLElement | null>;
-  setPane(pane: PhonePane): void;
   setStage(stage: BootStage): void;
-  setDragging(dragging: boolean): void;
   setRootElement(element: HTMLElement | null): void;
-  dispose(): void;
 }
 
-/** Created once per workbench, and disposed when it unmounts. */
 function createFrame(workspaceId: string): FrameState {
   applyStoredTheme();
   const stage = createSubscribable<BootStage>("storage");
-  const pane = createSubscribable<PhonePane>("files");
-  const dragging = createSubscribable(false);
   const rootElement = createSubscribable<HTMLElement | null>(null);
   const layout = createLayoutStore(workspaceId);
-  const spaceController = createPaneSpace();
-  const phoneController = createMediaQuery(PHONE_QUERY);
-  const fitted = createSubscribable<Fitted>(
-    fitLayout(layout.layout.getSnapshot(), spaceController.space.getSnapshot()),
-  );
-  const syncFitted = () =>
-    fitted.set(fitLayout(layout.layout.getSnapshot(), spaceController.space.getSnapshot()));
-  const unsubLayout = layout.layout.subscribe(syncFitted);
-  const unsubSpace = spaceController.space.subscribe(syncFitted);
-  const terminalState = createDerivedSubscribable(layout.layout, (current) => current.terminalState);
   return {
     layout,
-    terminalState,
-    phone: phoneController.matches,
-    pane,
     stage,
-    dragging,
-    space: spaceController.space,
-    fitted,
     rootElement,
-    setPane: (next) => pane.set(next),
     setStage: (next) => stage.set(next),
-    setDragging: (next) => dragging.set(next),
     setRootElement: (next) => rootElement.set(next),
-    dispose() {
-      unsubLayout();
-      unsubSpace();
-      spaceController.dispose();
-      phoneController.dispose();
-    },
   };
 }
 
@@ -177,11 +79,24 @@ interface PaneScope {
   readonly explorerStore: EditorStore;
   readonly hotkeys: SprocktHotkeys;
   readonly tabs: Subscribable<number>;
-  readonly slotRef: Readonly<Record<PhonePane, (element: HTMLElement | null) => void>>;
-  measure(splitter: SplitterName): Room;
-  shownSize(splitter: SplitterName): number;
   toggleTerminalCollapsed(): void;
   dispose(): void;
+}
+
+interface ReadyWorkspace {
+  readonly session: WorkspaceSession;
+  readonly panes: PaneScope;
+}
+
+function focusTerminalOrPane(session: WorkspaceSession, pane: PhonePane): void {
+  if (pane === "terminal") {
+    const focusedTerm = session.terminals.tabs.getSnapshot().focused;
+    if (focusedTerm) {
+      session.terminals.handle(focusedTerm)?.focus();
+      return;
+    }
+  }
+  focusPane(pane);
 }
 
 function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
@@ -191,7 +106,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   cleanups.push(
     session.terminals.onRevealRequest(() => {
       const current = frame.layout.layout.getSnapshot();
-      if (!frame.phone.getSnapshot() && current.terminalState !== "open") {
+      if (!isPhoneViewport() && current.terminalState !== "open") {
         frame.layout.set(setTerminalState(current, "open"));
       }
     }),
@@ -199,17 +114,11 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   const live = createDerivedSubscribable(frame.stage, (current) => current !== "moved");
   const presence = trackPresence(session.id, live);
   cleanups.push(() => presence.dispose());
-  const slots: Partial<Record<PhonePane, HTMLElement>> = {};
-  const rect = (pane: PhonePane) => slots[pane]?.getBoundingClientRect();
-  const slotRef = (pane: PhonePane) => (element: HTMLElement | null) => {
-    if (element) slots[pane] = element;
-    else delete slots[pane];
-  };
 
   // On a phone, opening a file shows it: from the tree on every tap, even of the file already
   // open, and from anywhere else (quick open) when the open file changes.
   const showCode = () => {
-    if (frame.phone.getSnapshot()) frame.setPane("code");
+    if (isPhoneViewport()) frame.layout.setActivePane("code");
   };
   const explorerStore: EditorStore = {
     ...editor,
@@ -223,10 +132,11 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   const syncRoot = () => hotkeys.attachRoot(frame.rootElement.getSnapshot());
   syncRoot();
   cleanups.push(frame.rootElement.subscribe(syncRoot));
+
   const showOrFocus = (pane: PhonePane) => {
     const current = frame.layout.layout.getSnapshot();
-    if (frame.phone.getSnapshot()) {
-      frame.setPane(pane);
+    if (isPhoneViewport()) {
+      frame.layout.setActivePane(pane);
     } else if (pane === "files" && !current.explorerOpen) {
       frame.layout.set(setOpen(current, "explorer", true));
     } else if (pane === "preview" && !current.previewOpen) {
@@ -234,37 +144,20 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     } else if (pane === "terminal" && current.terminalState !== "open") {
       frame.layout.set(setTerminalState(current, "open"));
     }
-    queueMicrotask(() => {
-      if (pane === "terminal") {
-        const focusedTerm = session.terminals.tabs.getSnapshot().focused;
-        if (focusedTerm) {
-          session.terminals.handle(focusedTerm)?.focus();
-          return;
-        }
-      }
-      focusPane(pane);
-    });
+    queueMicrotask(() => focusTerminalOrPane(session, pane));
   };
-  const togglePane = (splitter: SplitterName, slot: PhonePane) => {
-    if (frame.phone.getSnapshot()) {
-      frame.setPane(frame.pane.getSnapshot() === slot ? "code" : slot);
+
+  const togglePane = (splitter: Splitter, slot: PhonePane) => {
+    if (isPhoneViewport()) {
+      frame.layout.setActivePane(frame.layout.activePane.getSnapshot() === slot ? "code" : slot);
       return;
     }
     const current = frame.layout.layout.getSnapshot();
     const nextOpen = !isOpen(current, splitter);
     frame.layout.set(setOpen(current, splitter, nextOpen));
-    queueMicrotask(() => {
-      if (nextOpen && slot === "terminal") {
-        const focusedTerm = session.terminals.tabs.getSnapshot().focused;
-        if (focusedTerm) {
-          session.terminals.handle(focusedTerm)?.focus();
-          return;
-        }
-      }
-      focusPane(nextOpen ? slot : "code");
-    });
+    queueMicrotask(() => focusTerminalOrPane(session, nextOpen ? slot : "code"));
   };
-  // The title bar's search field and the phone's search button open the editor's quick open.
+
   cleanups.push(
     session.commands.register(COMMAND.quickOpen, {
       label: ui.search.quickOpen,
@@ -327,31 +220,6 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     explorerStore,
     hotkeys,
     tabs: presence.count,
-    slotRef: {
-      files: slotRef("files"),
-      code: slotRef("code"),
-      preview: slotRef("preview"),
-      terminal: slotRef("terminal"),
-    },
-    /** The room a handle's pane shares, measured once per drag or key press. */
-    measure(splitter) {
-      if (splitter === "preview")
-        return { extent: (rect("code")?.width ?? 0) + (rect("preview")?.width ?? 0) };
-      if (splitter === "terminal") {
-        return { extent: (rect("code")?.height ?? 0) + (rect("terminal")?.height ?? 0) };
-      }
-      return { extent: innerWidth };
-    },
-    /** A pane's size on screen; 0 when closed or minimized. */
-    shownSize(splitter) {
-      const current = frame.layout.layout.getSnapshot();
-      if (splitter === "terminal") {
-        return current.terminalState === "open" ? (rect("terminal")?.height ?? 0) : 0;
-      }
-      if (!isOpen(current, splitter)) return 0;
-      if (splitter === "explorer") return rect("files")?.width ?? 0;
-      return rect("preview")?.width ?? 0;
-    },
     toggleTerminalCollapsed() {
       frame.layout.set(toggleTerminalCollapsed(frame.layout.layout.getSnapshot()));
     },
@@ -362,106 +230,123 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   };
 }
 
-/** A resize handle. It reads the fitted sizes itself, so a drag re-renders only the handles. */
-function Handle(props: {
-  splitter: SplitterName;
-  label: string;
-  controls: PhonePane;
+function PaneSlot(props: { name: PhonePane; surface: string; children: ReactNode }) {
+  return (
+    <div id={`wb-slot-${props.name}`} className={`wb-slot ${props.surface}`} data-slot={props.name}>
+      {props.children}
+    </div>
+  );
+}
+
+function PanesBody(props: {
   frame: FrameState;
   panes: PaneScope;
+  shellMode: "desktop" | "phone";
+  keyboardOpen: boolean;
 }) {
-  const { splitter, frame, panes } = props;
-  const fitted = useSubscribable(frame.fitted);
-  const space = useSubscribable(frame.space);
-  const valueNow = ariaValue(fitted, splitter, space);
+  const { frame, panes, shellMode, keyboardOpen } = props;
+  const activePane = useSubscribable(frame.layout.activePane);
+  const terminalState = useSubscribable(frame.layout.terminalState);
+  const dirty = useSubscribable(panes.editor.dirty);
+  const phone = shellMode === "phone";
+
+  const explorerNode = (
+    <PaneSlot name="files" surface="wb-explorer">
+      <Explorer store={panes.explorerStore} />
+    </PaneSlot>
+  );
+  const editorNode = (
+    <PaneSlot name="code" surface="wb-editor">
+      <EditorPane store={panes.editor} hotkeys={panes.hotkeys} />
+    </PaneSlot>
+  );
+  const previewNode = (
+    <PaneSlot name="preview" surface="wb-preview">
+      <PreviewPane />
+    </PaneSlot>
+  );
+  const terminalNode = (
+    <PaneSlot name="terminal" surface="wb-terminal">
+      <TerminalPanel
+        scheme={colorScheme}
+        hotkeys={panes.hotkeys.adapter}
+        collapsed={terminalState === "collapsed" && !phone}
+        shown={phone ? activePane === "terminal" : terminalState !== "hidden"}
+        onToggleCollapsed={panes.toggleTerminalCollapsed}
+        onOpenFile={(path, location) =>
+          panes.explorerStore.open(path, { ...location, focus: shouldAutoFocusEditor() })
+        }
+      />
+    </PaneSlot>
+  );
+
+  if (phone) {
+    const mobilePanes: readonly MobilePaneItem[] = [
+      {
+        id: "files",
+        label: ui.panels.files,
+        icon: <Icon name="files" />,
+        content: explorerNode,
+        keepMounted: true,
+      },
+      {
+        id: "code",
+        label: ui.panels.code,
+        icon: <Icon name="code" />,
+        badge: dirty ? "•" : undefined,
+        content: editorNode,
+        keepMounted: true,
+      },
+      {
+        id: "preview",
+        label: ui.panels.preview,
+        icon: <Icon name="globe" />,
+        content: previewNode,
+        keepMounted: true,
+      },
+      {
+        id: "terminal",
+        label: ui.panels.terminal,
+        icon: <Icon name="terminal" />,
+        content: terminalNode,
+        keepMounted: true,
+      },
+    ];
+    return (
+      <MobilePaneShell
+        panes={mobilePanes}
+        activePane={activePane}
+        onSelectPane={frame.layout.setMobileActivePane}
+        keyboardOpen={keyboardOpen}
+        switcherLabel={ui.workbench.panes}
+      />
+    );
+  }
+
   return (
-    <Splitter
-      splitter={splitter}
-      label={props.label}
-      controls={`wb-slot-${props.controls}`}
-      store={frame.layout}
-      measureSpace={() => frame.space.getSnapshot()}
-      measureSize={() => panes.shownSize(splitter)}
-      valueNow={valueNow}
-      onDragging={frame.setDragging}
+    <DesktopSplitGrid
+      layout={frame.layout}
+      explorer={explorerNode}
+      editor={editorNode}
+      preview={previewNode}
+      terminal={terminalNode}
     />
   );
 }
 
-/** The phone tab bar, reading the dirty mark itself so an edit re-renders only the bar. */
-function PhoneTabs(props: { frame: FrameState; editor: EditorStore }) {
-  const pane = useSubscribable(props.frame.pane);
-  const dirty = useSubscribable(props.editor.dirty);
-  return <PaneSwitcher pane={pane} onPick={props.frame.setPane} dirty={dirty} />;
-}
-
-function PanesBody(props: { session: WorkspaceSession; frame: FrameState; panes: PaneScope }) {
-  const { session, frame, panes } = props;
-  const phone = useSubscribable(frame.phone);
-  const pane = useSubscribable(frame.pane);
-  const terminalState = useSubscribable(frame.terminalState);
-
-  const slot = (name: PhonePane) => ({
-    id: `wb-slot-${name}`,
-    ref: panes.slotRef[name],
-    "data-slot": name,
-    "data-shown": pane === name ? "" : undefined,
-  });
-  const handle = (splitter: SplitterName, label: string, controls: PhonePane) => (
-    <Handle splitter={splitter} label={label} controls={controls} frame={frame} panes={panes} />
-  );
-
-  return (
-    <WorkspaceContext.Provider value={session}>
-      <div className="wb-slot wb-explorer" {...slot("files")}>
-        <Explorer store={panes.explorerStore} />
-      </div>
-      {handle("explorer", ui.workbench.resizeExplorer, "files")}
-      <div className="wb-slot wb-editor wb-card" {...slot("code")}>
-        <EditorPane store={panes.editor} hotkeys={panes.hotkeys} />
-      </div>
-      {handle("preview", ui.workbench.resizePreview, "preview")}
-      <div className="wb-slot wb-preview wb-card" {...slot("preview")}>
-        <PreviewPane />
-      </div>
-      {handle("terminal", ui.workbench.resizeTerminal, "terminal")}
-      <div className="wb-slot wb-terminal wb-card" {...slot("terminal")}>
-        <TerminalPanel
-          scheme={colorScheme}
-          hotkeys={panes.hotkeys.adapter}
-          collapsed={terminalState === "collapsed" && !phone}
-          shown={phone ? pane === "terminal" : terminalState !== "hidden"}
-          onToggleCollapsed={panes.toggleTerminalCollapsed}
-          onOpenFile={(path, location) =>
-            panes.explorerStore.open(path, { ...location, focus: shouldAutoFocusEditor() })
-          }
-        />
-      </div>
-      <StatusBar tabs={panes.tabs} />
-      <PhoneTabs frame={frame} editor={panes.editor} />
-    </WorkspaceContext.Provider>
-  );
-}
-
 /**
- * Owns one workspace from the start of its boot to the end of its teardown. Leaving the page
- * while it boots, or while it waits for storage another tab holds, is safe: closing aborts the
- * boot, the turnstile disposes the runtime, and the next workspace waits for that.
- *
- * The open and its close are one effect: every props here are fixed for the component's life
- * (the workbench gives a take-over a new key), so it runs once per mount and opens exactly one
- * runtime, and unmounting closes it. On unmount React runs this cleanup before the panes' own;
- * the runtime still goes last, because closing awaits the session before it disposes anything.
+ * Owns one workspace from the start of its boot to the end of its teardown. The workbench gives a
+ * take-over a new key so unmount closes the previous runtime before the replacement opens.
  */
 const Opened = memo(function Opened(props: {
   id: string;
   takeOver: boolean;
   frame: FrameState;
-  onSession(session: WorkspaceSession | undefined): void;
+  shellMode: "desktop" | "phone";
+  keyboardOpen: boolean;
+  onReady(ready: ReadyWorkspace | undefined): void;
 }) {
-  const { id, takeOver, frame, onSession } = props;
-  // Plain state, not Suspense: a boot still loading would suspend the whole workbench, and a tab
-  // waiting for storage has to keep showing why it waits.
+  const { id, takeOver, frame, shellMode, keyboardOpen, onReady } = props;
   const [session, setSession] = useState<WorkspaceSession>();
   const [panes, setPanes] = useState<PaneScope>();
   const [failure, setFailure] = useState<string>();
@@ -471,11 +356,13 @@ const Opened = memo(function Opened(props: {
     if (!session) return;
     const next = createPanes(session, frame);
     setPanes(next);
+    onReady({ session, panes: next });
     return () => {
+      onReady(undefined);
       next.dispose();
       setPanes(undefined);
     };
-  }, [session, frame]);
+  }, [session, frame, onReady]);
 
   useEffect(() => {
     const opening = workspaceTurnstile.open((signal) =>
@@ -487,37 +374,33 @@ const Opened = memo(function Opened(props: {
       if (closed) return;
       if (import.meta.env.MODE === "e2e") removeFixture = installWorkspaceFixture(opened);
       setSession(opened);
-      onSession(opened);
     };
     const failed = (error: unknown): void => {
-      // A boot that was aborted by closing fails too; that is not an error to show.
       if (!closed) setFailure(error instanceof Error ? error.message : String(error));
     };
     opening.session.then(started, failed);
     return () => {
       closed = true;
       removeFixture?.();
-      onSession(undefined);
+      onReady(undefined);
       void opening.close();
     };
-  }, [id, takeOver, frame, onSession]);
+  }, [id, takeOver, frame, onReady]);
 
   if (failure !== undefined) return <BootProgress workspaceId={id} stage={stage} error={failure} />;
   if (!session || !panes) return <BootProgress workspaceId={id} stage={stage} />;
-  return <PanesBody session={session} frame={frame} panes={panes} />;
+  return (
+    <WorkspaceContext.Provider value={session}>
+      <PanesBody frame={frame} panes={panes} shellMode={shellMode} keyboardOpen={keyboardOpen} />
+    </WorkspaceContext.Provider>
+  );
 });
 
-/** Whether the workspace is open in another tab, asked once this page's last one is gone. */
 async function openElsewhere(id: string): Promise<boolean> {
   await workspaceTurnstile.idle();
-  // If storage cannot even be inspected, opening it reports the real error.
   return workspaceIsOpenElsewhere(id).catch(() => false);
 }
 
-/**
- * How long storage may stay "waiting" before the workbench says another tab has the workspace.
- * An open with nobody in the way passes through that state for a moment.
- */
 const WAIT_NOTICE_MS = 500;
 
 function Notice(props: {
@@ -543,68 +426,19 @@ function Notice(props: {
   );
 }
 
-/**
- * The `<main>` element and its layout attributes. It reads the layout itself, so a drag
- * re-renders this element and not the panes passed in as children.
- */
-function Frame(props: { frame: FrameState; children: ReactNode }) {
-  const { frame } = props;
-  const [rootEl, setRootEl] = useState<HTMLElement | null>(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const stage = useSubscribable(frame.stage);
-  const pane = useSubscribable(frame.pane);
-  const phone = useSubscribable(frame.phone);
-  const dragging = useSubscribable(frame.dragging);
-  const layout = useSubscribable(frame.layout.layout);
-  const fitted = useSubscribable(frame.fitted);
-  const handleKeyboardChange = useCallback(
-    (_insetPx: number, open: boolean) => {
-      setKeyboardOpen(phone && open);
-    },
-    [phone],
-  );
-  useKeyboardInset({ onChange: handleKeyboardChange });
-  useLongPressContextMenu(rootEl);
-  const handleRootRef = useCallback(
-    (element: HTMLElement | null) => {
-      setRootEl(element);
-      frame.setRootElement(element);
-    },
-    [frame],
-  );
-  return (
-    <main
-      ref={handleRootRef}
-      className={dragging ? "workbench is-dragging" : "workbench"}
-      data-testid="workbench"
-      data-sprockt-theme=""
-      data-wb-theme-scope=""
-      data-keyboard-open={phone && keyboardOpen ? "true" : undefined}
-      data-stage={stage}
-      data-pane={pane}
-      data-explorer={layout.explorerOpen ? "open" : "closed"}
-      data-preview={layout.previewOpen ? "open" : "closed"}
-      data-terminal={layout.terminalState}
-      style={frameStyle(layout, fitted)}
-    >
-      <FileIconSprite />
-      <WorkbenchPortalProvider>{props.children}</WorkbenchPortalProvider>
-    </main>
-  );
-}
-
 const goHome = () => navigate({ kind: "landing" });
 
 function WorkbenchBody(props: { id: string; frame: FrameState }) {
   const { id, frame } = props;
+  const shellMode = useViewportMode();
   const stage = useSubscribable(frame.stage);
-  const [session, setSession] = useState<WorkspaceSession>();
-  // The quick answer, before anything is started. It can be out of date a moment later, so it
-  // only decides what is shown first: an ordinary open never takes storage from another tab.
-  // Undefined while the answer is still on its way.
+  const layout = useSubscribable(frame.layout.layout);
+  const activePane = useSubscribable(frame.layout.activePane);
+  const [ready, setReady] = useState<ReadyWorkspace>();
   const [elsewhere, setElsewhere] = useState<boolean>();
   const [takeOver, setTakeOver] = useState(false);
   const [queued, setQueued] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   useEffect(() => void openElsewhere(id).then(setElsewhere), [id]);
   useEffect(() => {
@@ -613,37 +447,26 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
     return () => clearTimeout(timer);
   }, [stage]);
 
-  // Attached tabs share the workspace: storage that waits there (a host handing over) is not
-  // another tab holding it, and there is nothing to take over.
+  const handleKeyboardInsetChange = useCallback(
+    (state: { readonly insetPx: number; readonly open: boolean }) => {
+      setKeyboardOpen(shellMode === "phone" && state.open);
+    },
+    [shellMode],
+  );
+
+  const handleRootRef = useCallback(
+    (element: HTMLElement | null) => {
+      frame.setRootElement(element);
+    },
+    [frame],
+  );
+
   const busy = TAB_POLICY !== "attach" && !takeOver && (elsewhere === true || queued);
   const starts = takeOver || elsewhere === false;
+  const session = ready?.session;
 
-  return (
-    <Frame frame={frame}>
-      <TitleBar
-        workspaceId={id}
-        session={session}
-        onHome={goHome}
-        // Only a session that started is shared; a failed or closed boot leaves it undefined.
-        controls={session ? <ShareButton session={session} /> : null}
-      />
-      <ActivityBar layout={frame.layout} />
-      {/* The boot stage for assistive technology and tests; the boot card shows it on screen. */}
-      <span className="sr-only" role="status" data-testid="boot-stage">
-        {stage === "moved" ? ui.tabs.movedShort : currentStepLabel(stage)}
-      </span>
-      {elsewhere === undefined ? <BootProgress workspaceId={id} stage="storage" /> : null}
-      {/* Taking the workspace starts a fresh open, so the waiting one is closed first. */}
-      {starts ? (
-        <Opened
-          key={takeOver ? "take-over" : "open"}
-          id={id}
-          takeOver={takeOver}
-          frame={frame}
-          onSession={setSession}
-        />
-      ) : null}
-      {/* Opening here takes the workspace away from the other tab, so the person is asked. */}
+  const overlays = (
+    <>
       {busy ? (
         <Notice
           text={ui.tabs.busy}
@@ -661,7 +484,60 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
           onAction={() => location.reload()}
         />
       ) : null}
-    </Frame>
+    </>
+  );
+
+  return (
+    <div ref={handleRootRef} className="sprockt-shell-root">
+      <WorkbenchShell
+        shell={shellMode}
+        className="workbench"
+        data-testid="workbench"
+        data-sprockt-theme=""
+        data-keyboard-open={shellMode === "phone" && keyboardOpen ? "true" : undefined}
+        data-stage={stage}
+        data-pane={activePane}
+        data-explorer={layout.explorerOpen ? "open" : "closed"}
+        data-preview={layout.previewOpen ? "open" : "closed"}
+        data-terminal={layout.terminalState}
+        enableToastHost={false}
+        onKeyboardInsetChange={handleKeyboardInsetChange}
+        titleBar={
+          <TitleBar
+            workspaceId={id}
+            session={session}
+            onHome={goHome}
+            controls={session ? <ShareButton session={session} /> : null}
+          />
+        }
+        activityBar={shellMode === "desktop" ? <ActivityBar layout={frame.layout} /> : null}
+        statusBar={
+          ready ? (
+            <WorkspaceContext.Provider value={ready.session}>
+              <StatusBar tabs={ready.panes.tabs} />
+            </WorkspaceContext.Provider>
+          ) : null
+        }
+        overlays={overlays}
+      >
+        {/* The boot stage for assistive technology and tests; the boot card shows it on screen. */}
+        <span className="sr-only" role="status" data-testid="boot-stage">
+          {stage === "moved" ? ui.tabs.movedShort : currentStepLabel(stage)}
+        </span>
+        {elsewhere === undefined ? <BootProgress workspaceId={id} stage="storage" /> : null}
+        {starts ? (
+          <Opened
+            key={takeOver ? "take-over" : "open"}
+            id={id}
+            takeOver={takeOver}
+            frame={frame}
+            shellMode={shellMode}
+            keyboardOpen={keyboardOpen}
+            onReady={setReady}
+          />
+        ) : null}
+      </WorkbenchShell>
+    </div>
   );
 }
 
@@ -670,10 +546,7 @@ export function Workbench(props: { id: string }) {
   useEffect(() => {
     const next = createFrame(props.id);
     setFrame(next);
-    return () => {
-      next.dispose();
-      setFrame(undefined);
-    };
+    return () => setFrame(undefined);
   }, [props.id]);
   return frame ? <WorkbenchBody id={props.id} frame={frame} /> : null;
 }

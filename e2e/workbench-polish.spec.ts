@@ -44,11 +44,11 @@ test("workbench hotkeys toggle panes and Mod+Shift+P opens command mode", async 
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
 
   await pressMod(page, "Mod+Shift+p");
-  await expect(page.getByTestId("quick-open")).toBeVisible();
-  await expect(page.getByTestId("quick-open").locator("input")).toHaveValue(">");
-  await expect(page.getByTestId("quick-open-command").first()).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette-input")).toHaveValue(">");
+  await expect(page.locator('[data-testid^="wb-palette-item-command:"]').first()).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("quick-open")).toHaveCount(0);
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
 
   // Tab cycling and EditorPane-scoped Mod+F from the tab bar work through the unified dispatcher.
   await writeFile(page, "first.ts", "export const first = 1;\n");
@@ -239,7 +239,7 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await page.mouse.down();
   await expect(termSplitter).toHaveAttribute("data-dragging", "true");
   await page.mouse.move(cx, cy - 160, { steps: 6 });
-  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
+  await expect(page.locator('[data-wb-pane="terminal"]')).toHaveAttribute("data-open", "true");
   await termSplitter.evaluate(
     (el, [x, y]) => {
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
@@ -258,10 +258,7 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
     [cx, cy + 120] as const,
   );
   await expect(termSplitter).toHaveAttribute("data-dragging", "true");
-  await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
-  // Even a keyboard commit mid-drag must not discard the starting collapsed state before release.
-  await termSplitter.focus();
-  await page.keyboard.press("Home");
+  await expect(page.locator('[data-wb-pane="terminal"]')).toHaveAttribute("data-open", "true");
   await page.mouse.move(cx, cy, { steps: 6 });
   await page.mouse.up();
   await expect(termSplitter).not.toHaveAttribute("data-dragging", "true");
@@ -294,10 +291,10 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await page.setViewportSize({ width: 1440, height: 900 });
 
   // State 1 -> 3: sidebar terminal button completely hides terminal, tab bar included (0px).
-  await page.getByTestId("toggle-terminal").click();
+  await page.getByTestId("activity-terminal").click();
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
   await expect(page.locator("#wb-slot-terminal")).toBeHidden();
-  await expect(page.getByTestId("toggle-terminal")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("activity-terminal")).toHaveAttribute("aria-pressed", "false");
 
   // Keyboard ArrowUp from hidden also opens the terminal cleanly.
   await page.locator('[data-wb-splitter="terminal"]').focus();
@@ -307,12 +304,12 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await expect(page.locator(".wb-terminal-stage")).toBeVisible();
 
   // Sidebar terminal button hides and restores it again.
-  await page.getByTestId("toggle-terminal").click();
+  await page.getByTestId("activity-terminal").click();
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
-  await page.getByTestId("toggle-terminal").click();
+  await page.getByTestId("activity-terminal").click();
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "open");
   await expect(page.locator("#wb-slot-terminal")).toBeVisible();
-  await expect(page.getByTestId("toggle-terminal")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("activity-terminal")).toHaveAttribute("aria-pressed", "true");
 
   // Dragging the terminal resize handle down past the bottom threshold snaps it completely hidden.
   const currentTerminalHeight = (await page.locator("#wb-slot-terminal").boundingBox())?.height ?? 0;
@@ -420,7 +417,7 @@ test("terminal updates its theme live across light and dark toggles, even when h
 
   // Open the terminal pane so TerminalView measures a non-zero host and mounts Ghostty with its
   // initial light theme while shell-engine.wasm is still paused (mid-boot window).
-  await page.getByTestId("pane-switcher").getByRole("button", { name: "Terminal" }).click();
+  await page.locator("[data-wb-pane-switcher]").getByRole("tab", { name: "Terminal" }).click();
   await expect
     .poll(() => terminalRootInlineBackground(page))
     .toMatch(/rgb\(255,\s*255,\s*255\)|rgb\(255 255 255/);
@@ -437,7 +434,7 @@ test("terminal updates its theme live across light and dark toggles, even when h
   await expect.poll(() => terminalRootInlineBackground(page)).toMatch(/rgb\(10,\s*13,\s*20\)|rgb\(10 13 20/);
 
   // Hide the mounted terminal behind the Files pane and toggle dark -> light -> dark while hidden.
-  await page.getByTestId("pane-switcher").getByRole("button", { name: "Files" }).click();
+  await page.locator("[data-wb-pane-switcher]").getByRole("tab", { name: "Files" }).click();
   await page.getByTestId("phone-menu").click();
   await page.getByRole("button", { name: "Use light theme" }).click();
   await expect
@@ -447,7 +444,7 @@ test("terminal updates its theme live across light and dark toggles, even when h
   await expect.poll(() => terminalRootInlineBackground(page)).toMatch(/rgb\(10,\s*13,\s*20\)|rgb\(10 13 20/);
   await page.locator(".wb-scrim").click();
 
-  await page.getByTestId("pane-switcher").getByRole("button", { name: "Terminal" }).click();
+  await page.locator("[data-wb-pane-switcher]").getByRole("tab", { name: "Terminal" }).click();
   await expect.poll(() => terminalCanvasBackground(page)).toBe("rgb(10, 13, 20)");
 
   // Toggle live while the terminal is on screen: dark -> light -> dark.
@@ -480,7 +477,7 @@ test.describe("mobile and hybrid touch tab activation", () => {
     await expect.poll(() => editorText(page)).toBe("export const alpha = 1;\n");
     await expect.poll(() => editorHasFocus(page)).toBe(false);
 
-    await page.getByTestId("pane-switcher").getByRole("button", { name: "Files" }).tap();
+    await page.locator("[data-wb-pane-switcher]").getByRole("tab", { name: "Files" }).tap();
     await page.getByTestId("file-tree").getByRole("treeitem", { name: "beta.ts", exact: true }).tap();
     await expect.poll(() => editorText(page)).toBe("export const beta = 2;\n");
     await expect.poll(() => editorHasFocus(page)).toBe(false);

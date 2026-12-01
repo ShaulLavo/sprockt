@@ -566,7 +566,7 @@ test("the Vite + React starter starts automatically before opening Preview on a 
     indexHtml!.replace("</head>", '<script src="/probe.js"></script></head>'),
   );
   await expect(page.getByTestId("dev-server")).toHaveText(":5173", patient);
-  await page.getByTestId("pane-switcher").getByRole("button", { name: "Preview" }).click();
+  await page.getByTestId("mobile-pane-preview").click();
   await expectPreviewText(page, "h1", "Hello from bun.wasm", patient);
   await test.info().attach("starter-cold-boot", {
     body: JSON.stringify({ clickToPreviewMs: Math.round(performance.now() - started) }),
@@ -589,7 +589,7 @@ test("the Vite + React starter starts automatically before opening Preview on a 
   } else {
     await reopened.reload();
   }
-  await reopened.getByTestId("pane-switcher").getByRole("button", { name: "Preview" }).click();
+  await reopened.getByTestId("mobile-pane-preview").click();
   await expect(reopened.getByTestId("preview-start")).toBeVisible(patient);
 });
 
@@ -623,7 +623,7 @@ test("on a phone the toolbar keeps open in new tab, and fades only where it over
   await serve(page);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByTestId("pane-switcher").getByRole("button", { name: "Preview" }).click();
+  await page.getByTestId("mobile-pane-preview").click();
   const scroller = page.locator(".wb-preview-toolbar-scroll");
   await expect(page.getByTestId("wb-preview-open-tab")).toBeInViewport({ ratio: 1 });
   await expect(scroller).toHaveAttribute("data-fade", "");

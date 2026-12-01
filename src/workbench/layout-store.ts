@@ -1,16 +1,34 @@
-// The pane layout of one workspace, persisted host-only in localStorage. Drags update it every
-// frame without writing storage; `commit` saves once the drag ends.
-import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import { GLOBAL_LAYOUT_KEY, layoutStorageKey, parseLayout, serializeLayout, type PaneLayout } from "./layout";
+// Thin `@shaulavo/workbench/core` LayoutAdapter backed by localStorage (global geometry) and
+// Sprockt's 3-state terminal visibility (`open` | `collapsed` | `hidden`).
+import {
+  createDerivedSubscribable,
+  createSubscribable,
+  type GlobalPaneGeometry,
+  type LayoutAdapter,
+  type Subscribable,
+  type WorkbenchPaneId,
+} from "@shaulavo/workbench/core";
+import {
+  applyGlobalPaneGeometry,
+  GLOBAL_LAYOUT_KEY,
+  isPhonePane,
+  layoutStorageKey,
+  parseLayout,
+  serializeLayout,
+  toGlobalPaneGeometry,
+  type PaneLayout,
+  type PhonePane,
+  type TerminalState,
+} from "./layout";
 
-export interface LayoutStore {
+export interface LayoutStore extends LayoutAdapter {
   readonly layout: Subscribable<PaneLayout>;
-  /** Shows a layout without saving it, for each frame of a drag. */
-  show(next: PaneLayout): void;
+  /** The terminal's visibility state alone, so readers skip drag commits that do not change it. */
+  readonly terminalState: Subscribable<TerminalState>;
+  readonly activePane: Subscribable<PhonePane>;
   /** Shows and saves a layout. */
   set(next: PaneLayout): void;
-  /** Saves whatever is shown. */
-  commit(): void;
+  setActivePane(pane: PhonePane): void;
 }
 
 function load(workspaceId: string): PaneLayout {
@@ -40,13 +58,35 @@ function save(layout: PaneLayout): void {
 
 export function createLayoutStore(workspaceId: string): LayoutStore {
   const layout = createSubscribable<PaneLayout>(load(workspaceId));
+  const geometry = createDerivedSubscribable<PaneLayout, GlobalPaneGeometry>(layout, toGlobalPaneGeometry);
+  const terminalState = createDerivedSubscribable<PaneLayout, TerminalState>(
+    layout,
+    (current) => current.terminalState,
+  );
+  const activePane = createSubscribable<PhonePane>("files");
+  const mobileActivePane: Subscribable<WorkbenchPaneId> = activePane;
+
   return {
     layout,
-    show: (next) => layout.set(next),
+    geometry,
+    terminalState,
+    activePane,
+    mobileActivePane,
     set(next) {
       layout.set(next);
       save(next);
     },
-    commit: () => save(layout.getSnapshot()),
+    setGeometry(next) {
+      layout.set(applyGlobalPaneGeometry(layout.getSnapshot(), next));
+    },
+    commitGeometry() {
+      save(layout.getSnapshot());
+    },
+    setActivePane(pane) {
+      activePane.set(pane);
+    },
+    setMobileActivePane(pane) {
+      if (isPhonePane(pane)) activePane.set(pane);
+    },
   };
 }

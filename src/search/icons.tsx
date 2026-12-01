@@ -22,13 +22,6 @@ export const CloseIcon = (props: { class?: string }) => (
   </Icon>
 );
 
-export const SearchIcon = () => (
-  <Icon>
-    <circle cx="11" cy="11" r="6.5" />
-    <path d="m20 20-4.2-4.2" />
-  </Icon>
-);
-
 /** A command row in quick open: a chevron prompt. */
 export const CommandIcon = () => (
   <Icon>
@@ -48,15 +41,3 @@ export const ChevronIcon = (props: { class?: string }) => (
     <path d="m9 6 6 6-6 6" />
   </Icon>
 );
-
-/** Splits `text` into plain and highlighted runs; `marks` holds indexes into `text`. */
-export function Highlighted(props: { text: string; marks: ReadonlySet<number> }) {
-  const runs: { text: string; marked: boolean }[] = [];
-  for (let index = 0; index < props.text.length; index += 1) {
-    const marked = props.marks.has(index);
-    const last = runs.at(-1);
-    if (last && last.marked === marked) last.text += props.text[index];
-    else runs.push({ text: props.text[index] as string, marked });
-  }
-  return <>{runs.map((run, index) => (run.marked ? <mark key={index}>{run.text}</mark> : run.text))}</>;
-}

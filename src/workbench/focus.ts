@@ -1,5 +1,5 @@
 // Lightweight pane focus coordination for desktop shortcuts and overlay dismissal.
-import type { PhonePane } from "./PaneSwitcher";
+import type { PhonePane } from "./layout";
 
 /** Moves keyboard focus to the primary interactive target inside a workbench pane slot. */
 export function focusPane(pane: PhonePane): boolean {
