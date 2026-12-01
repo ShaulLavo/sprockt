@@ -13,7 +13,7 @@ import {
 import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
 import { isSameOrInside, joinPath, rebase, safeRelativePath } from "./paths";
 import { ancestorsOf, localPathLocks, type LockRequest, type PathLocks } from "./path-locks";
-import { crawlPrunedProjectPaths, createProjectPathIndex } from "./path-index";
+import { createProjectPathIndex, listProjectPaths, type ProjectPathCrawler } from "./path-index";
 import { createPersistence, type SaveState } from "./persistence";
 import type { DirEntry, FileChange, FileService, UploadItem, UploadResult, WriteOutcome } from "./service";
 import { isHeavyPath, sortEntries, toProjectPath } from "./tree";
@@ -356,6 +356,7 @@ export function createProjectFiles(
   watch: WatchFiles,
   sizeOf?: SizeLookup,
   locks: PathLocks = localPathLocks(),
+  crawler?: ProjectPathCrawler,
 ): ProjectFiles {
   const revision = createSubscribable(0);
   const saveState = createSubscribable<SaveState>("saved");
@@ -555,10 +556,12 @@ export function createProjectFiles(
     return bytes && decoder.decode(bytes);
   }
 
-  const pathIndex = createProjectPathIndex(() => crawlPrunedProjectPaths(filesystem));
+  const pathIndex = createProjectPathIndex(() =>
+    pastReported(() => (crawler ? crawler.crawl() : listProjectPaths(filesystem))),
+  );
 
   /** Project files without `node_modules` and `.git`. */
-  function projectFiles(options?: { readonly signal?: AbortSignal }): Promise<string[]> {
+  function projectFiles(options?: { readonly signal?: AbortSignal }): Promise<readonly string[]> {
     return pathIndex.list(options);
   }
 
@@ -831,6 +834,7 @@ export function createProjectFiles(
       editListeners.clear();
       stopWatching();
       sizeOf?.dispose();
+      crawler?.dispose();
     },
   };
 }

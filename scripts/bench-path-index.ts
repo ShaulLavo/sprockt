@@ -1,7 +1,9 @@
-// Cold-listing benchmark comparing crawlPrunedProjectPaths() against MemFS.listFiles()
-// with and without a realistic node_modules tree. Run with: bun scripts/bench-path-index.ts
+// Cold-listing benchmark comparing Waffle kernel WalkTable pruning (`walkPrunedProjectPaths`)
+// against `MemFS.listFiles()` with and without a realistic node_modules tree.
+// Run with: bun scripts/bench-path-index.ts
+import { createFilesystemConnection, FilesystemClient, FilesystemService, MemoryBackend } from "waffle/fs";
 import { MemFS } from "waffle/fs/memory";
-import { crawlPrunedProjectPaths } from "../src/files/path-index";
+import { walkPrunedProjectPaths } from "../src/files/path-index";
 import { isHeavyPath } from "../src/files/tree";
 import { PROJECT_ROOT, projectRelative } from "../src/workspace/paths";
 
@@ -27,32 +29,44 @@ function populate(fs: MemFS, options: { readonly withNodeModules: boolean }) {
 async function bench(label: string, withNodeModules: boolean): Promise<void> {
   const fs = new MemFS();
   populate(fs, { withNodeModules });
-  let lookups = 0;
-  const adapter = {
-    async lookup(path: string) {
-      lookups += 1;
-      return fs.lookup(path);
-    },
+  const backend = new MemoryBackend(fs);
+  const service = new FilesystemService(backend);
+  const pair = createFilesystemConnection();
+  service.connect(pair.server);
+  const client = new FilesystemClient(pair.client);
+
+  let snapshots = 0;
+  const originalSnapshot = backend.walkSnapshot.bind(backend);
+  backend.walkSnapshot = (root, steps) => {
+    snapshots += 1;
+    return originalSnapshot(root, steps);
   };
 
-  const t0 = performance.now();
-  const fullRaw = fs.listFiles(PROJECT_ROOT);
-  const fullFiltered = fullRaw.flatMap((file) => {
-    const rel = projectRelative(file);
-    return rel && !isHeavyPath(rel) ? [rel] : [];
-  });
-  const fullMs = performance.now() - t0;
+  try {
+    const fsRoot = (await client.asyncCall("preopen", ["/"])) as number;
 
-  const t1 = performance.now();
-  const pruned = await crawlPrunedProjectPaths(adapter);
-  const prunedMs = performance.now() - t1;
+    const t0 = performance.now();
+    const fullRaw = (await client.asyncCall("listFiles", [PROJECT_ROOT])) as string[];
+    const fullFiltered = fullRaw.flatMap((file) => {
+      const rel = projectRelative(file);
+      return rel && !isHeavyPath(rel) ? [rel] : [];
+    });
+    const fullMs = performance.now() - t0;
 
-  if (JSON.stringify(pruned) !== JSON.stringify(fullFiltered)) {
-    throw new Error(`Mismatch in ${label}: pruned=${pruned.length}, full=${fullFiltered.length}`);
+    const t1 = performance.now();
+    const pruned = await walkPrunedProjectPaths(client, fsRoot);
+    const prunedMs = performance.now() - t1;
+
+    if (JSON.stringify(pruned) !== JSON.stringify(fullFiltered)) {
+      throw new Error(`Mismatch in ${label}: pruned=${pruned.length}, full=${fullFiltered.length}`);
+    }
+    console.log(
+      `${label}: files=${pruned.length} (total raw=${fullRaw.length}), listFiles=${fullMs.toFixed(2)}ms, walkTable=${prunedMs.toFixed(2)}ms (${snapshots} dir snapshots)`,
+    );
+  } finally {
+    client.dispose();
+    service.dispose();
   }
-  console.log(
-    `${label}: files=${pruned.length} (total raw=${fullRaw.length}), listFiles=${fullMs.toFixed(2)}ms, prunedBFS=${prunedMs.toFixed(2)}ms (${lookups} lookups)`,
-  );
 }
 
 await bench("without node_modules", false);

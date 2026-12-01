@@ -5,6 +5,7 @@ import type { Subscribable } from "@shaulavo/workbench/core";
 import type { Runtime } from "waffle";
 import type { SaveState } from "./persistence";
 import { pathLocksFor } from "./path-locks";
+import { createWafflePathCrawler } from "./path-index";
 import { createProjectFiles, type ProjectFiles } from "./project-files";
 import type { DirEntry } from "./tree";
 import { createSizeLookup } from "./size";
@@ -55,7 +56,7 @@ export type WriteOutcome =
 
 export interface FileService {
   /** Project files, without node_modules and .git. */
-  list(options?: { readonly signal?: AbortSignal }): Promise<string[]>;
+  list(options?: { readonly signal?: AbortSignal }): Promise<readonly string[]>;
   /**
    * The entries directly inside a directory, folders first, or undefined when it does not exist
    * (or is a file). Unlike `list` it includes empty directories and `node_modules` / `.git`.
@@ -136,5 +137,6 @@ export function createFileService(runtime: Runtime, workspaceId: string): Projec
     ({ onUpdate, onStateChange }) => watchFilesystemEvents(runtime, onUpdate, { onStateChange }),
     createSizeLookup(runtime),
     pathLocksFor(workspaceId),
+    createWafflePathCrawler(runtime),
   );
 }

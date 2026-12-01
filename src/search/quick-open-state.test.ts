@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createQuickOpenSession } from "./quick-open-state";
+import { createQuickOpenSession, runQuickOpenListing } from "./quick-open-state";
 
 test("Enter pressed before the first listing lands submits once that listing arrives", () => {
   const session = createQuickOpenSession();
@@ -50,4 +50,63 @@ test("a superseded earlier listing is ignored while the newest listing still hon
   const second = session.beginListing();
   expect(session.finishListing(first)).toEqual({ accept: false, submit: false });
   expect(session.finishListing(second)).toEqual({ accept: true, submit: true });
+});
+
+test("aborting a superseded listing does not disarm pending Enter for its replacement", async () => {
+  const session = createQuickOpenSession();
+  const landed: { readonly paths: readonly string[]; readonly submit: boolean }[] = [];
+  const second = Promise.withResolvers<readonly string[]>();
+
+  const cancelFirst = runQuickOpenListing(
+    session,
+    ({ signal }) =>
+      new Promise<readonly string[]>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+          once: true,
+        });
+      }),
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  expect(session.submit(false)).toBe("wait");
+
+  // Supersede the first listing (e.g. pathRevision changed) and let its abort rejection flush.
+  cancelFirst();
+  const cancelSecond = runQuickOpenListing(
+    session,
+    () => second.promise,
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  await Promise.resolve();
+
+  second.resolve(["src/app.ts"]);
+  await Promise.resolve();
+  expect(landed).toEqual([{ paths: ["src/app.ts"], submit: true }]);
+  cancelSecond();
+});
+
+test("a non-aborted listing failure still disarms pending Enter", async () => {
+  const session = createQuickOpenSession();
+  const landed: { readonly paths: readonly string[]; readonly submit: boolean }[] = [];
+  const first = Promise.withResolvers<readonly string[]>();
+
+  const cancelFirst = runQuickOpenListing(
+    session,
+    () => first.promise,
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  expect(session.submit(false)).toBe("wait");
+
+  first.reject(new Error("boom"));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const cancelSecond = runQuickOpenListing(
+    session,
+    async () => ["src/app.ts"],
+    (paths, submit) => landed.push({ paths, submit }),
+  );
+  await Promise.resolve();
+  expect(landed).toEqual([{ paths: ["src/app.ts"], submit: false }]);
+  cancelFirst();
+  cancelSecond();
 });

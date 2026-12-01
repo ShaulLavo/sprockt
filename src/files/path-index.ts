@@ -1,22 +1,72 @@
 // Shared pruned project path index shared by Quick Open, project search, explorer filtering,
-// and ZIP export. Walks directories via `lookup()` while pruning `node_modules` and `.git` before
-// descending, caches results only while a recursive filesystem watch session is actively open,
-// and discards any in-flight crawl that straddles a watch drop/overflow or structural mutation.
+// and ZIP export. Walks `/workspace` through Waffle's kernel `WalkTable` (`walkOpen` / `walkPage`)
+// so directory pruning (`node_modules`, `.git`) and inode-verified confinement happen inside the
+// filesystem worker with zero symlink traversal, caches results only while a recursive watch
+// session is actively open, and discards any in-flight crawl that straddles watch loss or mutation.
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import { PROJECT_ROOT, projectPath } from "../workspace/paths";
-import { safeRelativePath } from "./paths";
-import type { LookedUpEntry } from "./project-files";
-import { isHeavyName, isHeavyPath, toProjectPath } from "./tree";
+import type { Runtime } from "waffle";
+import { FilesystemClient } from "waffle/fs/client";
+import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
+import { isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";
 
-const CRAWL_BATCH = 8;
+const PROJECT_DIRECTORY = PROJECT_ROOT.slice(1);
+const WALK_PAGE_SIZE = 128;
+const WALK_FALLBACK_ERRNOS = new Set([6, 37, 58]);
 
-export interface PathIndexFilesystem {
-  lookup(path: string): Promise<LookedUpEntry | undefined>;
+export interface WalkGlobPattern {
+  readonly kind: "basename" | "path";
+  readonly glob: string;
+}
+
+export interface WalkPlan {
+  readonly include: readonly WalkGlobPattern[];
+  readonly exclude: readonly WalkGlobPattern[];
+  readonly excludeDirectories: readonly WalkGlobPattern[];
+  readonly hidden: boolean;
+  readonly maxDepth: number | null;
+}
+
+export interface WalkCursor {
+  readonly id: number;
+  readonly sequence: number;
+}
+
+export type WalkEntry =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "error"; readonly path: string; readonly errno: number };
+
+export interface WalkPage {
+  readonly entries: readonly WalkEntry[];
+  readonly next: WalkCursor | null;
+}
+
+export const PROJECT_WALK_PLAN: WalkPlan = {
+  include: [],
+  exclude: [
+    { kind: "basename", glob: "node_modules" },
+    { kind: "basename", glob: ".git" },
+  ],
+  excludeDirectories: [
+    { kind: "basename", glob: "node_modules" },
+    { kind: "basename", glob: ".git" },
+  ],
+  hidden: true,
+  maxDepth: null,
+};
+
+export interface WalkClient {
+  asyncCall(operation: string, args?: unknown[]): Promise<unknown>;
+  dispose(): void;
+}
+
+export interface ProjectPathCrawler {
+  crawl(): Promise<readonly string[]>;
+  dispose(): void;
 }
 
 export interface ProjectPathIndex {
-  /** Monotonic revision that advances only on structural/watch-open/resync changes, not content edits. */
+  /** Monotonic revision that advances on structural mutations, watch open, overflow/close, and resyncs. */
   readonly revision: Subscribable<number>;
   /** Records watch session open (`true`) or immediate drop/close/overflow (`false`). */
   setWatchActive(watching: boolean): void;
@@ -26,8 +76,13 @@ export interface ProjectPathIndex {
   noteLocalMutation(kind: "content" | "structure", paths?: readonly string[]): void;
   /** Inspects external watch events and invalidates only on structural or unindexed non-heavy paths. */
   noteWatchEvents(events: readonly WatchEvent[]): void;
-  /** Returns a fresh sorted list of non-heavy project file paths; aborts only the caller on `signal`. */
-  list(options?: { readonly signal?: AbortSignal }): Promise<string[]>;
+  /** Returns a frozen sorted list of non-heavy project file paths; aborts only the caller on `signal`. */
+  list(options?: { readonly signal?: AbortSignal }): Promise<readonly string[]>;
+}
+
+interface CrawlOutcome {
+  readonly version: number;
+  readonly paths: readonly string[];
 }
 
 function abortError(signal: AbortSignal): unknown {
@@ -36,6 +91,22 @@ function abortError(signal: AbortSignal): unknown {
 
 function affectsIndex(paths: readonly string[]): boolean {
   return paths.some((path) => path === "" || !isHeavyPath(path));
+}
+
+/**
+ * Validates a project-relative path against Waffle's VFS project-path contract (`workspace/paths.ts`):
+ * rejects empty paths, leading `/`, NUL bytes, and empty/`.`/`..` segments while keeping valid
+ * POSIX filenames such as literal backslashes.
+ */
+export function isValidProjectPath(path: string): boolean {
+  if (path === "" || path.startsWith("/") || path.includes("\0")) return false;
+  return path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+function isWalkFallbackError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("errno" in error)) return false;
+  const code = (error as { readonly errno?: unknown }).errno;
+  return typeof code === "number" && WALK_FALLBACK_ERRNOS.has(code);
 }
 
 async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -53,45 +124,101 @@ async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pro
   }
 }
 
-function collectDirectoryChildren(
-  dir: string,
-  entry: LookedUpEntry | undefined,
-  files: string[],
-  nextDirs: string[],
-): void {
-  if (entry?.kind !== "dir" || !entry.children) return;
-  for (const [name, child] of entry.children) {
-    if (isHeavyName(name)) continue;
-    const relative = dir === "" ? name : `${dir}/${name}`;
-    if (!safeRelativePath(relative)) continue;
-    if (child.kind === "file") files.push(relative);
-    else if (child.kind === "dir") nextDirs.push(relative);
+function collectWalkEntries(entries: readonly WalkEntry[], files: string[]): void {
+  for (const entry of entries) {
+    if (entry.kind === "file" && isValidProjectPath(entry.path)) files.push(entry.path);
   }
 }
 
-/**
- * Breadth-first pruned listing from `PROJECT_ROOT` using `lookup()`. Never descends into
- * `node_modules` or `.git`, never follows symlinks, and skips sockets.
- */
-export async function crawlPrunedProjectPaths(filesystem: PathIndexFilesystem): Promise<string[]> {
-  const files: string[] = [];
-  const queue: string[] = [""];
-  let cursor = 0;
+async function resolveProjectDirectory(client: WalkClient, fsRoot: number): Promise<number | undefined> {
+  const resolved = (await client.asyncCall("resolve", [fsRoot, PROJECT_DIRECTORY, false, false])) as
+    | { readonly node?: number }
+    | number;
+  if (typeof resolved === "number" || resolved.node === undefined) return undefined;
+  const stat = (await client.asyncCall("stat", [resolved.node])) as { readonly kind?: string };
+  return stat.kind === "directory" ? resolved.node : undefined;
+}
 
-  while (cursor < queue.length) {
-    const batch = queue.slice(cursor, cursor + CRAWL_BATCH);
-    cursor += batch.length;
-    // Bounded concurrency per BFS wave keeps RPC fan-out capped while overlapping lookups.
-    // oxlint-disable-next-line no-await-in-loop
-    const entries = await Promise.all(
-      batch.map((dir) => filesystem.lookup(dir === "" ? PROJECT_ROOT : projectPath(dir))),
-    );
-    for (let index = 0; index < batch.length; index += 1) {
-      collectDirectoryChildren(batch[index]!, entries[index], files, queue);
+/**
+ * Walks `/workspace` via Waffle's kernel `WalkTable` (`walkOpen` / `walkPage` / `walkClose`).
+ * Prunes `node_modules` and `.git` inside the filesystem worker before descending, never follows
+ * symlinks (neither final nor intermediate, via inode-pinned steps), and skips sockets.
+ */
+export async function walkPrunedProjectPaths(client: WalkClient, fsRoot: number): Promise<readonly string[]> {
+  const projectHandle = await resolveProjectDirectory(client, fsRoot);
+  if (projectHandle === undefined) return Object.freeze([]);
+  const files: string[] = [];
+  let cursor: WalkCursor | null = (await client.asyncCall("walkOpen", [
+    projectHandle,
+    PROJECT_WALK_PLAN,
+  ])) as WalkCursor;
+  try {
+    while (cursor !== null) {
+      // Pages from one walk cursor are strictly sequential.
+      // oxlint-disable-next-line no-await-in-loop
+      const page = (await client.asyncCall("walkPage", [
+        cursor,
+        { grant: false, maxEntries: WALK_PAGE_SIZE },
+      ])) as WalkPage;
+      cursor = page.next;
+      collectWalkEntries(page.entries, files);
     }
+  } finally {
+    if (cursor !== null) void client.asyncCall("walkClose", [cursor]).catch(() => {});
+  }
+  return Object.freeze(files.sort());
+}
+
+/** Single-operation fallback using `listFiles(PROJECT_ROOT)` (direct node walk, no symlink traversal). */
+export async function listProjectPaths(filesystem: {
+  listFiles(path: string): Promise<string[]>;
+}): Promise<readonly string[]> {
+  const raw = await filesystem.listFiles(PROJECT_ROOT);
+  const files: string[] = [];
+  for (const absolute of raw) {
+    const relative = projectRelative(absolute);
+    if (relative && !isHeavyPath(relative) && isValidProjectPath(relative)) files.push(relative);
+  }
+  return Object.freeze(files.sort());
+}
+
+/**
+ * Kernel-confined project path crawler backed by a forked Waffle `FilesystemClient`.
+ * Falls back to `listFiles` only if the backend does not support walks or hits a walk bound.
+ */
+export function createWafflePathCrawler(runtime: Runtime): ProjectPathCrawler {
+  let client: FilesystemClient | undefined;
+  let rootHandle: Promise<number> | undefined;
+
+  async function ensureRoot(): Promise<{ readonly client: FilesystemClient; readonly root: number }> {
+    const connection = (client ??= new FilesystemClient(runtime.filesystem.fork()));
+    if (!rootHandle) {
+      const pending = connection.asyncCall("preopen", ["/"]) as Promise<number>;
+      rootHandle = pending.catch((error: unknown) => {
+        if (rootHandle === pending) rootHandle = undefined;
+        throw error;
+      });
+    }
+    return { client: connection, root: await rootHandle };
   }
 
-  return files.sort();
+  return {
+    async crawl() {
+      await runtime.filesystem.drain();
+      try {
+        const { client: connection, root } = await ensureRoot();
+        return await walkPrunedProjectPaths(connection, root);
+      } catch (error) {
+        if (isWalkFallbackError(error)) return listProjectPaths(runtime.filesystem);
+        throw error;
+      }
+    },
+    dispose() {
+      client?.dispose();
+      client = undefined;
+      rootHandle = undefined;
+    },
+  };
 }
 
 export function createProjectPathIndex(crawl: () => Promise<readonly string[]>): ProjectPathIndex {
@@ -99,9 +226,9 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
   let watchActive = false;
   let dirtyVersion = 0;
   let builtVersion = -1;
-  let cachedPaths: readonly string[] = [];
+  let cachedPaths: readonly string[] = Object.freeze([]);
   let cachedSet: ReadonlySet<string> = new Set();
-  let inFlight: Promise<readonly string[]> | null = null;
+  let inFlight: Promise<CrawlOutcome> | null = null;
 
   function markDirty(): void {
     dirtyVersion += 1;
@@ -112,33 +239,41 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
     return watchActive && builtVersion === dirtyVersion;
   }
 
-  async function runCrawlLoop(): Promise<readonly string[]> {
-    while (true) {
-      const target = dirtyVersion;
-      const wasWatching = watchActive;
-      // Retries intentionally run sequentially when dirtyVersion moves mid-crawl.
-      // oxlint-disable-next-line no-await-in-loop
-      const crawled = await crawl();
-      if (watchActive && wasWatching && dirtyVersion === target) {
-        cachedPaths = crawled;
-        cachedSet = new Set(crawled);
-        builtVersion = target;
-        return cachedPaths;
+  async function runCrawlLoop(onDone: () => void): Promise<CrawlOutcome> {
+    try {
+      while (true) {
+        const target = dirtyVersion;
+        const wasWatching = watchActive;
+        // Retries intentionally run sequentially when dirtyVersion moves mid-crawl.
+        // oxlint-disable-next-line no-await-in-loop
+        const crawled = Object.freeze(Array.from(await crawl()));
+        if (dirtyVersion !== target) continue;
+        if (watchActive && wasWatching) {
+          cachedPaths = crawled;
+          cachedSet = new Set(crawled);
+          builtVersion = target;
+          onDone();
+          return { version: target, paths: cachedPaths };
+        }
+        if (!watchActive && !wasWatching) {
+          onDone();
+          return { version: target, paths: crawled };
+        }
       }
-      if (!watchActive && !wasWatching && dirtyVersion === target) {
-        return crawled;
-      }
+    } finally {
+      onDone();
     }
   }
 
-  function ensureSnapshot(): Promise<readonly string[]> {
-    if (hasCleanCache()) return Promise.resolve(cachedPaths);
+  function ensureSnapshot(): Promise<CrawlOutcome> {
     if (inFlight) return inFlight;
-    const promise = runCrawlLoop().finally(() => {
-      if (inFlight === promise) inFlight = null;
-    });
-    inFlight = promise;
-    return promise;
+    let current: Promise<CrawlOutcome> | null = null;
+    const clearIfCurrent = (): void => {
+      if (current !== null && inFlight === current) inFlight = null;
+    };
+    current = runCrawlLoop(clearIfCurrent);
+    inFlight = current;
+    return current;
   }
 
   function watchEventInvalidates(event: WatchEvent): boolean {
@@ -161,7 +296,7 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
       }
       watchActive = false;
       builtVersion = -1;
-      dirtyVersion += 1;
+      markDirty();
     },
     invalidate() {
       builtVersion = -1;
@@ -169,7 +304,7 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
     },
     noteLocalMutation(kind, paths = []) {
       if (kind === "structure") {
-        if (paths.length === 0 || affectsIndex(paths)) markDirty();
+        markDirty();
         return;
       }
       if (!hasCleanCache()) {
@@ -188,9 +323,13 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
     },
     async list(options) {
       if (options?.signal?.aborted) throw abortError(options.signal);
-      if (hasCleanCache()) return Array.from(cachedPaths);
-      const snapshot = await waitWithSignal(ensureSnapshot(), options?.signal);
-      return Array.from(snapshot);
+      while (true) {
+        if (hasCleanCache()) return cachedPaths;
+        // Re-loops only if an invalidation landed between crawl completion and promise delivery.
+        // oxlint-disable-next-line no-await-in-loop
+        const outcome = await waitWithSignal(ensureSnapshot(), options?.signal);
+        if (outcome.version === dirtyVersion) return outcome.paths;
+      }
     },
   };
 }

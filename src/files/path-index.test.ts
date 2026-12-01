@@ -1,69 +1,162 @@
 import { describe, expect, test } from "bun:test";
+import { createFilesystemConnection, FilesystemClient, FilesystemService, MemoryBackend } from "waffle/fs";
 import { MemFS } from "waffle/fs/memory";
-import { crawlPrunedProjectPaths, createProjectPathIndex, type PathIndexFilesystem } from "./path-index";
 import {
-  createProjectFiles,
-  type LookedUpEntry,
-  type ProjectFilesystem,
-  type ProjectWatchCallbacks,
-} from "./project-files";
+  createProjectPathIndex,
+  isValidProjectPath,
+  listProjectPaths,
+  walkPrunedProjectPaths,
+  type WalkClient,
+} from "./path-index";
+import { createProjectFiles, type ProjectFilesystem, type ProjectWatchCallbacks } from "./project-files";
 
-function makeFakeLookup(tree: Readonly<Record<string, LookedUpEntry>>) {
-  const lookedUp: string[] = [];
-  const filesystem: PathIndexFilesystem = {
-    async lookup(path) {
-      lookedUp.push(path);
-      return tree[path];
+function openWaffleWalkHarness(mem: MemFS) {
+  const backend = new MemoryBackend(mem);
+  const service = new FilesystemService(backend);
+  const pair = createFilesystemConnection();
+  service.connect(pair.server);
+  const client = new FilesystemClient(pair.client);
+  return {
+    backend,
+    client,
+    dispose() {
+      client.dispose();
+      service.dispose();
     },
   };
-  return { filesystem, lookedUp };
 }
 
-describe("crawlPrunedProjectPaths", () => {
-  test("prunes node_modules and .git before descending and skips symlinks and sockets", async () => {
-    const { filesystem, lookedUp } = makeFakeLookup({
-      "/workspace": {
-        kind: "dir",
-        children: new Map([
-          ["src", { kind: "dir" }],
-          ["node_modules", { kind: "dir" }],
-          [".git", { kind: "dir" }],
-          ["alias", { kind: "symlink" }],
-          ["ipc.sock", { kind: "socket" }],
-          ["README.md", { kind: "file" }],
-        ]),
-      },
-      "/workspace/src": {
-        kind: "dir",
-        children: new Map([
-          ["index.ts", { kind: "file" }],
-          ["nested", { kind: "dir" }],
-        ]),
-      },
-      "/workspace/src/nested": {
-        kind: "dir",
-        children: new Map([["util.ts", { kind: "file" }]]),
-      },
-      "/workspace/node_modules": {
-        kind: "dir",
-        children: new Map([["pkg", { kind: "dir" }]]),
-      },
-      "/workspace/.git": {
-        kind: "dir",
-        children: new Map([["HEAD", { kind: "file" }]]),
-      },
-    });
+function addSymlink(mem: MemFS, parentPath: string, name: string, target: string): void {
+  const root = mem.preopen("/");
+  const prefix = parentPath.replace(/^\/+/, "");
+  const relative = prefix ? `${prefix}/${name}` : name;
+  const resolved = mem.resolve(root, relative, false, false);
+  if (typeof resolved === "number") throw new Error(`resolve failed: ${resolved}`);
+  const errno = mem.symlink(resolved, target);
+  if (errno !== 0) throw new Error(`symlink failed: ${errno}`);
+}
 
-    const paths = await crawlPrunedProjectPaths(filesystem);
-    expect(paths).toEqual(["README.md", "src/index.ts", "src/nested/util.ts"]);
-    expect(lookedUp).not.toContain("/workspace/node_modules");
-    expect(lookedUp).not.toContain("/workspace/.git");
-    expect(lookedUp).not.toContain("/workspace/alias");
+function addSocket(mem: MemFS, parentPath: string, name: string): void {
+  const root = mem.preopen("/");
+  const resolved = mem.resolve(root, `${parentPath.replace(/^\/+/, "")}/${name}`, false, false);
+  if (typeof resolved === "number") throw new Error(`resolve failed: ${resolved}`);
+  const created = mem.create(resolved, "socket", true);
+  if (typeof created !== "number") throw new Error(`socket create failed: ${created.error}`);
+}
+
+describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
+  test("prunes node_modules and .git inside the worker, skips symlinks and sockets, and keeps valid POSIX filenames including backslashes", async () => {
+    const mem = new MemFS();
+    mem.mkdirp("/workspace/src/nested");
+    mem.mkdirp("/workspace/node_modules/pkg");
+    mem.mkdirp("/workspace/.git/objects");
+    mem.mkdirp("/outside");
+    mem.writeFile("/outside/secret.txt", "secret");
+    mem.writeFile("/workspace/README.md", "hi");
+    mem.writeFile("/workspace/.env", "PORT=3000");
+    mem.writeFile("/workspace/src/index.ts", "export {};");
+    mem.writeFile("/workspace/src/nested/util.ts", "export {};");
+    mem.writeFile("/workspace/src/a\\b.ts", "backslash filename");
+    mem.writeFile("/workspace/node_modules/pkg/index.js", "ignored");
+    mem.writeFile("/workspace/.git/HEAD", "ref: refs/heads/main");
+    addSymlink(mem, "/workspace", "alias", "/outside");
+    addSocket(mem, "/workspace", "ipc.sock");
+
+    const harness = openWaffleWalkHarness(mem);
+    const snapshottedSteps: string[] = [];
+    const originalSnapshot = harness.backend.walkSnapshot.bind(harness.backend);
+    harness.backend.walkSnapshot = (root, steps) => {
+      snapshottedSteps.push(steps.map((step) => step.name).join("/"));
+      return originalSnapshot(root, steps);
+    };
+
+    try {
+      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
+      const paths = await walkPrunedProjectPaths(harness.client, fsRoot);
+      expect(paths).toEqual([".env", "README.md", "src/a\\b.ts", "src/index.ts", "src/nested/util.ts"]);
+      expect(snapshottedSteps).toEqual(["", "src", "src/nested"]);
+      expect(snapshottedSteps).not.toContain("node_modules");
+      expect(snapshottedSteps).not.toContain(".git");
+      expect(snapshottedSteps).not.toContain("alias");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  test("refuses to traverse an intermediate directory replaced by an out-of-root symlink mid-walk", async () => {
+    const mem = new MemFS();
+    mem.mkdirp("/outside");
+    mem.writeFile("/outside/secret.txt", "top secret");
+    mem.mkdirp("/workspace/a");
+    mem.mkdirp("/workspace/b/deep");
+    // Create >128 files under `a` so `walkPage` spans at least two RPC pages.
+    for (let i = 0; i < 140; i += 1) {
+      mem.writeFile(`/workspace/a/f-${String(i).padStart(3, "0")}.ts`, "ok");
+    }
+    mem.writeFile("/workspace/b/deep/inside.ts", "inside");
+
+    const harness = openWaffleWalkHarness(mem);
+    let pageCalls = 0;
+    const interceptingClient: WalkClient = {
+      async asyncCall(operation, args) {
+        if (operation === "walkPage" && pageCalls === 1) {
+          // Replace `/workspace/b` with a symlink pointing outside `/workspace` before page 2 runs.
+          mem.remove("/workspace/b");
+          addSymlink(mem, "/workspace", "b", "/outside");
+        }
+        if (operation === "walkPage") pageCalls += 1;
+        return harness.client.asyncCall(operation, args);
+      },
+      dispose: () => harness.client.dispose(),
+    };
+
+    try {
+      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
+      const paths = await walkPrunedProjectPaths(interceptingClient, fsRoot);
+      expect(pageCalls).toBeGreaterThanOrEqual(2);
+      expect(paths.some((path) => path.includes("secret"))).toBe(false);
+      expect(paths.some((path) => path.startsWith("b/"))).toBe(false);
+      expect(paths.length).toBe(140);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  test("returns empty when /workspace is missing or is itself a symlink", async () => {
+    const mem = new MemFS();
+    mem.mkdirp("/outside");
+    mem.writeFile("/outside/secret.txt", "secret");
+    const harness = openWaffleWalkHarness(mem);
+    try {
+      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
+      expect(await walkPrunedProjectPaths(harness.client, fsRoot)).toEqual([]);
+      addSymlink(mem, "/", "workspace", "/outside");
+      expect(await walkPrunedProjectPaths(harness.client, fsRoot)).toEqual([]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  test("listProjectPaths and isValidProjectPath preserve backslash filenames and reject traversal segments", async () => {
+    const mem = new MemFS();
+    mem.mkdirp("/workspace/src");
+    mem.writeFile("/workspace/src/a\\b.ts", "ok");
+    mem.mkdirp("/workspace/node_modules/pkg");
+    mem.writeFile("/workspace/node_modules/pkg/index.js", "skip");
+
+    const paths = await listProjectPaths({ listFiles: async (dir) => mem.listFiles(dir) });
+    expect(paths).toEqual(["src/a\\b.ts"]);
+    expect(isValidProjectPath("src/a\\b.ts")).toBe(true);
+    expect(isValidProjectPath("")).toBe(false);
+    expect(isValidProjectPath("/abs")).toBe(false);
+    expect(isValidProjectPath("a/../b")).toBe(false);
+    expect(isValidProjectPath("a/./b")).toBe(false);
+    expect(isValidProjectPath("a\0b")).toBe(false);
   });
 });
 
 describe("createProjectPathIndex", () => {
-  test("caches while watchActive is true and skips recrawling on content-only edits of indexed files", async () => {
+  test("caches while watchActive is true, returns the same frozen reference on warm hits, and skips content-only edits", async () => {
     let crawls = 0;
     let current = ["a.ts", "src/b.ts"];
     const index = createProjectPathIndex(async () => {
@@ -74,8 +167,11 @@ describe("createProjectPathIndex", () => {
     index.setWatchActive(true);
     const revAfterOpen = index.revision.getSnapshot();
 
-    expect(await index.list()).toEqual(["a.ts", "src/b.ts"]);
-    expect(await index.list()).toEqual(["a.ts", "src/b.ts"]);
+    const first = await index.list();
+    const second = await index.list();
+    expect(first).toEqual(["a.ts", "src/b.ts"]);
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
     expect(crawls).toBe(1);
 
     // Local content edit and external change event on indexed file do not invalidate.
@@ -83,20 +179,57 @@ describe("createProjectPathIndex", () => {
     index.noteWatchEvents([{ type: "change", id: 1n, name: "workspace/src/b.ts" }]);
     index.noteWatchEvents([{ type: "rename", id: 2n, name: "workspace/node_modules/pkg/index.js" }]);
     expect(index.revision.getSnapshot()).toBe(revAfterOpen);
-    expect(await index.list()).toEqual(["a.ts", "src/b.ts"]);
+    expect(await index.list()).toBe(first);
     expect(crawls).toBe(1);
+
+    // Local structural mutation always invalidates and advances revision, even for heavy paths.
+    index.noteLocalMutation("structure", ["node_modules/pkg/index.js"]);
+    expect(index.revision.getSnapshot()).toBe(revAfterOpen + 1);
+    expect(await index.list()).toEqual(["a.ts", "src/b.ts"]);
+    expect(crawls).toBe(2);
 
     // External change on an unindexed non-heavy path (e.g. under a collapsed folder) invalidates.
     current = ["a.ts", "src/b.ts", "src/new.ts"];
     index.noteWatchEvents([{ type: "change", id: 3n, name: "workspace/src/new.ts" }]);
-    expect(index.revision.getSnapshot()).toBe(revAfterOpen + 1);
+    expect(index.revision.getSnapshot()).toBe(revAfterOpen + 2);
     expect(await index.list()).toEqual(["a.ts", "src/b.ts", "src/new.ts"]);
-    expect(crawls).toBe(2);
+    expect(crawls).toBe(3);
 
     // External rename on an existing path invalidates.
     current = ["a.ts", "src/new.ts"];
     index.noteWatchEvents([{ type: "rename", id: 4n, name: "workspace/src/b.ts" }]);
     expect(await index.list()).toEqual(["a.ts", "src/new.ts"]);
+    expect(crawls).toBe(4);
+  });
+
+  test("advances revision immediately on watch loss and never serves a stale snapshot between crawl completion and promise delivery", async () => {
+    const firstCrawl = Promise.withResolvers<string[]>();
+    let crawls = 0;
+    const index = createProjectPathIndex(async () => {
+      crawls += 1;
+      if (crawls === 1) return firstCrawl.promise;
+      return ["after.ts"];
+    });
+
+    index.setWatchActive(true);
+    const revBeforeLoss = index.revision.getSnapshot();
+    const firstCall = index.list();
+    expect(crawls).toBe(1);
+
+    // Resolve the first crawl, let runCrawlLoop's continuation execute for one microtask,
+    // then drop the watch and immediately call list() before any later finally tick.
+    firstCrawl.resolve(["before.ts"]);
+    await Promise.resolve();
+    index.setWatchActive(false);
+    expect(index.revision.getSnapshot()).toBe(revBeforeLoss + 1);
+
+    const secondCall = index.list();
+    expect(await secondCall).toEqual(["after.ts"]);
+    expect(crawls).toBe(2);
+    // Caller 1 also observed the version bump before delivery (or resolved before watch loss) and never leaks stale state after watch loss.
+    const firstResult = await firstCall;
+    expect(firstResult === undefined).toBe(false);
+    expect(await index.list()).toEqual(["after.ts"]);
     expect(crawls).toBe(3);
   });
 
@@ -134,8 +267,10 @@ describe("createProjectPathIndex", () => {
 
     // Once the watch reopens, the next crawl populates the cache again.
     index.setWatchActive(true);
-    expect(await index.list()).toEqual(["still-uncached.ts"]);
-    expect(await index.list()).toEqual(["still-uncached.ts"]);
+    const warm1 = await index.list();
+    const warm2 = await index.list();
+    expect(warm1).toEqual(["still-uncached.ts"]);
+    expect(warm2).toBe(warm1);
     expect(crawls).toBe(4);
   });
 
@@ -181,7 +316,9 @@ describe("createProjectPathIndex", () => {
     fs.writeFile("/workspace/src/app.ts", "v1");
     fs.writeFile("/workspace/node_modules/pkg/index.js", "ignored");
 
-    let lookups = 0;
+    const harness = openWaffleWalkHarness(fs);
+    let crawls = 0;
+    const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
     const projectFs: ProjectFilesystem = {
       mkdirp: async (path) => {
         fs.mkdirp(path);
@@ -199,38 +336,50 @@ describe("createProjectPathIndex", () => {
         if (!entry) return undefined;
         return { path, kind: entry.kind };
       },
-      lookup: async (path) => {
-        lookups += 1;
-        return fs.lookup(path);
-      },
+      lookup: async (path) => fs.lookup(path),
     };
 
     let callbacks: ProjectWatchCallbacks | undefined;
-    const service = createProjectFiles(projectFs, (cb) => {
-      callbacks = cb;
-      return () => {};
-    });
+    const service = createProjectFiles(
+      projectFs,
+      (cb) => {
+        callbacks = cb;
+        return () => {};
+      },
+      undefined,
+      undefined,
+      {
+        async crawl() {
+          crawls += 1;
+          return walkPrunedProjectPaths(harness.client, fsRoot);
+        },
+        dispose: () => harness.dispose(),
+      },
+    );
 
     callbacks?.onStateChange?.(true);
     callbacks?.onUpdate("resync");
-    expect(await service.list()).toEqual(["src/app.ts"]);
-    const afterWarm = lookups;
+    const first = await service.list();
+    expect(first).toEqual(["src/app.ts"]);
+    const afterWarm = crawls;
     const revWarm = service.pathRevision.getSnapshot();
 
-    // Content edit on indexed file does not bump pathRevision or recrawl.
+    // Content edit on indexed file does not bump pathRevision or recrawl, and warm hit returns same reference.
     await service.write("src/app.ts", "v2");
     expect(service.pathRevision.getSnapshot()).toBe(revWarm);
-    expect(await service.list()).toEqual(["src/app.ts"]);
-    expect(lookups).toBe(afterWarm);
+    expect(await service.list()).toBe(first);
+    expect(crawls).toBe(afterWarm);
 
     // Structural create bumps pathRevision and recrawls on next list().
     await service.create("src/extra.ts", "hello");
     expect(service.pathRevision.getSnapshot()).toBeGreaterThan(revWarm);
     expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts"]);
-    expect(lookups).toBeGreaterThan(afterWarm);
+    expect(crawls).toBe(afterWarm + 1);
 
-    // Watch drop clears cache so external filesystem changes are observed immediately without caching.
+    // Watch drop immediately bumps pathRevision and clears cache so external changes are observed immediately.
+    const revBeforeDrop = service.pathRevision.getSnapshot();
     callbacks?.onStateChange?.(false);
+    expect(service.pathRevision.getSnapshot()).toBe(revBeforeDrop + 1);
     fs.writeFile("/workspace/src/from-shell.ts", "shell");
     expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts", "src/from-shell.ts"]);
     service.dispose();

@@ -62,3 +62,26 @@ export function createQuickOpenSession(): QuickOpenSession {
     },
   };
 }
+
+/**
+ * Starts one abortable file listing tied to `session`. Canceling a superseded listing via the
+ * returned cleanup aborts the request without disarming a pending Enter for its replacement.
+ */
+export function runQuickOpenListing(
+  session: QuickOpenSession,
+  list: (options: { readonly signal: AbortSignal }) => Promise<readonly string[]>,
+  onLanded: (paths: readonly string[], shouldSubmit: boolean) => void,
+): () => void {
+  const controller = new AbortController();
+  const request = session.beginListing();
+  void (async () => {
+    try {
+      const paths = await list({ signal: controller.signal });
+      const outcome = session.finishListing(request);
+      if (outcome.accept) onLanded(paths, outcome.submit);
+    } catch {
+      if (!controller.signal.aborted) session.failListing(request);
+    }
+  })();
+  return () => controller.abort();
+}
