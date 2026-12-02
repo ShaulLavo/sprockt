@@ -270,12 +270,16 @@ test("a rate limit says when to retry, and Try again imports once GitHub answers
 test("a share link opens the workspace's files in a new workspace", async ({ page, context }) => {
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: archive({ "README.md": "Original project\n" }) },
   });
   await page.goto("/github/acme/demo");
   const first = await expectWorkspace(page);
+  // Add the manifest after import so this share test does not start a package install.
   await page.evaluate(() =>
-    globalThis.sprockt?.workspace?.files.write("notes/shared.txt", "from the first tab\n"),
+    globalThis.sprockt?.workspace?.files.writeMany({
+      "package.json": '{"name":"demo"}',
+      "notes/shared.txt": "from the first tab\n",
+    }),
   );
   await expect(page.getByTestId("file-tree")).toContainText("notes");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
@@ -291,6 +295,7 @@ test("a share link opens the workspace's files in a new workspace", async ({ pag
   await expect(second.getByTestId("workspace-name")).toHaveText("demo");
   await expect(second.getByTestId("explorer-workspace-name")).toHaveText("demo");
   await expect(second.getByTestId("file-tree")).toContainText("package.json");
+  await expect(second.getByTestId("file-tree")).toContainText("README.md");
   expect(await second.evaluate(() => globalThis.sprockt?.workspace?.files.read("notes/shared.txt"))).toBe(
     "from the first tab\n",
   );

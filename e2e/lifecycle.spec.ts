@@ -36,7 +36,7 @@ test("leaving a workspace while it boots does not block the next one", async ({ 
 
 test("returning Home preserves an unsaved workspace edit", async ({ page }) => {
   await withoutAutosave(page);
-  await newWorkspace(page);
+  await page.goto("/w/home-draft");
   await writeFile(page, "draft.txt", "saved text\n");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await openFile(page, "draft.txt");
