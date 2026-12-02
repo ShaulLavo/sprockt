@@ -73,6 +73,11 @@ function makeWorkspace(initial: Record<string, string>) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    async size(path) {
+      if (failReadFor === path) throw new Error("Simulated read error");
+      const item = disk.get(path);
+      return item ? new TextEncoder().encode(item.text).length : undefined;
+    },
     async readVersioned(path) {
       if (failReadFor === path) throw new Error("Simulated read error");
       const item = disk.get(path);

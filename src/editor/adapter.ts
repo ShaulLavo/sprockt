@@ -72,7 +72,10 @@ export interface PendingClose {
 
 export interface EditorWorkspace {
   readonly id: string;
-  readonly files: Pick<FileService, "readVersioned" | "writeDurable" | "revision" | "writable" | "subscribe">;
+  readonly files: Pick<
+    FileService,
+    "readVersioned" | "size" | "writeDurable" | "revision" | "writable" | "subscribe"
+  >;
 }
 
 export interface CreateSprocktEditorOptions {
@@ -760,7 +763,18 @@ export function createSprocktEditor(
   async function syncOneFromDisk(id: DocumentId): Promise<void> {
     if (disposed || isDetached(id)) return;
     const entryBefore = getDocumentDraft(documents, id);
-    const revisionBefore = entryBefore?.revision;
+    if (!entryBefore) {
+      let present: boolean;
+      try {
+        present = (await workspace.files.size(id)) !== undefined;
+      } catch {
+        return;
+      }
+      if (disposed || present || getDocumentDraft(documents, id) !== undefined) return;
+      syncDocumentDraftFromDisk(documents, id, undefined);
+      return;
+    }
+    const revisionBefore = entryBefore.revision;
     let disk: Awaited<ReturnType<FileService["readVersioned"]>>;
     try {
       disk = await workspace.files.readVersioned(id);
@@ -769,11 +783,7 @@ export function createSprocktEditor(
     }
     if (disposed) return;
     const entryAfter = getDocumentDraft(documents, id);
-    if (entryBefore) {
-      if (entryAfter !== entryBefore || entryAfter.discarded || entryAfter.revision !== revisionBefore) {
-        return;
-      }
-    } else if (entryAfter) {
+    if (entryAfter !== entryBefore || entryAfter.discarded || entryAfter.revision !== revisionBefore) {
       return;
     }
     const loaded: LoadedDocument | undefined = disk

@@ -50,6 +50,10 @@ function memoryWorkspace(initial: Record<string, string>, writableInitial = true
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    async size(path) {
+      const item = disk.get(path);
+      return item ? new TextEncoder().encode(item.text).length : undefined;
+    },
     async readVersioned(path) {
       const item = disk.get(path);
       if (!item) return undefined;
