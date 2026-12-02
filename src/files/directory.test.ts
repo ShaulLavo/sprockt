@@ -370,11 +370,25 @@ test("the ZIP holds the project's files and nothing from node_modules or .git", 
       "node_modules/dep/index.js": "dep",
       ".git/HEAD": "ref",
     });
-    const archive = await (await service.exportZip()).arrayBuffer();
+    const archive = await (await service.exportZip()).blob.arrayBuffer();
     const files = unzip(new Uint8Array(archive));
     expect(Array.from(files.keys())).toEqual(["package.json", "src/main.ts"]);
     expect(files.get("package.json")).toBe('{"name":"x"}');
     expect(files.get("src/main.ts")).toBe("export const answer = 42;\n".repeat(20));
+  } finally {
+    service.dispose();
+    dispose();
+  }
+});
+
+test("a backslash file name is left out of the ZIP and reported instead of failing the export", async () => {
+  const { service, dispose } = setup();
+  try {
+    await service.writeMany({ "package.json": "{}", "notes\\draft.txt": "x", "src/a\\b.ts": "y" });
+    const { blob, skipped } = await service.exportZip();
+    expect(skipped.toSorted()).toEqual(["notes\\draft.txt", "src/a\\b.ts"]);
+    const files = unzip(new Uint8Array(await blob.arrayBuffer()));
+    expect(Array.from(files.keys())).toEqual(["package.json"]);
   } finally {
     service.dispose();
     dispose();

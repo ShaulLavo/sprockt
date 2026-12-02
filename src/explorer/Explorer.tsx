@@ -107,6 +107,12 @@ function formatOperationError(error: unknown): string {
   });
 }
 
+function zipSkippedNotice(skipped: readonly string[]): string {
+  const path = skipped[0] ?? "";
+  if (skipped.length === 1) return fill(copy.notices.zipSkippedOne, { path });
+  return fill(copy.notices.zipSkipped, { count: skipped.length, path });
+}
+
 export function Explorer(props: { readonly store: SprocktEditor }) {
   const { store } = props;
   const workspace = useWorkspace();
@@ -295,9 +301,11 @@ export function Explorer(props: { readonly store: SprocktEditor }) {
 
   const handleDownloadZip = useCallback(async () => {
     setBusy("zip");
+    setNotice(undefined);
     try {
-      const blob = await files.exportZip();
+      const { blob, skipped } = await files.exportZip();
       downloadBlob(blob, zipFilename(workspaceName(workspace.id)));
+      if (skipped.length > 0) say(zipSkippedNotice(skipped));
     } catch (error) {
       say(fill(copy.notices.zipFailed, { message: error instanceof Error ? error.message : String(error) }));
     } finally {

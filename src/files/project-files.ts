@@ -11,10 +11,11 @@ import {
   type RootedPathStat,
   type RootedRequireDir,
 } from "@waffle-os/runtime";
+import { isPortablePath } from "../lib/fs/path";
 import { createZipBlob } from "../lib/zip/zip";
 import { PROJECT_ROOT, projectPath, ProjectPathError, projectRelative } from "../workspace/paths";
 import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
-import { isSameOrInside, joinPath, rebase, safeRelativePath } from "./paths";
+import { isSameOrInside, joinPath, rebase } from "./paths";
 import { createProjectPathIndex, listProjectPaths, type ProjectPathCrawler } from "./path-index";
 import { createPersistence, type SaveState } from "./persistence";
 import type {
@@ -546,13 +547,11 @@ export function createProjectFiles(
   async function upload(items: readonly UploadItem[], directory: string): Promise<UploadResult> {
     let skipped = 0;
     const accepted = items.flatMap((item) => {
-      const relative = safeRelativePath(item.path);
-      const path = relative && joinPath(directory, relative);
-      if (!relative || !path || isHeavyPath(relative)) {
+      if (!isPortablePath(item.path) || isHeavyPath(item.path)) {
         skipped += 1;
         return [];
       }
-      return [{ path, data: item.data }];
+      return [{ path: joinPath(directory, item.path), data: item.data }];
     });
     if (directory !== "") projectPath(directory);
     if (accepted.length === 0) return { written: [], skipped };
@@ -733,13 +732,16 @@ export function createProjectFiles(
     move: (from, to) => mutate((effects) => moveEntry(from, to, effects), [from, to]),
     upload: (items, directory) => upload(items, directory),
     async exportZip() {
+      const portable: string[] = [];
+      const skipped: string[] = [];
+      for (const path of await projectFiles()) (isPortablePath(path) ? portable : skipped).push(path);
       const entries: { path: string; bytes: Uint8Array }[] = [];
-      await inBatches(await projectFiles(), async (path) => {
+      await inBatches(portable, async (path) => {
         const bytes = await readBytes(path);
         if (bytes) entries.push({ path, bytes });
       });
       entries.sort((a, b) => (a.path < b.path ? -1 : 1));
-      return createZipBlob(entries);
+      return { blob: await createZipBlob(entries), skipped };
     },
     subscribe(listener) {
       listeners.add(listener);

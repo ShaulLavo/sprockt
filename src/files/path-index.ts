@@ -6,7 +6,7 @@
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { Runtime } from "@waffle-os/runtime";
 import { FilesystemClient } from "@waffle-os/runtime/adapter/host";
-import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
+import { isProjectPath, PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import { isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";
 
@@ -95,16 +95,6 @@ function affectsIndex(paths: readonly string[]): boolean {
   return paths.some((path) => path === "" || !isHeavyPath(path));
 }
 
-/**
- * Validates a project-relative path against Waffle's VFS project-path contract (`workspace/paths.ts`):
- * rejects empty paths, leading `/`, NUL bytes, and empty/`.`/`..` segments while keeping valid
- * POSIX filenames such as literal backslashes.
- */
-export function isValidProjectPath(path: string): boolean {
-  if (path === "" || path.startsWith("/") || path.includes("\0")) return false;
-  return path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
-}
-
 function errorCode(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("errno" in error)) return undefined;
   const code = (error as { readonly errno?: unknown }).errno;
@@ -143,7 +133,7 @@ async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pro
 function collectWalkEntries(entries: readonly WalkEntry[], files: string[]): void {
   for (const entry of entries) {
     if (entry.kind === "file") {
-      if (isValidProjectPath(entry.path)) files.push(entry.path);
+      if (isProjectPath(entry.path)) files.push(entry.path);
       continue;
     }
     if (!WALK_SKIP_ERRNOS.has(entry.errno)) throw makeWalkErrnoError(entry.errno, entry.path);
@@ -197,7 +187,7 @@ export async function listProjectPaths(filesystem: {
   const files: string[] = [];
   for (const absolute of raw) {
     const relative = projectRelative(absolute);
-    if (relative && !isHeavyPath(relative) && isValidProjectPath(relative)) files.push(relative);
+    if (relative && !isHeavyPath(relative) && isProjectPath(relative)) files.push(relative);
   }
   return Object.freeze(files.sort());
 }
