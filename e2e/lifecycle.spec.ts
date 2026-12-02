@@ -34,6 +34,24 @@ test("leaving a workspace while it boots does not block the next one", async ({ 
   expect(await page.evaluate(() => "sprockt" in globalThis)).toBe(false);
 });
 
+test("returning Home preserves an unsaved workspace edit", async ({ page }) => {
+  await withoutAutosave(page);
+  await newWorkspace(page);
+  await writeFile(page, "draft.txt", "saved text\n");
+  await expect(page.getByTestId("save-state")).toHaveText("saved");
+  await openFile(page, "draft.txt");
+  await typeInEditor(page, "unsaved edit");
+  await expect(page.getByTestId("editor-dirty")).toBeVisible();
+
+  await page.getByRole("button", { name: "Sprockt" }).click();
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
+  await page.goBack();
+
+  await openFile(page, "draft.txt");
+  await expect.poll(() => editorText(page)).toBe("saved text\nunsaved edit");
+  await expect(page.getByTestId("editor-dirty")).toBeVisible();
+});
+
 test("a second tab asks before it takes a workspace over, and unsaved text moves with it", async ({
   page,
   context,

@@ -1092,6 +1092,7 @@ export function createSprocktEditor(
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    leaveUnsaved();
     unsubDrafts();
     unsubRevision();
     unsubFiles();
