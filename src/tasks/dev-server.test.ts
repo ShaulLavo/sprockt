@@ -5,6 +5,19 @@ import { createTerminalStore, type ManagedBrowserSession } from "../terminal/sto
 import { FakeChannels, FakeLocks } from "../workspace/coordinator-fakes";
 import { createDevServer, type DevServer, type DevServerHost } from "./dev-server";
 
+async function setupTwoTabDevServers(files: Record<string, string>, prefix: string) {
+  const workspaceId = `${prefix}-${crypto.randomUUID()}`;
+  const locks = new FakeLocks();
+  const channels = new FakeChannels();
+  const firstHost = fakeHost(files, { id: workspaceId, tabId: "tab-1", locks, channels });
+  const secondHost = fakeHost(files, { id: workspaceId, tabId: "tab-2", locks, channels });
+  const first = createDevServer(firstHost);
+  const second = createDevServer(secondHost);
+  servers.push(first, second);
+  await tick();
+  return { firstHost, secondHost, first, second };
+}
+
 const servers: DevServer[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
@@ -307,16 +320,7 @@ describe("createDevServer terminal lifecycle", () => {
         scripts: { dev: "bun server.ts" },
       }),
     };
-    const workspaceId = `mono-race-${crypto.randomUUID()}`;
-    const locks = new FakeLocks();
-    const channels = new FakeChannels();
-    const firstHost = fakeHost(files, { id: workspaceId, tabId: "tab-1", locks, channels });
-    const secondHost = fakeHost(files, { id: workspaceId, tabId: "tab-2", locks, channels });
-
-    const first = createDevServer(firstHost);
-    const second = createDevServer(secondHost);
-    servers.push(first, second);
-    await tick();
+    const { firstHost, secondHost, first, second } = await setupTwoTabDevServers(files, "mono-race");
 
     first.selectTarget("apps/api:dev");
     const firstFinish = Promise.withResolvers<void>();
@@ -446,16 +450,7 @@ describe("createDevServer terminal lifecycle", () => {
         scripts: { start: "bun server.ts" },
       }),
     };
-    const workspaceId = `mono-early-close-${crypto.randomUUID()}`;
-    const locks = new FakeLocks();
-    const channels = new FakeChannels();
-    const firstHost = fakeHost(files, { id: workspaceId, tabId: "tab-1", locks, channels });
-    const secondHost = fakeHost(files, { id: workspaceId, tabId: "tab-2", locks, channels });
-
-    const first = createDevServer(firstHost);
-    const second = createDevServer(secondHost);
-    servers.push(first, second);
-    await tick();
+    const { first, second, secondHost } = await setupTwoTabDevServers(files, "mono-early-close");
 
     first.selectTarget("apps/api:start");
     await first.start();

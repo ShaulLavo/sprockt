@@ -209,7 +209,7 @@ function findMatchingBrace(pattern: string, openIndex: number): number | undefin
 }
 
 /** Expands Bun-style brace alternatives (`{apps,packages}/*`, nested braces) up to a safe cap. */
-export function expandBraces(pattern: string): string[] {
+function expandBraces(pattern: string): string[] {
   const queue = [pattern];
   const expanded: string[] = [];
   while (queue.length > 0 && expanded.length < MAX_BRACE_EXPANSIONS) {
@@ -448,15 +448,6 @@ function compileWorkspacePatterns(patterns: readonly string[]): CompiledWorkspac
 function matchesPositivePattern(dirSegments: readonly string[], pattern: CompiledPattern): boolean {
   if (dirSegments.length > pattern.maxDepth) return false;
   return matchSegments(dirSegments, pattern.segments, false);
-}
-
-/** Matches a relative directory against workspace patterns, applying exclusions independently of order. */
-export function matchesWorkspacePatterns(dir: string, patterns: readonly string[]): boolean {
-  const compiled = compileWorkspacePatterns(patterns);
-  return matchesCompiled(
-    dir.split("/").filter((part) => part !== ""),
-    compiled,
-  );
 }
 
 function matchesCompiled(dirSegments: readonly string[], compiled: CompiledWorkspacePatterns): boolean {

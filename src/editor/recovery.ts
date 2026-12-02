@@ -325,7 +325,7 @@ const LEASE_PREFIX = "sprockt:editor-tab:";
  * Holds this tab's lock while it can still save its own drafts; the returned function lets go
  * (the tab lost the workspace). Closing the page lets go too.
  */
-export function holdTabLease(tab: string, locks: LockManager | undefined): () => void {
+function holdTabLease(tab: string, locks: LockManager | undefined): () => void {
   if (!locks) return () => {};
   const done = Promise.withResolvers<void>();
   void locks.request(LEASE_PREFIX + tab, () => done.promise).catch(() => {});
@@ -333,7 +333,7 @@ export function holdTabLease(tab: string, locks: LockManager | undefined): () =>
 }
 
 /** The tabs that still hold their lock. Without Web Locks, none: every draft can be taken. */
-export async function liveTabs(locks: LockManager | undefined): Promise<ReadonlySet<string>> {
+async function liveTabs(locks: LockManager | undefined): Promise<ReadonlySet<string>> {
   if (!locks) return new Set();
   const state = await locks.query().catch(() => ({ held: [] }));
   const names = (state.held ?? []).flatMap((lock) => lock.name ?? []);

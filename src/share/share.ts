@@ -29,9 +29,9 @@ export interface ShareOptions {
 }
 
 const SHARE_KEY = "share";
-export const DEFAULT_SHARE_MAX_LENGTH = 16 * 1024;
+const DEFAULT_SHARE_MAX_LENGTH = 16 * 1024;
 /** The longest fragment the decoder reads. `maxLength` above this is clamped, so every link we make decodes. */
-export const MAX_SHARE_FRAGMENT_LENGTH = 1024 * 1024;
+const MAX_SHARE_FRAGMENT_LENGTH = 1024 * 1024;
 /** Largest uncompressed payload, enforced on both sides so a crafted link cannot exhaust memory. */
 const MAX_DECODED_BYTES = 8 * 1024 * 1024;
 const DAMAGED: DecodeShareResult = { ok: false, error: "This share link is damaged." };

@@ -1,13 +1,11 @@
 // The four feature cards combining Sheet and Biro's crisp workbench fragments over one unified
 // architectural drafting-plate ground (slate-paper wash + hairline dot grid + quiet tonal glow).
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { LANDING_COPY } from "./copy";
 import { BrandLogoTile } from "./logos";
+import { ShowcaseTokens as Tokens, type ShowcaseLine as Line } from "./Tokens";
 
-export type FeatureCardTone = "check" | "complete" | "terminal" | "store";
-
-type Tok = readonly [cls: string, text: string];
-type Line = readonly [n: number, tokens: readonly Tok[]];
+type FeatureCardTone = "check" | "complete" | "terminal" | "store";
 
 const K = "sk";
 const F = "sf";
@@ -125,22 +123,6 @@ const WORKSPACES: readonly (readonly [logo: string, name: string, state: string]
   ["sveltekit", "kit-blog", "Saved"],
   ["next-app", "next-shop", "Saved"],
 ];
-
-function Tokens(props: { readonly tokens: readonly Tok[] }) {
-  return (
-    <>
-      {props.tokens.map((token, index) =>
-        token[0] ? (
-          <span key={index} className={token[0]}>
-            {token[1]}
-          </span>
-        ) : (
-          <Fragment key={index}>{token[1]}</Fragment>
-        ),
-      )}
-    </>
-  );
-}
 
 function Tick() {
   return (

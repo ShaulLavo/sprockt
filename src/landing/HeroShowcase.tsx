@@ -1,12 +1,9 @@
 // The stately, cropped-and-faded hero IDE showcase from #4 "Sheet and Biro" (set-a/dir-1 .hw),
 // themed for both light and Night Shift dark. Strictly inert / visual-only: no focusable elements
 // or half-working controls sit inside the cropped showcase.
-import { Fragment } from "react";
 import { LANDING_COPY } from "./copy";
 import { ReactMark } from "./logos";
-
-type Tok = readonly [cls: string, text: string];
-type Line = readonly [n: number, tokens: readonly Tok[]];
+import { ShowcaseTokens as Tokens, type ShowcaseLine as Line } from "./Tokens";
 
 const K = "sk";
 const S = "ss";
@@ -106,22 +103,6 @@ const HERO_LINES: readonly Line[] = [
     ],
   ],
 ];
-
-function Tokens(props: { readonly tokens: readonly Tok[] }) {
-  return (
-    <>
-      {props.tokens.map((token, index) =>
-        token[0] ? (
-          <span key={index} className={token[0]}>
-            {token[1]}
-          </span>
-        ) : (
-          <Fragment key={index}>{token[1]}</Fragment>
-        ),
-      )}
-    </>
-  );
-}
 
 export function HeroShowcase() {
   return (

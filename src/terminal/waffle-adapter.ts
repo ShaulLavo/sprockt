@@ -121,7 +121,7 @@ function sameSessions(a: readonly TerminalSessionInfo[], b: readonly TerminalSes
  * inside the terminal host, because a hidden mobile pane (`display: none`) skips style
  * recalculation in WebKit/Safari and would otherwise return stale `light-dark()` colors.
  */
-export function readSprocktTerminalTheme(scheme: "light" | "dark"): TerminalThemeInput {
+function readSprocktTerminalTheme(scheme: "light" | "dark"): TerminalThemeInput {
   const probe = document.createElement("span");
   probe.style.cssText =
     "position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;overflow:hidden;";

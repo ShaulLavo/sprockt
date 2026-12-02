@@ -36,7 +36,7 @@ import { EDITOR_COPY, fill } from "./copy";
 import { loadTabs, saveTabs } from "./persist";
 import { createDraftKeeper, type Draft } from "./recovery";
 
-export const SPROCKT_EDITOR_GROUP_ID: GroupId = "main";
+const SPROCKT_EDITOR_GROUP_ID: GroupId = "main";
 
 const EMPTY_CONFLICT: Subscribable<DocumentConflict | undefined> = createSubscribable(undefined);
 
@@ -49,14 +49,14 @@ export interface EditorTab {
 
 export type TabCloseScope = "self" | "others" | "right" | "saved" | "all";
 
-export interface OpenOptions {
+interface OpenOptions {
   readonly preview?: boolean;
   readonly line?: number;
   readonly column?: number;
   readonly focus?: boolean;
 }
 
-export interface RevealRequest {
+interface RevealRequest {
   readonly path: string;
   readonly line?: number;
   readonly column?: number;
@@ -64,7 +64,7 @@ export interface RevealRequest {
   readonly seq: number;
 }
 
-export interface PendingClose {
+interface PendingClose {
   readonly paths: readonly string[];
   readonly saving: boolean;
   readonly error: string | undefined;

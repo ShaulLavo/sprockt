@@ -91,7 +91,7 @@ void main() {
 }
 `;
 
-export const HERO_PALETTES = {
+const HERO_PALETTES = {
   light: normalizePalette({
     bg: "#c6d3df",
     surface: "#d6e0e9",

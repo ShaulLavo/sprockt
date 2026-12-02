@@ -18,7 +18,7 @@ import {
 } from "./workspace-meta";
 
 export const WORKSPACE_HINT_PREFIX = "sprockt:ws-meta:";
-export const WORKSPACE_PENDING_NAME_PREFIX = "sprockt:ws-pending-name:";
+const WORKSPACE_PENDING_NAME_PREFIX = "sprockt:ws-pending-name:";
 
 const hintRevision = createSubscribable(0);
 /** Increments whenever any workspace hint in this browser changes. */

@@ -8,7 +8,7 @@ import {
   isRepoName,
 } from "../importer/github/names";
 
-export const DEFAULT_GITHUB_PROXY_PREFIX = "/api/github";
+const DEFAULT_GITHUB_PROXY_PREFIX = "/api/github";
 
 export interface GitHubReleaseTarball {
   readonly owner: string;

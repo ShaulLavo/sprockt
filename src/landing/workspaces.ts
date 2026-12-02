@@ -18,7 +18,7 @@ import {
 import type { TemplateId } from "../templates/metadata";
 import { storageName, workspaceIdOf } from "../workspace/paths";
 
-export { hasWorkspaceHints, removeWorkspaceHint, saveWorkspaceHint, touchWorkspaceHint };
+export { hasWorkspaceHints, touchWorkspaceHint };
 
 // Serialize same-tab storage probes and mutations so a focus/visibility refresh never collides
 // with an explicit rename, retry, or delete on the same Waffle maintenance lock.

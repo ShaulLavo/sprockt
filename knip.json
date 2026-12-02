@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/preview/frame-page.ts",
+    "src/preview/sw-off.ts",
+    "worker/preview.ts",
+    "src/**/*.test.{ts,tsx}",
+    "worker/**/*.test.ts",
+    "scripts/**/*.test.ts",
+    "scripts/bench-path-index.ts",
+    "scripts/iphone-smoke.ts"
+  ],
+  "ignoreDependencies": ["wrangler"]
+}

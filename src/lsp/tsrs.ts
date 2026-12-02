@@ -10,7 +10,7 @@ import { guestEntries, guestMismatch, guestPath } from "../runtime/guests";
 import type { TypeScriptServer } from "./servers";
 
 /** Where the server is installed. It takes no flags and speaks LSP over stdin and stdout. */
-export const TSRS_LSP_PATH = "/usr/bin/tsrs-lsp";
+const TSRS_LSP_PATH = "/usr/bin/tsrs-lsp";
 
 const GUEST = "tsrs-lsp.wasm";
 

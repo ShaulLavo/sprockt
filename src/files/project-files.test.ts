@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { DurableWriteError, type RootedFilesystem } from "@waffle-os/runtime";
 import { ProjectPathError } from "../workspace/paths";
 import { FolderGoneError } from "./errors";
-import { createProjectFiles, type ProjectFilesystem } from "./project-files";
+import { createProjectFiles, type ProjectFiles, type ProjectFilesystem } from "./project-files";
+import type { DurableWriteResult } from "./service";
 import { createWaffleTestFilesystem, type WaffleTestSetup } from "./waffle-test-fs";
 
 const noWatch = () => () => {};
@@ -393,7 +394,10 @@ test("of two overlapping moves to one free name, the second fails and keeps its 
   }
 });
 
-test("a save racing another tab's delete of its folder never brings the folder back", async () => {
+async function runSaveRace(
+  secondAction: (second: ProjectFiles) => Promise<unknown>,
+  verify: (waffle: ReturnType<typeof createWaffleTestFilesystem>, save: DurableWriteResult) => void,
+): Promise<void> {
   const waffle = createWaffleTestFilesystem({
     directories: ["/workspace/src"],
     files: { "/workspace/src/file.txt": "old" },
@@ -404,40 +408,35 @@ test("a save racing another tab's delete of its folder never brings the folder b
     const initial = await first.readVersioned("src/file.txt");
     const [save] = await Promise.all([
       first.writeDurable("src/file.txt", "new", initial!.version),
-      second.remove("src"),
+      secondAction(second),
     ]);
-
-    expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
-    if (!save.written) expect(save.currentText).toBeUndefined();
+    verify(waffle, save);
   } finally {
     first.dispose();
     second.dispose();
     waffle.dispose();
   }
+}
+
+test("a save racing another tab's delete of its folder never brings the folder back", async () => {
+  await runSaveRace(
+    (second) => second.remove("src"),
+    (waffle, save) => {
+      expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
+      if (!save.written) expect(save.currentText).toBeUndefined();
+    },
+  );
 });
 
 test("a save racing another tab's move of its folder lands in the moved folder or is a conflict", async () => {
-  const waffle = createWaffleTestFilesystem({
-    directories: ["/workspace/src"],
-    files: { "/workspace/src/file.txt": "old" },
-  });
-  const first = createProjectFiles(slowed(waffle.filesystem, 25), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
-  try {
-    const initial = await first.readVersioned("src/file.txt");
-    const [save] = await Promise.all([
-      first.writeDurable("src/file.txt", "new", initial!.version),
-      second.move("src", "moved"),
-    ]);
-
-    expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
-    if (save.written) expect(waffle.text("/workspace/moved/file.txt")).toBe("new");
-    else expect(waffle.text("/workspace/moved/file.txt")).toBe("old");
-  } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
-  }
+  await runSaveRace(
+    (second) => second.move("src", "moved"),
+    (waffle, save) => {
+      expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
+      if (save.written) expect(waffle.text("/workspace/moved/file.txt")).toBe("new");
+      else expect(waffle.text("/workspace/moved/file.txt")).toBe("old");
+    },
+  );
 });
 
 test("two saves of one file through a folder link and its target: one lands, one is a conflict", async () => {

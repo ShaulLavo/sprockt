@@ -6,7 +6,7 @@ import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core"
 export type ThemePreference = "system" | "light" | "dark";
 export type ColorScheme = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "sprockt:theme";
+const THEME_STORAGE_KEY = "sprockt:theme";
 
 /** The browser chrome color behind the status bar on phones: the page ground. */
 const CHROME_COLOR: Readonly<Record<ColorScheme, string>> = { light: "#ffffff", dark: "#0a0d14" };
@@ -47,7 +47,6 @@ const preference = createSubscribable<ThemePreference>(readStored());
 const system = createSubscribable<ColorScheme>(systemNow());
 const scheme = createSubscribable<ColorScheme>(resolveScheme(preference.getSnapshot(), system.getSnapshot()));
 
-export const themePreference: Subscribable<ThemePreference> = preference;
 /** The scheme in effect right now, for things CSS cannot reach (the terminal's canvas). */
 export const colorScheme: Subscribable<ColorScheme> = scheme;
 

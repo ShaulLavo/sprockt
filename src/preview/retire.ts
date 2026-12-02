@@ -3,8 +3,8 @@
 import { PREVIEW_PREFIX } from "./paths";
 
 export const PREVIEWS_OFF = "previews-off";
-export const RETIRED_CACHE = "sprockt-preview-worker";
-export const RETIRED_KEY = "/__preview/__retired";
+const RETIRED_CACHE = "sprockt-preview-worker";
+const RETIRED_KEY = "/__preview/__retired";
 
 export interface RetiredFlagSetter {
   set(): Promise<void>;

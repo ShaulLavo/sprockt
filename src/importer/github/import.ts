@@ -6,7 +6,7 @@ import { encodeRefPath, isCommitSha, isRefName } from "./names.ts";
 import { chooseSplit, refCandidates, type GitHubSource, type MatchingRefs, type RefSplit } from "./source.ts";
 import { readTar, TarError, type TarHeader } from "./tar.ts";
 
-export interface ImportLimits {
+interface ImportLimits {
   /** Compressed archive bytes downloaded. */
   readonly maxArchiveBytes: number;
   /** Unpacked bytes of the files kept. */
@@ -16,7 +16,7 @@ export interface ImportLimits {
   readonly maxFiles: number;
 }
 
-export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
+const DEFAULT_IMPORT_LIMITS: ImportLimits = {
   maxArchiveBytes: 100 * 1024 * 1024,
   maxTotalBytes: 256 * 1024 * 1024,
   maxScannedBytes: 1024 * 1024 * 1024,
@@ -75,7 +75,7 @@ export async function importGitHubRepo(
 }
 
 /** Fetches repository metadata (default branch, size) through the proxy. */
-export async function fetchRepoInfo(
+async function fetchRepoInfo(
   owner: string,
   repo: string,
   options: Omit<ImportOptions, "limits"> = {},

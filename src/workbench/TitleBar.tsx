@@ -53,7 +53,7 @@ function ThemeOption(props: { scheme: ColorScheme; label: string }) {
   );
 }
 
-export function ThemeToggle() {
+function ThemeToggle() {
   return (
     <div className="theme-toggle" role="group" aria-label={ui.workbench.theme}>
       <ThemeOption scheme="light" label={ui.workbench.themeLight} />

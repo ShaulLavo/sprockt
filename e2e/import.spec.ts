@@ -843,9 +843,7 @@ async function installShareWritePause(page: Page): Promise<void> {
   });
 }
 
-test("cancelling a share restore after IndexedDB opens still persists the incomplete marker for landing cleanup", async ({
-  page,
-}) => {
+async function startPausedShareRestore(page: Page): Promise<string> {
   const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
@@ -859,9 +857,15 @@ test("cancelling a share restore after IndexedDB opens still persists the incomp
       ),
     )
     .toMatch(/^sprockt-[a-z0-9]+$/);
-  const dbName = await page.evaluate(
+  return page.evaluate(
     () => (globalThis as unknown as { sprocktPausedShareDb?: string }).sprocktPausedShareDb ?? "",
   );
+}
+
+test("cancelling a share restore after IndexedDB opens still persists the incomplete marker for landing cleanup", async ({
+  page,
+}) => {
+  const dbName = await startPausedShareRestore(page);
   const id = dbName.slice("sprockt-".length);
 
   // Replace the share fragment to cancel the in-flight attempt right after IDB creation while the
@@ -984,23 +988,8 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
 test("a cancelled share restore settling during a failing starter Retry still refreshes on landing", async ({
   page,
 }) => {
-  const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
-  if (!encoded.ok) throw new Error("the fixture fits in a link");
-
-  await installShareWritePause(page);
-
   // 1. Cancel a share restore while its writer lock is paused and return to landing.
-  await page.goto(`/s#${encoded.fragment}`);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => (globalThis as unknown as { sprocktPausedShareDb?: string }).sprocktPausedShareDb ?? "",
-      ),
-    )
-    .toMatch(/^sprockt-[a-z0-9]+$/);
-  const shareDb = await page.evaluate(
-    () => (globalThis as unknown as { sprocktPausedShareDb?: string }).sprocktPausedShareDb ?? "",
-  );
+  const shareDb = await startPausedShareRestore(page);
   const shareId = shareDb.slice("sprockt-".length);
 
   await page.evaluate(() => {

@@ -2,7 +2,7 @@
 // split, a second tab to its right; `focused` is whichever of the two takes keyboard input.
 // Pure functions over immutable state, so the rules are unit tested without a browser.
 
-export interface TerminalTab {
+interface TerminalTab {
   readonly id: string;
   readonly title: string;
   /** Set once the user renames the tab; the shell's own title no longer replaces it. */

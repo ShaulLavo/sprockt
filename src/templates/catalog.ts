@@ -8,7 +8,7 @@ import {
   type TemplateSummary,
 } from "./metadata";
 
-export { templateLabel, type TemplateId, type TemplateSummary };
+export { templateLabel, type TemplateId };
 
 export interface StarterTemplate extends TemplateSummary {
   readonly files: Readonly<Record<string, string>>;

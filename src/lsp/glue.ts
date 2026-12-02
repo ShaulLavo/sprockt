@@ -50,7 +50,7 @@ function createStderrTail() {
  * Starts the server process and returns the transport of this one run. `onStart` receives the
  * function that kills this run, which the connection then restarts as it would after a crash.
  */
-export function connectLanguageServer(
+function connectLanguageServer(
   runtime: Runtime,
   server: GuestServer,
   onStart?: (kill: () => void) => void,

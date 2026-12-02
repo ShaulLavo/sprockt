@@ -3,7 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createGitHubProxy, GITHUB_PROXY_PREFIX, type GitHubProxyEnv } from "./github-proxy.ts";
 
-export type NextFunction = (error?: unknown) => void;
+type NextFunction = (error?: unknown) => void;
 export type Middleware = (request: IncomingMessage, response: ServerResponse, next: NextFunction) => void;
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD"]);

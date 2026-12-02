@@ -23,13 +23,6 @@ export const CommandIcon = () => (
   </Icon>
 );
 
-export const AlertIcon = () => (
-  <Icon>
-    <path d="M12 4 3 19.5h18z" />
-    <path d="M12 10v4.5M12 17h.01" />
-  </Icon>
-);
-
 export const ChevronIcon = (props: { class?: string }) => (
   <Icon class={props.class}>
     <path d="m9 6 6 6-6 6" />

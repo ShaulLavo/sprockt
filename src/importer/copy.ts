@@ -47,7 +47,6 @@ export const COPY = {
   errors: ERRORS,
   confirm: {
     discardTitle: "Discard workspace {name}?",
-    discardBody: "This permanently deletes all files in this workspace from your browser storage.",
     discardConfirm: "Discard workspace",
     cancel: "Cancel",
   },
