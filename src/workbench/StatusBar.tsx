@@ -1,7 +1,7 @@
-// The status bar: branch, save state, items other slices add, and how many tabs share this
-// workspace. The dev server shows in the title bar instead.
+// The status bar backed by `@shaulavo/workbench`'s `StatusBar`: branch, save state, slice items,
+// and tab-sharing count.
 import type { Subscribable } from "@shaulavo/workbench/core";
-import { useSubscribable } from "@shaulavo/workbench";
+import { StatusBar as WorkbenchStatusBar, useSubscribable } from "@shaulavo/workbench";
 import { fill } from "../ui/format";
 import { Icon, type IconName } from "../ui/icons";
 import type { SaveState } from "../files/service";
@@ -60,26 +60,35 @@ export function StatusBar(props: { tabs: Subscribable<number> }) {
   const end = shown.filter((item) => item.side === "end");
 
   return (
-    <footer className="wb-status" data-testid="status-bar">
-      {entries(branch)}
-      {/* The text is the raw state ("saved"), which tests and close-tab prompts wait on. */}
-      <span className="sb-item sb-save" data-state={saveState} title={SAVE_TITLE[saveState]}>
-        <Icon name={SAVE_ICON[saveState]} />
-        <span data-testid="save-state">{saveState}</span>
-      </span>
-      {entries(start)}
-      <span className="sb-fill" />
-      {entries(end)}
-      {tabs > 1 ? (
-        <span
-          className="sb-item sb-live"
-          title={fill(ui.tabs.liveBadgeTooltip, { count: tabs })}
-          data-testid="tab-sharing"
-        >
-          <span className="wb-live-dot" aria-hidden="true" />
-          {fill(ui.tabs.liveBadge, { count: tabs })}
-        </span>
-      ) : null}
-    </footer>
+    <WorkbenchStatusBar
+      className="wb-status"
+      data-testid="status-bar"
+      leading={
+        <>
+          {entries(branch)}
+          {/* The text is the raw state ("saved"), which tests and close-tab prompts wait on. */}
+          <span className="sb-item sb-save" data-state={saveState} title={SAVE_TITLE[saveState]}>
+            <Icon name={SAVE_ICON[saveState]} />
+            <span data-testid="save-state">{saveState}</span>
+          </span>
+          {entries(start)}
+        </>
+      }
+      trailing={
+        <>
+          {entries(end)}
+          {tabs > 1 ? (
+            <span
+              className="sb-item sb-live"
+              title={fill(ui.tabs.liveBadgeTooltip, { count: tabs })}
+              data-testid="tab-sharing"
+            >
+              <span className="wb-live-dot" aria-hidden="true" />
+              {fill(ui.tabs.liveBadge, { count: tabs })}
+            </span>
+          ) : null}
+        </>
+      }
+    />
   );
 }

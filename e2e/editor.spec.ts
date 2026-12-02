@@ -88,39 +88,63 @@ test("tabs reorder by dragging and close with a middle click", async ({ page }) 
 test("quick open finds a file by a fuzzy name and opens it", async ({ page }) => {
   await workspaceWith(page, {
     "src/components/CounterButton.tsx": "export const CounterButton = () => null;\n",
-    "src/main.ts": "console.log('main');\n",
+    "src/main.ts": "const first = 1;\nconsole.log('main');\n",
   });
 
   await press(page, "Mod+p");
-  await expect(page.getByTestId("quick-open")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
   await page.keyboard.type("cntbtn");
-  await expect(page.getByTestId("quick-open-result").first()).toHaveAttribute(
-    "data-path",
-    "src/components/CounterButton.tsx",
+  await expect(page.locator('[data-testid^="wb-palette-item-file:"]').first()).toHaveAttribute(
+    "data-testid",
+    "wb-palette-item-file:src/components/CounterButton.tsx",
   );
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("quick-open")).toHaveCount(0);
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
   await expect(tab(page, "src/components/CounterButton.tsx")).toHaveAttribute("data-active", "true");
   await expect(tab(page, "src/components/CounterButton.tsx").locator('[role="tab"]')).toHaveAttribute(
     "aria-selected",
     "true",
   );
   await expect.poll(() => editorText(page)).toBe("export const CounterButton = () => null;\n");
+
+  // file:line:col jump and recent-file ordering on empty query.
+  await press(page, "Mod+p");
+  await expect(page.locator('[data-testid^="wb-palette-item-file:"]').first()).toHaveAttribute(
+    "data-testid",
+    "wb-palette-item-file:src/components/CounterButton.tsx",
+  );
+  await page.keyboard.type("main.ts:2:5");
+  await expect(page.locator('[data-testid^="wb-palette-item-file:"]').first()).toHaveAttribute(
+    "data-testid",
+    "wb-palette-item-file:src/main.ts",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
+  await expect.poll(() => caret(page)).toEqual({ path: "src/main.ts", line: 2, column: 5 });
 });
 
 test("project search finds text and opens the file at the matching line", async ({ page }) => {
   await workspaceWith(page, {
-    "src/one.ts": "const a = 1;\n",
+    "src/one.ts": "export const needleValue = 1;\n",
     "src/two.ts": "// header\n\nexport const needleValue = 2;\n",
   });
 
   await press(page, "Mod+Shift+f");
   await expect(page.getByTestId("search-panel")).toBeVisible();
-  await page.getByTestId("search-input").fill("needleValue");
-  await expect(page.getByTestId("search-file")).toHaveCount(1);
-  await expect(page.getByTestId("search-file")).toHaveAttribute("data-path", "src/two.ts");
+  await page.getByLabel("Search query").fill("needleValue");
+  await expect(page.locator('[data-testid^="wb-search-file-"]')).toHaveCount(2);
+  await expect(page.getByTestId("search-panel")).toContainText("2 results in 2 files");
 
-  await page.getByTestId("search-result").first().click();
+  // Include filter narrows grouped matches to src/two.ts; collapsing toggles its match row.
+  await page.getByTestId("wb-search-include").fill("*two*");
+  await expect(page.locator('[data-testid^="wb-search-file-"]')).toHaveCount(1);
+  await expect(page.getByTestId("wb-search-file-src/two.ts")).toBeVisible();
+  await page.getByTestId("wb-search-file-src/two.ts").click();
+  await expect(page.locator('[data-testid^="wb-search-match-"]')).toHaveCount(0);
+  await page.getByTestId("wb-search-file-src/two.ts").click();
+  await expect(page.locator('[data-testid^="wb-search-match-"]')).toHaveCount(1);
+
+  await page.locator('[data-testid^="wb-search-match-"]').first().click();
   await expect(tab(page, "src/two.ts")).toHaveAttribute("data-active", "true");
   await expect(tab(page, "src/two.ts").locator('[role="tab"]')).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => caret(page)).toEqual({ path: "src/two.ts", line: 3, column: 14 });
@@ -245,7 +269,7 @@ test("clicking another tab at phone width with a fine pointer keeps focus out of
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await workspaceWith(page, { "a.txt": "alpha\n", "b.txt": "beta\n" });
-  const filesPaneButton = page.locator('[data-testid="pane-switcher"] [aria-controls="wb-slot-files"]');
+  const filesPaneButton = page.getByTestId("mobile-pane-files");
   await filesPaneButton.click();
   await treeRow(page, "a.txt").click();
   await expect.poll(() => editorText(page)).toBe("alpha\n");

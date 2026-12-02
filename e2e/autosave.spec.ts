@@ -13,7 +13,7 @@ const recoveryKeys = (page: Page) =>
   page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("sprockt:recovery:")));
 
 const pane = (page: Page, name: string) =>
-  page.getByTestId("pane-switcher").getByRole("button", { name, exact: true });
+  page.locator("[data-wb-pane-switcher]").getByRole("tab", { name, exact: true });
 
 /** Taps into the editor and enters text the way a phone keyboard does: no key presses. */
 async function enterOnPhone(page: Page, text: string): Promise<void> {
@@ -127,12 +127,15 @@ test("quick open runs Save all, and a matching command shows above the files", a
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
 
   await page.getByRole("button", { name: "Search files and commands" }).click();
-  await expect(page.getByTestId("quick-open")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
   await page.keyboard.insertText("save");
-  await expect(page.getByTestId("quick-open-command")).toHaveCount(2);
-  await expect(page.locator("[data-testid=quick-open] li").first()).toHaveAttribute("data-command", "save");
-  await page.locator('[data-command="save-all"]').click();
-  await expect(page.getByTestId("quick-open")).toHaveCount(0);
+  await expect(page.locator('[data-testid^="wb-palette-item-command:"]')).toHaveCount(2);
+  await expect(page.locator('[data-testid^="wb-palette-item-"]').first()).toHaveAttribute(
+    "data-testid",
+    "wb-palette-item-command:save",
+  );
+  await page.getByTestId("wb-palette-item-command:save-all").click();
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
   await expect(page.getByTestId("editor-dirty")).toHaveCount(0);
   const typed = await editorText(page);
   await expect.poll(() => fileText(page, "a.txt")).toBe(typed);

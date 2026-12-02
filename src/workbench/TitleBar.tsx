@@ -1,9 +1,8 @@
-// The title bar: brand, workspace name (a switcher once slice 1 registers one), branch, the quick
-// open field, workspace actions, the dev server pill and the theme toggle. On phones the actions
-// and the theme move into a menu behind a `…` button.
+// The title bar backed by `@shaulavo/workbench`'s `TitleBar`: brand, workspace name, branch,
+// quick open trigger, workspace actions, dev server pill, theme toggle, and phone menu.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import { useSubscribable } from "@shaulavo/workbench";
+import { TitleBar as WorkbenchTitleBar, useSubscribable } from "@shaulavo/workbench";
 import { Icon } from "../ui/icons";
 import { workspaceHintsRevision, workspaceName } from "../workspace/hint";
 import type { WorkspaceSession } from "../workspace/session";
@@ -25,13 +24,11 @@ const MENU_ACTIONS: readonly string[] = (EDITOR_ACTIONS as readonly string[]).co
   ACTIONS,
 );
 
-/** A registered command with the id it was registered under. */
 interface Listed {
   readonly id: string;
   readonly command: Command;
 }
 
-/** The registered commands among `ids`, in order. */
 function listCommands(session: WorkspaceSession | undefined, ids: readonly string[]): Listed[] {
   if (!session) return [];
   return ids.flatMap((id) => {
@@ -195,11 +192,16 @@ function WorkspaceCrumb(props: { name: string; switcher: Command | undefined }) 
   );
 }
 
-function Palette(props: { quickOpen: Command | undefined }) {
+function PaletteTrigger(props: { quickOpen: Command | undefined }) {
   const quickOpen = props.quickOpen;
-  if (!quickOpen) return <span className="wb-titlebar-fill" />;
+  if (!quickOpen) return null;
   return (
-    <button type="button" className="wb-palette" onClick={() => quickOpen.run()}>
+    <button
+      type="button"
+      className="wb-palette"
+      aria-label={ui.search.commandPalette}
+      onClick={() => quickOpen.run()}
+    >
       <Icon name="search" />
       <span className="wb-palette-text">{ui.search.commandPalette}</span>
       {quickOpen.shortcut ? <kbd>{quickOpen.shortcut}</kbd> : null}
@@ -229,64 +231,71 @@ export function TitleBar(props: TitleBarProps) {
   const name = workspaceName(props.workspaceId);
 
   return (
-    <header className="wb-titlebar">
-      <button
-        type="button"
-        className="wb-brand"
-        aria-label={ui.workbench.home}
-        title={ui.workbench.home}
-        onClick={() => props.onHome()}
-      >
-        <span className="wb-brand-mark">
-          <Icon name="logo" />
-        </span>
-        <span className="wb-brand-word">Sprockt</span>
-      </button>
-      <nav className="wb-crumbs" aria-label={ui.workbench.workspace}>
-        <WorkspaceCrumb name={name} switcher={switcher} />
-        {branch ? (
-          <>
-            <span className="wb-crumb-sep" aria-hidden="true">
-              /
-            </span>
-            <span className="wb-crumb-branch" title={branch.title}>
-              <Icon name="branch" />
-              {branch.text}
-            </span>
-          </>
-        ) : null}
-      </nav>
-      <Palette quickOpen={quickOpen} />
-      <div className="wb-titlebar-right">
-        {props.controls}
-        {actions.map(({ id, command }) => (
-          <button
-            key={id}
-            type="button"
-            className="icon-button wb-action"
-            aria-label={command.label}
-            title={command.label}
-            onClick={() => command.run()}
-          >
-            <Icon name={command.icon ?? "share"} />
-          </button>
-        ))}
-        {session ? <DevServerPill session={session} /> : null}
-        <div className="wb-theme-desktop">
-          <ThemeToggle />
-        </div>
-        {quickOpen ? (
+    <WorkbenchTitleBar
+      className="wb-titlebar"
+      leading={
+        <>
           <button
             type="button"
-            className="wb-phone-button wb-phone-search"
-            aria-label={ui.search.commandPalette}
-            onClick={() => quickOpen.run()}
+            className="wb-brand"
+            aria-label={ui.workbench.home}
+            title={ui.workbench.home}
+            onClick={() => props.onHome()}
           >
-            <Icon name="search" />
+            <span className="wb-brand-mark">
+              <Icon name="logo" />
+            </span>
+            <span className="wb-brand-word">Sprockt</span>
           </button>
-        ) : null}
-        <PhoneMenu session={session} />
-      </div>
-    </header>
+          <nav className="wb-crumbs" aria-label={ui.workbench.workspace}>
+            <WorkspaceCrumb name={name} switcher={switcher} />
+            {branch ? (
+              <>
+                <span className="wb-crumb-sep" aria-hidden="true">
+                  /
+                </span>
+                <span className="wb-crumb-branch" title={branch.title}>
+                  <Icon name="branch" />
+                  {branch.text}
+                </span>
+              </>
+            ) : null}
+          </nav>
+        </>
+      }
+      center={<PaletteTrigger quickOpen={quickOpen} />}
+      trailing={
+        <>
+          {props.controls}
+          {actions.map(({ id, command }) => (
+            <button
+              key={id}
+              type="button"
+              className="icon-button wb-action"
+              aria-label={command.label}
+              title={command.label}
+              onClick={() => command.run()}
+            >
+              <Icon name={command.icon ?? "share"} />
+            </button>
+          ))}
+          {session ? <DevServerPill session={session} /> : null}
+          <div className="wb-theme-desktop">
+            <ThemeToggle />
+          </div>
+          {quickOpen ? (
+            <button
+              type="button"
+              className="wb-phone-button wb-phone-search"
+              aria-label={ui.search.commandPalette}
+              onClick={() => quickOpen.run()}
+            >
+              <Icon name="search" />
+            </button>
+          ) : null}
+          <PhoneMenu session={session} />
+        </>
+      }
+    />
   );
 }

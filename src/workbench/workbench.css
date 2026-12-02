@@ -1,1187 +1,806 @@
-/* The workbench frame: panes sit flush, one hairline apart, like plates on a machine bed. The
-   frame's own background is the hairline color, so every 1px grid gap reads as a seam. Sizes
-   come from custom properties Workbench.tsx sets on .workbench (--explorer-col, --preview-col,
-   --terminal-row): the saved layout fitted to the window, so the editor keeps its room. */
-
-.workbench {
-  --edge-gap: 0px;
-  display: grid;
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
-  background: var(--line);
-  grid-template-columns:
-    var(--activity-w) var(--explorer-col) var(--card-gap) minmax(0, 1fr)
-    var(--card-gap) var(--preview-col) var(--edge-gap);
-  grid-template-rows:
-    var(--titlebar-h) minmax(0, 1fr) var(--card-gap) var(--terminal-row)
-    var(--statusbar-h);
-  /* The terminal sits under the editor, so the preview keeps the pane's full height. */
-  grid-template-areas:
-    "title title title title title title title"
-    "act files sx code sp preview ."
-    "act files sx st sp preview ."
-    "act files sx term sp preview ."
-    "status status status status status status status";
-}
-
-.wb-titlebar {
-  grid-area: title;
-}
-
-.wb-activity {
-  grid-area: act;
-}
-
-.wb-explorer {
-  grid-area: files;
-}
-
-.wb-editor {
-  grid-area: code;
-}
-
-.wb-preview {
-  grid-area: preview;
-}
-
-.wb-terminal {
-  grid-area: term;
-}
-
-.wb-status {
-  grid-area: status;
-}
-
-.wb-splitter-explorer {
-  grid-area: sx;
-}
-
-.wb-splitter-preview {
-  grid-area: sp;
-}
-
-.wb-splitter-terminal {
-  grid-area: st;
-}
-
-.wb-boot,
-.wb-notice {
-  grid-row: 2 / 5;
-  grid-column: 2 / -1;
-}
-
-.wb-switcher,
-.wb-phone-button,
-.wb-menu {
-  display: none;
-}
-
-/* ───────────── Slots ───────────── */
-
-.wb-slot {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.wb-slot > * {
-  flex: 1;
-  min-height: 0;
-}
-
-/* Each pane names its surface, so the tooth of its tab strip can match it. */
-.wb-explorer {
-  --pane-bg: var(--bg-panel);
-  background: var(--bg-panel);
-}
-
-.wb-editor {
-  --pane-bg: var(--bg-editor);
-  background: var(--bg-editor);
-}
-
-.wb-preview {
-  --pane-bg: var(--bg-panel);
-  background: var(--bg-panel);
-}
-
-.wb-terminal {
-  --pane-bg: var(--term-bg);
-  background: var(--term-bg);
-}
-
-@media (min-width: 769px) {
-  .workbench[data-explorer="closed"] .wb-explorer {
-    visibility: hidden;
-  }
-
-  .workbench[data-preview="closed"] .wb-preview {
-    display: none;
-  }
-
-  .workbench[data-terminal="hidden"] .wb-terminal {
-    display: none;
-  }
-}
-
-/* ───────────── Drag handles ───────────── */
-
-.wb-splitter {
-  position: relative;
-  z-index: 2;
-  outline: none;
-  touch-action: none;
-}
-
-/* A hit area wider than the hairline it sits on. */
-.wb-splitter::before {
-  content: "";
-  position: absolute;
-  inset: 0 -4px;
-}
-
-.wb-splitter-terminal::before {
-  inset: -4px 0;
-}
-
-.wb-splitter::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 3px;
-  /* A short grip in the middle of the divider shows it can be dragged, before any hover. */
-  background: linear-gradient(var(--line-strong), var(--line-strong)) center / 3px 28px no-repeat;
-  transform: translateX(-50%);
-  transition: background-color var(--dur-fast) var(--ease-out);
-}
-
-.wb-splitter-terminal::after {
-  top: 50%;
-  right: 0;
-  bottom: auto;
-  left: 0;
-  width: auto;
-  height: 3px;
-  background-size: 28px 3px;
-  transform: translateY(-50%);
-}
-
-.wb-splitter-explorer,
-.wb-splitter-preview {
-  cursor: col-resize;
-}
-
-.wb-splitter-terminal {
-  cursor: row-resize;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  /* A short delay, so passing over a handle on the way elsewhere does not flash it. */
-  .wb-splitter:hover::after {
-    background-color: var(--line-strong);
-    transition-delay: 120ms;
-  }
-}
-
-.wb-splitter:focus-visible::after,
-.wb-splitter[data-dragging="true"]::after,
-.wb-splitter.is-dragging::after {
-  background: var(--focus);
-  background-size: auto;
-  transition-delay: 0ms;
-}
-
-.workbench.is-dragging {
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.workbench.is-dragging iframe {
-  pointer-events: none;
-}
-
-/* ───────────── Title bar ───────────── */
-
-.wb-titlebar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: 0 var(--space-2) 0 var(--space-3);
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-chrome);
-}
-
-.wb-brand {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  height: 30px;
-  padding: 0 var(--space-1_5) 0 var(--space-0_5);
-  border-radius: var(--radius-sm);
-  color: var(--fg);
-  font-size: var(--text-md);
-  font-weight: var(--weight-bold);
-  font-stretch: var(--display-stretch);
-  letter-spacing: -0.01em;
-}
-
-.wb-brand-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  color: var(--fg);
-  transition: transform var(--dur-base) var(--ease-out);
-}
-
-.wb-brand-mark .ico {
-  width: 22px;
-  height: 22px;
-}
-
-.wb-brand:active .wb-brand-mark {
-  transform: scale(0.94);
-}
-
-.wb-crumbs {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
-.wb-crumb-project {
-  overflow: hidden;
-  color: var(--fg);
-  font: var(--weight-medium) var(--text-sm) / 1.2 var(--font-ui);
-  text-overflow: ellipsis;
-}
-
-/* A slash between the product's name and the project's. */
-.wb-crumbs::before {
-  content: "/";
-  margin-right: var(--space-1);
-  color: var(--line-strong);
-  font-size: var(--text-md);
-}
-
-.wb-crumb-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 28px;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-sm);
-}
-
-.wb-crumb-switch .ico {
-  width: 14px;
-  height: 14px;
-  color: var(--fg-subtle);
-}
-
-.wb-crumb-sep {
-  color: var(--line-strong);
-}
-
-.wb-crumb-branch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font: var(--text-xs) / 1 var(--font-mono);
-}
-
-.wb-crumb-branch .ico {
-  width: 14px;
-  height: 14px;
-}
-
-.wb-titlebar-fill {
-  flex: 1;
-}
-
-.wb-palette {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: min(440px, 34vw);
-  height: var(--control-h);
-  margin: 0 auto;
-  padding: 0 var(--space-1) 0 var(--space-2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  color: var(--fg-muted);
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.wb-palette .ico {
-  width: 15px;
-  height: 15px;
-}
-
-.wb-palette-text {
-  flex: 1;
-  overflow: hidden;
-  font-size: var(--text-xs);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wb-palette kbd {
-  padding: 3px 5px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  background: var(--bg-chrome);
-  color: var(--fg-muted);
-}
-
-.wb-titlebar-right {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  margin-left: auto;
-}
-
-.wb-palette + .wb-titlebar-right {
-  margin-left: 0;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .wb-palette:hover {
-    border-color: var(--line-strong);
-    background: var(--bg-input);
-  }
-
-  .wb-brand:hover,
-  .wb-crumb-switch:hover {
-    background: var(--bg-hover);
-  }
-}
-
-/* The dev server: a pilot lamp with its label, and a separate stop button. */
-.wb-run {
-  display: inline-flex;
-  align-items: stretch;
-  height: var(--control-h);
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--fg);
-  font: var(--weight-medium) var(--text-xs) / 1 var(--font-mono);
-}
-
-.wb-run[data-tone="ok"] {
-  border-color: color-mix(in oklab, var(--accent) 45%, var(--line));
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.wb-run[data-tone="danger"] {
-  border-color: color-mix(in oklab, var(--danger) 40%, var(--line));
-  color: var(--danger);
-}
-
-.wb-run-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-2);
-}
-
-.wb-run-status:disabled {
-  opacity: 1;
-  cursor: default;
-}
-
-.wb-pulse {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 20%, transparent);
-}
-
-.wb-run-action {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  border-left: 1px solid color-mix(in oklab, currentColor 30%, transparent);
-  color: inherit;
-  transition: background-color var(--dur-fast) var(--ease-out);
-}
-
-.wb-run-action .ico {
-  width: 12px;
-  height: 12px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .wb-run-action:hover {
-    background: color-mix(in oklab, currentColor 14%, transparent);
-  }
-}
-
-/* The theme toggle: two states, the theme in effect is the raised one. */
-.theme-toggle {
-  display: inline-flex;
-  gap: 1px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-tabstrip);
-}
-
-.theme-option {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 22px;
-  border-radius: var(--radius-xs);
-  color: var(--fg-muted);
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.theme-option .ico {
-  width: 14px;
-  height: 14px;
-}
-
-.theme-option[aria-pressed="true"] {
-  background: var(--bg-elevated);
-  box-shadow: 0 0 0 1px var(--line-strong);
-  color: var(--fg);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .theme-option:hover {
-    color: var(--fg);
-  }
-}
-
-/* ───────────── Activity bar ───────────── */
-
-.wb-activity {
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-1) 0;
-  border-right: 1px solid var(--line);
-  background: var(--bg-chrome);
-}
-
-.wb-act {
-  position: relative;
-  display: grid;
-  place-items: center;
-  height: var(--activity-w);
-  color: var(--fg-subtle);
-  transition: color var(--dur-fast) var(--ease-out);
-}
-
-.wb-act .ico {
-  width: var(--activity-icon);
-  height: var(--activity-icon);
-}
-
-/* Three states. A closed pane's icon is plain and quiet. An open pane's icon sits on a slightly
-   raised key. The pane that has the keyboard, and only that one, gets the lit key and the lamp
-   marker, which stands wholly inside the bar. */
-.wb-act::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  width: 3px;
-  height: 20px;
-  border-radius: 1px;
-  background: var(--accent);
-  opacity: 0;
-  transform: translate(-4px, -50%);
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-base) var(--ease-out);
-}
-
-.wb-act::after {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  top: 50%;
-  left: 50%;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-hover);
-  opacity: 0;
-  transform: translate(-50%, -50%);
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.wb-act[aria-pressed="true"] {
-  z-index: 0;
-  color: var(--fg-muted);
-}
-
-.wb-act[aria-pressed="true"]::after {
-  opacity: 1;
-}
-
-.workbench:has(.wb-explorer:focus-within) .wb-act[data-pane="explorer"],
-.workbench:has(.wb-preview:focus-within) .wb-act[data-pane="preview"],
-.workbench:has(.wb-terminal:focus-within) .wb-act[data-pane="terminal"] {
-  color: var(--fg);
-}
-
-.workbench:has(.wb-explorer:focus-within) .wb-act[data-pane="explorer"]::before,
-.workbench:has(.wb-preview:focus-within) .wb-act[data-pane="preview"]::before,
-.workbench:has(.wb-terminal:focus-within) .wb-act[data-pane="terminal"]::before {
-  opacity: 1;
-  transform: translate(0, -50%);
-}
-
-.workbench:has(.wb-explorer:focus-within) .wb-act[data-pane="explorer"]::after,
-.workbench:has(.wb-preview:focus-within) .wb-act[data-pane="preview"]::after,
-.workbench:has(.wb-terminal:focus-within) .wb-act[data-pane="terminal"]::after {
-  background: var(--bg-active);
-}
-
-.wb-act:focus-visible {
-  outline-offset: -6px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .wb-act:hover {
-    color: var(--fg);
-  }
-}
-
-/* ───────────── Status bar ───────────── */
-
-.wb-status {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  padding: 0 var(--space-3);
-  overflow: hidden;
-  border-top: 1px solid var(--status-line);
-  background: var(--status-bg);
-  color: var(--status-fg);
-  font: var(--weight-medium) var(--text-xs) / 1 var(--font-ui);
-  white-space: nowrap;
-}
-
-.sb-item {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-}
-
-.sb-item .ico {
-  width: 13px;
-  height: 13px;
-}
-
-.sb-button {
-  height: 20px;
-  padding: 0 var(--space-1);
-  margin: 0 calc(-1 * var(--space-1));
-  border-radius: var(--radius-xs);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .sb-button:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
-}
-
-.sb-item[data-tone="ok"],
-.sb-live {
-  color: var(--accent-text);
-}
-
-.sb-item[data-tone="warn"] {
-  color: var(--warn);
-}
-
-.sb-item[data-tone="danger"],
-.sb-save[data-state="failed"] {
-  color: var(--danger);
-}
-
-.sb-save[data-state="saving"] .ico {
-  animation: wb-breathe 1.2s var(--ease-in-out) infinite alternate;
-}
-
-.sb-fill {
-  flex: 1;
-}
-
-.wb-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
-}
-
-/* ───────────── Boot progress and the moved notice ───────────── */
-
-.wb-boot {
-  display: grid;
-  place-items: center;
-  padding: var(--space-4);
-  background-color: var(--bg-chrome);
-  background-image: var(--tex-paper-wash), radial-gradient(var(--tex-dot) 1px, transparent 1px);
-  background-size:
-    auto,
-    18px 18px;
-}
-
-.wb-boot-card {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-4);
-  width: min(340px, 100%);
-  padding: var(--space-6);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-md);
-  transition:
-    opacity var(--dur-slow) var(--ease-out),
-    transform var(--dur-slow) var(--ease-out);
-
-  @starting-style {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-/* The 8-tooth gear mark turns gently while the workspace boots. */
-.wb-boot-mark {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  color: var(--fg);
-  animation: wb-spin 3.2s linear infinite;
-}
-
-.wb-boot-mark .ico {
-  width: 36px;
-  height: 36px;
-}
-
-.wb-boot-card:has([data-state="failed"]) .wb-boot-mark {
-  animation: none;
-}
-
-.wb-boot-title {
-  margin: 0;
-  color: var(--fg);
-  font: var(--weight-semibold) var(--text-md) / 1.2 var(--font-mono);
-}
-
-.wb-boot-steps {
-  display: grid;
-  gap: var(--space-2_5);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.wb-boot-steps li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2_5);
-  color: var(--fg-subtle);
-}
-
-.wb-boot-steps li[data-state="done"] {
-  color: var(--fg-muted);
-}
-
-.wb-boot-steps li[data-state="active"] {
-  color: var(--fg);
-  font-weight: var(--weight-semibold);
-}
-
-.wb-boot-steps li[data-state="failed"] {
-  color: var(--danger);
-}
-
-.wb-boot-icon {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-}
-
-.wb-boot-icon .ico {
-  width: 15px;
-  height: 15px;
-}
-
-[data-state="done"] .wb-boot-icon {
-  color: var(--accent-text);
-}
-
-.wb-boot-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--line-strong);
-}
-
-/* Crisp ring spinner for the active boot step. */
-.wb-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--line-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: wb-spin 700ms linear infinite;
-}
-
-.wb-boot-error {
-  padding: 0;
-}
-
-.wb-notice {
-  z-index: 40;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  background: var(--scrim);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
-  text-align: center;
-}
-
-.wb-notice p {
-  max-width: 36ch;
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-md);
-  color: var(--fg);
-}
-
-@keyframes wb-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes wb-breathe {
-  from {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0.35;
-  }
-}
-
-/* With reduced motion nothing turns: the mark and the step's sprocket stand still, and the
-   list of boot steps, with the current one named, is the progress cue. */
-@media (prefers-reduced-motion: reduce) {
-  .wb-spinner,
-  .wb-boot-mark {
-    animation: none;
-  }
-
-  .sb-save[data-state="saving"] .ico {
-    animation: none;
-  }
-}
-
-/* ───────────── Narrow desktop ───────────── */
-
-@media (max-width: 1180px) {
-  .wb-palette {
-    width: auto;
-    margin: 0 0 0 auto;
-  }
-
-  .wb-palette-text,
-  .wb-palette kbd {
-    display: none;
-  }
-}
-
-/* ───────────── Phone and small tablet: one pane at a time ───────────── */
-
-@media (max-width: 768px) {
-  body {
-    font-size: var(--text-md);
+/* Sprockt Sheet & Biro shell styling layered over `@shaulavo/workbench`'s WorkbenchShell,
+   DesktopSplitGrid, MobilePaneShell, TitleBar, ActivityBar, and StatusBar. */
+
+@layer workbench-app {
+  .sprockt-shell-root {
+    display: flex;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
   }
 
   .workbench {
-    background: var(--bg-chrome);
-    grid-template-columns: 100%;
-    grid-template-rows: calc(var(--titlebar-h-phone) + env(safe-area-inset-top, 0px)) minmax(0, 1fr) auto;
-    grid-template-areas: "title" "main" "switch";
-    padding-bottom: var(--wb-keyboard-inset, 0px);
+    position: relative;
+    height: 100%;
+    overflow: hidden;
   }
 
-  /* When the iOS soft keyboard is open, hide the bottom pane switcher so the terminal keys bar
-     and editor sit flush right above the keyboard without wasting 56px. */
-  .workbench[data-keyboard-open="true"] .wb-switcher {
-    display: none;
+  .workbench .wb-shell-workspace {
+    position: relative;
   }
 
-  /* The pane on screen names its surface for the switcher's tooth below it. */
-  .workbench[data-pane="files"] {
-    --shown-bg: var(--bg-panel);
+  /* ───────────── Slots & 3-state collapsed terminal ───────────── */
+
+  .wb-slot {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
   }
 
-  .workbench[data-pane="code"] {
-    --shown-bg: var(--bg-editor);
+  .wb-slot > * {
+    flex: 1;
+    min-height: 0;
   }
 
-  .workbench[data-pane="preview"] {
-    --shown-bg: var(--bg-panel);
+  /* Each pane names its surface, so the tooth of its tab strip can match it. */
+  .wb-explorer {
+    --pane-bg: var(--bg-panel);
+    background: var(--bg-panel);
   }
 
-  /* Under the terminal sits its key row, so the switcher's tooth meets that row's surface. */
-  .workbench[data-pane="terminal"] {
-    --shown-bg: var(--bg-panel);
+  .wb-editor {
+    --pane-bg: var(--bg-editor);
+    background: var(--bg-editor);
   }
 
-  /* The word "Sprockt" is dropped on a phone, and the slash after it with it. */
-  .wb-crumbs::before {
-    content: none;
+  .wb-preview {
+    --pane-bg: var(--bg-panel);
+    background: var(--bg-panel);
   }
 
-  .wb-activity,
-  .wb-status,
-  .wb-splitter,
-  .wb-brand-word,
-  .wb-crumb-sep,
-  .wb-palette,
-  .wb-theme-desktop,
-  .wb-action {
-    display: none;
+  .wb-terminal {
+    --pane-bg: var(--term-bg);
+    background: var(--term-bg);
+  }
+
+  /* Desktop 3-state terminal: collapsed keeps the tab strip visible at --tab-h while hidden is 0px. */
+  .workbench[data-wb-shell="desktop"][data-terminal="collapsed"] .wb-pane-terminal[data-open="false"] {
+    display: flex;
+    height: var(--tab-h) !important;
   }
 
   .wb-boot,
   .wb-notice {
-    grid-area: main;
+    position: absolute;
+    inset: 0;
   }
+
+  .wb-phone-button,
+  .wb-menu {
+    display: none;
+  }
+
+  /* ───────────── Title bar ───────────── */
 
   .wb-titlebar {
-    gap: var(--space-2);
-    padding: env(safe-area-inset-top, 0px) max(var(--space-2), env(safe-area-inset-right, 0px)) 0
-      max(var(--space-3), env(safe-area-inset-left, 0px));
-  }
-
-  .wb-brand {
-    padding: 0;
-  }
-
-  .wb-brand-mark {
-    width: 32px;
-    height: 32px;
-  }
-
-  .wb-brand-mark .ico {
-    width: 28px;
-    height: 28px;
-  }
-
-  .wb-crumbs {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0;
-    line-height: 1.25;
-  }
-
-  .wb-crumb-project {
-    max-width: 100%;
-    font-size: var(--text-sm);
-  }
-
-  .wb-crumb-switch {
-    height: auto;
-    padding: 0;
-  }
-
-  /* The workspace name stays left; its actions sit against the right edge. */
-  .wb-titlebar .wb-titlebar-right {
-    gap: var(--space-1);
-    margin-left: auto;
-  }
-
-  /* The switcher below already names the pane on screen. The explorer keeps its header: it
-     holds the file actions. */
-  .wb-preview .pane-header {
-    display: none;
-  }
-
-  .wb-run {
-    height: 32px;
-    margin-right: var(--space-1);
-  }
-
-  .wb-run-action {
-    width: 32px;
-  }
-
-  .wb-phone-button {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--radius-sm);
-    color: var(--fg-muted);
-    transition: background-color var(--dur-fast) var(--ease-out);
-  }
-
-  .wb-phone-button .ico {
-    width: 20px;
-    height: 20px;
-  }
-
-  .wb-phone-button:active,
-  .wb-phone-button[aria-expanded="true"] {
-    background: var(--bg-active);
-    color: var(--fg);
-  }
-
-  .wb-slot {
-    display: none;
-    grid-area: main;
-  }
-
-  .wb-slot[data-shown] {
-    display: flex;
-  }
-
-  /* Clean Sheet & Biro bottom pane bar with crisp top accent bar on active pane. */
-  .wb-switcher {
-    display: grid;
-    grid-area: switch;
-    grid-template-columns: repeat(4, 1fr);
-    padding: 0 max(var(--space-2), env(safe-area-inset-right, 0px))
-      max(var(--space-1), env(safe-area-inset-bottom, 0px))
-      max(var(--space-2), env(safe-area-inset-left, 0px));
-    border-top: 1px solid var(--line);
+    flex-wrap: nowrap;
+    gap: var(--space-3);
+    height: var(--titlebar-h);
+    min-height: var(--titlebar-h);
+    padding: 0 var(--space-2) 0 var(--space-3);
+    border-bottom: 1px solid var(--line);
     background: var(--bg-chrome);
   }
 
-  .wb-switch {
-    position: relative;
-    z-index: 0;
-    display: flex;
-    flex-direction: column;
+  .wb-brand {
+    display: inline-flex;
+    flex: none;
     align-items: center;
-    justify-content: center;
-    gap: 3px;
-    height: 56px;
+    gap: var(--space-2);
+    height: 30px;
+    padding: 0 var(--space-1_5) 0 var(--space-0_5);
+    border-radius: var(--radius-sm);
+    color: var(--fg);
+    font-size: var(--text-md);
+    font-weight: var(--weight-bold);
+    font-stretch: var(--display-stretch);
+    letter-spacing: -0.01em;
+  }
+
+  .wb-brand-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    color: var(--fg);
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+
+  .wb-brand-mark .ico {
+    width: 22px;
+    height: 22px;
+  }
+
+  .wb-brand:active .wb-brand-mark {
+    transform: scale(0.94);
+  }
+
+  .wb-crumbs {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1_5);
+    min-width: 0;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+
+  .wb-crumb-project {
+    overflow: hidden;
+    color: var(--fg);
+    font: var(--weight-medium) var(--text-sm) / 1.2 var(--font-ui);
+    text-overflow: ellipsis;
+  }
+
+  /* A slash between the product's name and the project's. */
+  .wb-crumbs::before {
+    content: "/";
+    margin-right: var(--space-1);
+    color: var(--line-strong);
+    font-size: var(--text-md);
+  }
+
+  .wb-crumb-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    height: 28px;
+    padding: 0 var(--space-1_5);
+    border-radius: var(--radius-sm);
+  }
+
+  .wb-crumb-switch .ico {
+    width: 14px;
+    height: 14px;
     color: var(--fg-subtle);
-    font-size: var(--text-2xs);
-    font-weight: var(--weight-medium);
-    transition: color var(--dur-fast) var(--ease-out);
   }
 
-  .wb-switch::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    right: 16%;
-    left: 16%;
-    height: 2px;
-    border-radius: 0 0 2px 2px;
-    background: var(--accent);
-    opacity: 0;
-    transform: scaleX(0.4);
+  .wb-crumb-sep {
+    color: var(--line-strong);
+  }
+
+  .wb-crumb-branch {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font: var(--text-xs) / 1 var(--font-mono);
+  }
+
+  .wb-crumb-branch .ico {
+    width: 14px;
+    height: 14px;
+  }
+
+  .wb-palette {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: min(440px, 34vw);
+    height: var(--control-h);
+    padding: 0 var(--space-1) 0 var(--space-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--fg-muted);
     transition:
-      opacity var(--dur-base) var(--ease-out),
-      transform var(--dur-base) var(--ease-out);
+      border-color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
   }
 
-  .wb-switch[aria-pressed="true"]::before {
+  .wb-palette .ico {
+    width: 15px;
+    height: 15px;
+  }
+
+  .wb-palette-text {
+    flex: 1;
+    overflow: hidden;
+    font-size: var(--text-xs);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wb-palette kbd {
+    padding: 3px 5px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--bg-chrome);
+    color: var(--fg-muted);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .wb-palette:hover {
+      border-color: var(--line-strong);
+      background: var(--bg-input);
+    }
+
+    .wb-brand:hover,
+    .wb-crumb-switch:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  /* The dev server: a pilot lamp with its label, and a separate stop button. */
+  .wb-run {
+    display: inline-flex;
+    align-items: stretch;
+    height: var(--control-h);
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+    color: var(--fg);
+    font: var(--weight-medium) var(--text-xs) / 1 var(--font-mono);
+  }
+
+  .wb-run[data-tone="ok"] {
+    border-color: color-mix(in oklab, var(--accent) 45%, var(--line));
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .wb-run[data-tone="danger"] {
+    border-color: color-mix(in oklab, var(--danger) 40%, var(--line));
+    color: var(--danger);
+  }
+
+  .wb-run-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+
+  .wb-run-status:disabled {
     opacity: 1;
-    transform: scaleX(1);
+    cursor: default;
   }
 
-  .wb-switch .ico {
-    width: 21px;
-    height: 21px;
-    transition: transform var(--dur-fast) var(--ease-out);
+  .wb-pulse {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 20%, transparent);
   }
 
-  .wb-switch:active .ico {
-    transform: scale(0.92);
+  .wb-run-action {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    border-left: 1px solid color-mix(in oklab, currentColor 30%, transparent);
+    color: inherit;
+    transition: background-color var(--dur-fast) var(--ease-out);
   }
 
-  .wb-switch[aria-pressed="true"] {
+  .wb-run-action .ico {
+    width: 12px;
+    height: 12px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .wb-run-action:hover {
+      background: color-mix(in oklab, currentColor 14%, transparent);
+    }
+  }
+
+  /* The theme toggle: two states, the theme in effect is the raised one. */
+  .theme-toggle {
+    display: inline-flex;
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--bg-tabstrip);
+  }
+
+  .theme-option {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 22px;
+    border-radius: var(--radius-xs);
+    color: var(--fg-muted);
+    transition:
+      color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .theme-option .ico {
+    width: 14px;
+    height: 14px;
+  }
+
+  .theme-option[aria-pressed="true"] {
+    background: var(--bg-elevated);
+    box-shadow: 0 0 0 1px var(--line-strong);
+    color: var(--fg);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .theme-option:hover {
+      color: var(--fg);
+    }
+  }
+
+  /* ───────────── Activity bar accent ───────────── */
+
+  .wb-activity .wb-activity-icon .ico {
+    width: var(--activity-icon);
+    height: var(--activity-icon);
+  }
+
+  /* ───────────── Status bar items ───────────── */
+
+  .wb-status {
+    height: var(--statusbar-h);
+    min-height: var(--statusbar-h);
+    padding: 0 var(--space-3);
+    border-top: 1px solid var(--status-line);
+    background: var(--status-bg);
+    color: var(--status-fg);
+    font: var(--weight-medium) var(--text-xs) / 1 var(--font-ui);
+    white-space: nowrap;
+  }
+
+  .sb-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1_5);
+  }
+
+  .sb-item .ico {
+    width: 13px;
+    height: 13px;
+  }
+
+  .sb-button {
+    height: 20px;
+    padding: 0 var(--space-1);
+    margin: 0 calc(-1 * var(--space-1));
+    border-radius: var(--radius-xs);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .sb-button:hover {
+      background: var(--bg-hover);
+      color: var(--fg);
+    }
+  }
+
+  .sb-item[data-tone="ok"],
+  .sb-live {
+    color: var(--accent-text);
+  }
+
+  .sb-item[data-tone="warn"] {
+    color: var(--warn);
+  }
+
+  .sb-item[data-tone="danger"],
+  .sb-save[data-state="failed"] {
+    color: var(--danger);
+  }
+
+  .sb-save[data-state="saving"] .ico {
+    animation: wb-breathe 1.2s var(--ease-in-out) infinite alternate;
+  }
+
+  .wb-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
+  }
+
+  /* ───────────── Boot progress and the moved notice ───────────── */
+
+  .wb-boot {
+    display: grid;
+    place-items: center;
+    padding: var(--space-4);
+    background-color: var(--bg-chrome);
+    background-image: var(--tex-paper-wash), radial-gradient(var(--tex-dot) 1px, transparent 1px);
+    background-size:
+      auto,
+      18px 18px;
+  }
+
+  .wb-boot-card {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-4);
+    width: min(340px, 100%);
+    padding: var(--space-6);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    transition:
+      opacity var(--dur-slow) var(--ease-out),
+      transform var(--dur-slow) var(--ease-out);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+
+  .wb-boot-mark {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    color: var(--fg);
+    animation: wb-spin 3.2s linear infinite;
+  }
+
+  .wb-boot-mark .ico {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wb-boot-card:has([data-state="failed"]) .wb-boot-mark {
+    animation: none;
+  }
+
+  .wb-boot-title {
+    margin: 0;
+    color: var(--fg);
+    font: var(--weight-semibold) var(--text-md) / 1.2 var(--font-mono);
+  }
+
+  .wb-boot-steps {
+    display: grid;
+    gap: var(--space-2_5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .wb-boot-steps li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2_5);
+    color: var(--fg-subtle);
+  }
+
+  .wb-boot-steps li[data-state="done"] {
+    color: var(--fg-muted);
+  }
+
+  .wb-boot-steps li[data-state="active"] {
     color: var(--fg);
     font-weight: var(--weight-semibold);
   }
 
-  .wb-switch[aria-pressed="true"] .ico {
+  .wb-boot-steps li[data-state="failed"] {
+    color: var(--danger);
+  }
+
+  .wb-boot-icon {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .wb-boot-icon .ico {
+    width: 15px;
+    height: 15px;
+  }
+
+  [data-state="done"] .wb-boot-icon {
     color: var(--accent-text);
   }
 
-  .wb-switch:focus-visible {
-    outline-offset: -4px;
-    border-radius: var(--radius-md);
-  }
-
-  .wb-switch-dot {
-    position: absolute;
-    top: 9px;
-    left: calc(50% + 10px);
-    width: 6px;
-    height: 6px;
+  .wb-boot-dot {
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: var(--dirty);
+    background: var(--line-strong);
   }
 
-  /* The `…` menu: workspace actions and the theme, over a scrim. */
-  .wb-menu {
-    position: relative;
-    display: block;
-  }
-
-  .wb-menu-dot {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    width: 7px;
-    height: 7px;
-    border: 1.5px solid var(--bg-chrome);
+  .wb-spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--line-strong);
+    border-top-color: var(--accent);
     border-radius: 50%;
-    background: var(--accent);
-    box-sizing: content-box;
+    animation: wb-spin 700ms linear infinite;
   }
 
-  .wb-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 30;
-    background: var(--scrim);
-    transition: opacity var(--dur-base) var(--ease-out);
-
-    @starting-style {
-      opacity: 0;
-    }
+  .wb-boot-error {
+    padding: 0;
   }
 
-  .wb-menu-panel {
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    z-index: 31;
+  .wb-notice {
+    z-index: 40;
     display: grid;
-    width: 240px;
-    padding: var(--space-1);
-    border-radius: var(--radius-lg);
-    background: var(--bg-elevated);
-    box-shadow: var(--shadow-pop);
-    transform-origin: top right;
-    transition:
-      opacity var(--dur-base) var(--ease-out),
-      transform var(--dur-base) var(--ease-out);
-
-    @starting-style {
-      opacity: 0;
-      transform: scale(0.96);
-    }
-  }
-
-  .wb-menu-panel .wb-menu-item {
-    display: flex;
-    align-items: center;
+    place-content: center;
+    justify-items: center;
     gap: var(--space-3);
-    min-height: 44px;
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-md);
-    color: var(--fg);
-    font-size: var(--text-md);
-    text-align: left;
-  }
-
-  .wb-menu-panel .wb-menu-item:active {
-    background: var(--bg-hover);
-  }
-
-  .wb-menu-panel .wb-menu-item .ico {
-    width: 18px;
-    height: 18px;
-    color: var(--fg-muted);
-  }
-
-  .wb-menu-badge {
-    min-width: 20px;
-    height: 20px;
-    margin-left: auto;
-    padding: 0 6px;
-    border-radius: 10px;
-    background: var(--accent);
-    color: var(--accent-fg);
-    font: var(--weight-semibold) 11px / 20px var(--font-ui);
+    padding: var(--space-4);
+    background: var(--scrim);
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
     text-align: center;
   }
 
-  .wb-menu-theme {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
-    color: var(--fg-muted);
-    font-size: var(--text-sm);
+  .wb-notice p {
+    max-width: 36ch;
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    color: var(--fg);
   }
 
-  .wb-menu-item + .wb-menu-theme {
-    margin-top: var(--space-1);
-    border-top: 1px solid var(--line);
-    padding-top: var(--space-2);
+  @keyframes wb-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
-  .wb-menu-theme > span {
-    margin-right: auto;
+  @keyframes wb-breathe {
+    from {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 0.35;
+    }
   }
 
-  .wb-menu-theme .theme-toggle {
-    padding: 3px;
+  @media (prefers-reduced-motion: reduce) {
+    .wb-spinner,
+    .wb-boot-mark,
+    .sb-save[data-state="saving"] .ico {
+      animation: none;
+    }
   }
 
-  .wb-menu-theme .theme-option {
-    width: 40px;
-    height: 36px;
+  /* ───────────── Narrow desktop ───────────── */
+
+  @media (max-width: 1180px) {
+    .wb-palette {
+      width: auto;
+    }
+
+    .wb-palette-text,
+    .wb-palette kbd {
+      display: none;
+    }
   }
 
-  .wb-menu-theme .theme-option .ico {
-    width: 18px;
-    height: 18px;
+  /* ───────────── Phone and small tablet ───────────── */
+
+  @media (max-width: 768px) {
+    body {
+      font-size: var(--text-md);
+    }
+
+    .wb-crumbs::before {
+      content: none;
+    }
+
+    .wb-status,
+    .wb-brand-word,
+    .wb-crumb-sep,
+    .wb-palette,
+    .wb-theme-desktop,
+    .wb-action {
+      display: none;
+    }
+
+    .wb-titlebar {
+      gap: var(--space-2);
+      height: calc(var(--titlebar-h-phone) + env(safe-area-inset-top, 0px));
+      min-height: calc(var(--titlebar-h-phone) + env(safe-area-inset-top, 0px));
+      padding: env(safe-area-inset-top, 0px) max(var(--space-2), env(safe-area-inset-right, 0px)) 0
+        max(var(--space-3), env(safe-area-inset-left, 0px));
+    }
+
+    .wb-titlebar .wb-title-bar-center {
+      display: none;
+    }
+
+    .wb-brand {
+      padding: 0;
+    }
+
+    .wb-brand-mark {
+      width: 32px;
+      height: 32px;
+    }
+
+    .wb-brand-mark .ico {
+      width: 28px;
+      height: 28px;
+    }
+
+    .wb-crumbs {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0;
+      line-height: 1.25;
+    }
+
+    .wb-crumb-project {
+      max-width: 100%;
+      font-size: var(--text-sm);
+    }
+
+    .wb-crumb-switch {
+      height: auto;
+      padding: 0;
+    }
+
+    .wb-preview .pane-header {
+      display: none;
+    }
+
+    .wb-run {
+      height: 32px;
+      margin-right: var(--space-1);
+    }
+
+    .wb-run-action {
+      width: 32px;
+    }
+
+    .wb-phone-button {
+      position: relative;
+      display: inline-grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-sm);
+      color: var(--fg-muted);
+      transition: background-color var(--dur-fast) var(--ease-out);
+    }
+
+    .wb-phone-button .ico {
+      width: 20px;
+      height: 20px;
+    }
+
+    .wb-phone-button:active,
+    .wb-phone-button[aria-expanded="true"] {
+      background: var(--bg-active);
+      color: var(--fg);
+    }
+
+    .wb-pane-switcher-icon .ico {
+      width: 21px;
+      height: 21px;
+    }
+
+    /* The `…` menu: workspace actions and the theme, over a scrim. */
+    .wb-menu {
+      position: relative;
+      display: block;
+    }
+
+    .wb-menu-dot {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 7px;
+      height: 7px;
+      border: 1.5px solid var(--bg-chrome);
+      border-radius: 50%;
+      background: var(--accent);
+      box-sizing: content-box;
+    }
+
+    .wb-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      background: var(--scrim);
+      transition: opacity var(--dur-base) var(--ease-out);
+
+      @starting-style {
+        opacity: 0;
+      }
+    }
+
+    .wb-menu-panel {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      z-index: 31;
+      display: grid;
+      width: 240px;
+      padding: var(--space-1);
+      border-radius: var(--radius-lg);
+      background: var(--bg-elevated);
+      box-shadow: var(--shadow-pop);
+      transform-origin: top right;
+      transition:
+        opacity var(--dur-base) var(--ease-out),
+        transform var(--dur-base) var(--ease-out);
+
+      @starting-style {
+        opacity: 0;
+        transform: scale(0.96);
+      }
+    }
+
+    .wb-menu-panel .wb-menu-item {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+      min-height: 44px;
+      padding: 0 var(--space-3);
+      border-radius: var(--radius-md);
+      color: var(--fg);
+      font-size: var(--text-md);
+      text-align: left;
+    }
+
+    .wb-menu-panel .wb-menu-item:active {
+      background: var(--bg-hover);
+    }
+
+    .wb-menu-panel .wb-menu-item .ico {
+      width: 18px;
+      height: 18px;
+      color: var(--fg-muted);
+    }
+
+    .wb-menu-badge {
+      min-width: 20px;
+      height: 20px;
+      margin-left: auto;
+      padding: 0 6px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font: var(--weight-semibold) 11px / 20px var(--font-ui);
+      text-align: center;
+    }
+
+    .wb-menu-theme {
+      display: flex;
+      align-items: center;
+      gap: var(--space-1);
+      padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+      color: var(--fg-muted);
+      font-size: var(--text-sm);
+    }
+
+    .wb-menu-item + .wb-menu-theme {
+      margin-top: var(--space-1);
+      border-top: 1px solid var(--line);
+      padding-top: var(--space-2);
+    }
+
+    .wb-menu-theme > span {
+      margin-right: auto;
+    }
+
+    .wb-menu-theme .theme-toggle {
+      padding: 3px;
+    }
+
+    .wb-menu-theme .theme-option {
+      width: 40px;
+      height: 36px;
+    }
+
+    .wb-menu-theme .theme-option .ico {
+      width: 18px;
+      height: 18px;
+    }
   }
 }

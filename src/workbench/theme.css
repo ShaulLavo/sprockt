@@ -34,7 +34,9 @@
     --wb-danger-fg: var(--danger-fg);
     --wb-info: var(--info);
 
-    --wb-bar-height: 2.25rem;
+    --wb-bar-height: var(--titlebar-h);
+    --wb-rail-width: var(--activity-w);
+    --wb-control-height: var(--control-h);
     --wb-tree-indent: 14px;
     --wb-tree-row-height: 26px;
     --wb-tree-guide: var(--wb-border);

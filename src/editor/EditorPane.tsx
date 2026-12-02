@@ -5,9 +5,9 @@ import { useSubscribable } from "@shaulavo/workbench";
 import type { Editor } from "@singapore-editor/dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import type { PaletteCommand } from "../search/commands";
-import { QuickOpen } from "../search/QuickOpen";
+import { ProjectPalette } from "../search/ProjectPalette";
 import { COMMAND, SPROCKT_HOTKEY, type Commands, type EditorHotkeyScope } from "../workspace/session/slots";
-import { SearchPanel } from "../search/SearchPanel";
+import { ProjectSearch } from "../search/ProjectSearch";
 import { AlertIcon, ChevronIcon } from "../search/icons";
 import { useWorkspace } from "../workspace/session";
 import { EDITOR_COPY } from "./copy";
@@ -279,7 +279,7 @@ export function EditorPane(props: { store: EditorStore; hotkeys: EditorHotkeySco
     <section ref={pane} className="pane editor-pane" aria-label={EDITOR_COPY.editor}>
       <div className={searchOpen ? "editor-shell has-search" : "editor-shell"}>
         {searchOpen ? (
-          <SearchPanel
+          <ProjectSearch
             files={workspace.files}
             focusRequest={store.searchFocus}
             onOpen={(path, location) => {
@@ -299,7 +299,7 @@ export function EditorPane(props: { store: EditorStore; hotkeys: EditorHotkeySco
           </div>
         </div>
       </div>
-      <QuickOpen
+      <ProjectPalette
         open={store.quickOpen}
         files={workspace.files}
         recent={recent}

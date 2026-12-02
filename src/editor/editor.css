@@ -1,7 +1,6 @@
-/* Editor pane, tabs and quick open. Colours are the design tokens in src/styles.css; the light-dark()
+/* Editor pane and tabs. Colours are the design tokens in src/styles.css; the light-dark()
    fallbacks are used only while the workbench has not loaded them. */
-.editor-pane,
-.quick-open-backdrop {
+.editor-pane {
   --ed-bg: var(--bg-editor, light-dark(#ffffff, #0a0d14));
   --ed-panel: var(--bg-panel, light-dark(#fafafa, #10141d));
   --ed-input: var(--bg-input, light-dark(#ffffff, #0d111a));
@@ -30,7 +29,7 @@
 }
 
 .editor-pane .ico,
-.quick-open .ico {
+.wb-palette-item-icon .ico {
   flex: none;
   width: 16px;
   height: 16px;
@@ -43,12 +42,29 @@
 
 /* ── Frame ── */
 .editor-pane > .editor-shell {
+  position: relative;
   grid-row: 1 / -1;
   display: flex;
   min-width: 0;
   min-height: 0;
   height: 100%;
   background: var(--ed-bg);
+}
+
+.editor-search-host {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: min(320px, 42%);
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--ed-line);
+}
+
+.editor-search-host > .wb-search-panel {
+  flex: 1;
+  min-height: 0;
 }
 
 .editor-main {
@@ -431,5 +447,12 @@
   }
   .editor-conflict-action {
     height: 32px;
+  }
+  .editor-search-host {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    width: auto;
+    border-right: 0;
   }
 }

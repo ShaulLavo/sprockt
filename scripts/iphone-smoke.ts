@@ -134,14 +134,14 @@ class WebDriver {
 const testId = (id: string) => `document.querySelector('[data-testid="${id}"]')`;
 const textOf = (id: string) => `${testId(id)}?.textContent`;
 
-async function showPhonePane(driver: WebDriver, slotId: "wb-slot-files" | "wb-slot-terminal"): Promise<void> {
+async function showPhonePane(driver: WebDriver, pane: "files" | "terminal"): Promise<void> {
   // A phone shows one pane at a time; virtualized trees and terminals need their pane visible.
-  await driver.click(`[data-testid="pane-switcher"] [aria-controls="${slotId}"]`);
+  await driver.click(`[data-testid="mobile-pane-${pane}"]`);
 }
 
 async function runInTerminal(driver: WebDriver, command: string): Promise<void> {
   await driver.until(`${textOf("terminal-state")} === "ready"`, "the shell");
-  await showPhonePane(driver, "wb-slot-terminal");
+  await showPhonePane(driver, "terminal");
   await driver.click(".wb-terminal-stage");
   // Keys typed before the terminal holds focus are lost, as on a real phone.
   await driver.until(
@@ -152,7 +152,7 @@ async function runInTerminal(driver: WebDriver, command: string): Promise<void> 
 }
 
 async function expectPhoneFile(driver: WebDriver, name: string, pattern: RegExp): Promise<void> {
-  await showPhonePane(driver, "wb-slot-files");
+  await showPhonePane(driver, "files");
   const row = `[data-testid="file-tree"] [data-wb-tree-row][data-path=${JSON.stringify(name)}]`;
   await driver.until(`document.querySelector(${JSON.stringify(row)})`, name);
   await driver.click(row);
@@ -193,7 +193,7 @@ function smokeSteps(driver: WebDriver, baseUrl: string) {
       name: "a file written in the shell survives a reload",
       run: async () => {
         await runInTerminal(driver, "echo kept-across-reload > proof.txt");
-        await showPhonePane(driver, "wb-slot-files");
+        await showPhonePane(driver, "files");
         await driver.until(`${textOf("file-tree")}?.includes("proof.txt")`, "proof.txt");
         await driver.until(`${textOf("save-state")} === "saved"`, "the save");
         await driver.script("globalThis.__sprocktBeforeReload = true; location.reload(); return true;");
