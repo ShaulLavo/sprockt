@@ -103,12 +103,22 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     setSlotState(slot, { status: "loaded", entries });
   }
 
+  async function awaitSlotSettled(slot: DirSlot, initial: Promise<void>): Promise<void> {
+    let current: Promise<void> | null = initial;
+    while (current) {
+      // oxlint-disable-next-line no-await-in-loop
+      await current;
+      if (disposed || !slot.inFlight || slot.inFlight === current) break;
+      current = slot.inFlight;
+    }
+  }
+
   async function loadDirectory(rawDir: string, loadOptions?: { readonly force?: boolean }): Promise<void> {
     if (disposed) return;
     const dir = normalizeTreePath(rawDir);
     const slot = ensureSlot(dir);
+    if (slot.inFlight && !loadOptions?.force) return awaitSlotSettled(slot, slot.inFlight);
     if (!loadOptions?.force && !slot.stale && slot.state.status === "loaded") return;
-    if (slot.inFlight && !loadOptions?.force) return slot.inFlight;
 
     if (slot.state.status === "idle" || slot.state.status === "error") {
       setSlotState(slot, { status: "loading" });
@@ -141,12 +151,8 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     }
     // Wait for any superseding reload to publish before resolving so callers
     // (such as workbench's stale-directory reload check) never observe the pre-reload snapshot.
-    while (slot.inFlight && slot.inFlight !== request) {
-      if (disposed) break;
-      const superseding = slot.inFlight;
-      // oxlint-disable-next-line no-await-in-loop
-      await superseding;
-      if (slot.inFlight === superseding) break;
+    if (!disposed && slot.inFlight && slot.inFlight !== request) {
+      await awaitSlotSettled(slot, slot.inFlight);
     }
   }
 

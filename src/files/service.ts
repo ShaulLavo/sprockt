@@ -54,11 +54,6 @@ export interface VersionedFile {
   readonly byteLength: number;
 }
 
-/** `written: false` means the file no longer held the expected text; `current` is what it holds. */
-export type WriteOutcome =
-  | { readonly written: true }
-  | { readonly written: false; readonly current: string | undefined };
-
 /** Result of an atomic version-checked durable write backed by Waffle `writeFileDurable`. */
 export type DurableWriteResult =
   | {
@@ -97,11 +92,6 @@ export interface FileService {
   exists(path: string): Promise<boolean>;
   /** Creates missing parent directories. */
   write(path: string, content: string | Uint8Array): Promise<void>;
-  /**
-   * Writes only when the file still holds `expected` (undefined: still does not exist), enforced
-   * atomically inside Waffle's `RootedFilesystem` via `ifVersion` / `exclusive` and `requireDir`.
-   */
-  writeIfUnchanged(path: string, content: string, expected: string | undefined): Promise<WriteOutcome>;
   /**
    * Atomically compares `expectedVersion` (or `exclusive: true` when undefined) and commits
    * durably through Waffle's `RootedFilesystem.writeFileDurable`. Surfaces `durable: false` with

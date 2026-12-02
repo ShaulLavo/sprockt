@@ -41,7 +41,6 @@ function makeHarness(overrides?: {
     size: async () => undefined,
     exists: overrides?.exists ?? (async () => false),
     write: async () => {},
-    writeIfUnchanged: async () => ({ written: true }),
     writeDurable: async () => ({ written: true, nextRevision: "1:1" as never, durable: true }),
     writeMany: async () => {},
     mkdir: async () => {},
@@ -353,6 +352,54 @@ describe("createWaffleFileSystemAdapter", () => {
     expect(after.entries.map((e) => e.name)).toEqual(["a.txt", "taken.txt"]);
 
     unsub();
+    handle.dispose();
+  });
+
+  test("a non-forced caller joining an in-flight reload waits for a superseding forced reload", async () => {
+    const firstReload = Promise.withResolvers<DirEntry[]>();
+    const secondReload = Promise.withResolvers<DirEntry[]>();
+    let reads = 0;
+    const harness = makeHarness({
+      readdir: async () => {
+        reads += 1;
+        if (reads === 1) return [{ name: "initial.txt", kind: "file" }];
+        if (reads === 2) return firstReload.promise;
+        return secondReload.promise;
+      },
+    });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-join-supersede",
+      files: harness.files,
+      store: harness.store,
+    });
+
+    await handle.adapter.lazy!.loadDirectory("");
+    const first = handle.adapter.lazy!.loadDirectory("", { force: true });
+    // Non-forced caller joins the in-flight reload.
+    const joined = handle.adapter.lazy!.loadDirectory("");
+    // Third caller supersedes the in-flight reload with a forced reload.
+    const forced = handle.adapter.lazy!.loadDirectory("", { force: true });
+
+    let joinedSettled = false;
+    const joinedDone = (async () => {
+      await joined;
+      joinedSettled = true;
+    })();
+
+    firstReload.resolve([{ name: "stale.txt", kind: "file" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(joinedSettled).toBe(false);
+
+    secondReload.resolve([{ name: "fresh.txt", kind: "file" }]);
+    await Promise.all([first, joinedDone, forced]);
+
+    expect(joinedSettled).toBe(true);
+    const snap = handle.adapter.lazy!.getDirectoryState("").getSnapshot() as Extract<
+      DirectoryLoadState,
+      { status: "loaded" }
+    >;
+    expect(snap.entries.map((entry) => entry.name)).toEqual(["fresh.txt"]);
     handle.dispose();
   });
 });

@@ -21,15 +21,28 @@ export async function hasOpenIndexedDbWorkspace(name: string): Promise<boolean> 
 export type WorkspaceInspectionResult =
   | { readonly status: "busy" }
   | { readonly status: "missing" }
+  | { readonly status: "unreadable"; readonly error?: unknown }
   | { readonly status: "idle"; readonly rawMeta: Uint8Array | undefined };
+
+export interface StorageDiscoveryDeps {
+  readonly openIdleWorkspace?: typeof openIdleWorkspace;
+  readonly deleteWorkspace?: typeof deleteWorkspace;
+  readonly forgetIdentity?: (name: string) => Promise<void>;
+  readonly hasBrowserStorage?: () => boolean;
+}
 
 export async function inspectIdleWorkspaceMeta(
   name: string,
   metaPath: string,
+  deps?: Pick<StorageDiscoveryDeps, "openIdleWorkspace">,
 ): Promise<WorkspaceInspectionResult> {
-  const idle = await openIdleWorkspace({ mode: "fast", name });
+  const openIdle = deps?.openIdleWorkspace ?? openIdleWorkspace;
+  const idle = await openIdle({ mode: "fast", name });
   if (idle === "busy") return { status: "busy" };
-  if (typeof idle !== "object" || idle.status !== "open") return { status: "missing" };
+  if (idle === "missing") return { status: "missing" };
+  if (typeof idle !== "object" || idle.status !== "open") {
+    return { status: "unreadable", error: typeof idle === "object" ? idle.error : undefined };
+  }
   try {
     const rawMeta = await idle.readFile(metaPath);
     return { status: "idle", rawMeta };
@@ -45,14 +58,22 @@ export async function inspectIdleWorkspaceMeta(
  */
 const FOREGROUND_DELETE_TIMEOUT_MS = 30_000;
 
-export async function deleteIdleWorkspaceStorage(name: string): Promise<"deleted" | "missing" | "busy"> {
-  if (!globalThis.indexedDB || !globalThis.navigator?.locks) return "missing";
-  const result = await deleteWorkspace(
+export async function deleteIdleWorkspaceStorage(
+  name: string,
+  deps?: Pick<StorageDiscoveryDeps, "deleteWorkspace" | "forgetIdentity" | "hasBrowserStorage">,
+): Promise<"deleted" | "missing" | "busy"> {
+  const available = deps?.hasBrowserStorage
+    ? deps.hasBrowserStorage()
+    : Boolean(globalThis.indexedDB && globalThis.navigator?.locks);
+  if (!available) return "missing";
+  const remove = deps?.deleteWorkspace ?? deleteWorkspace;
+  const forget = deps?.forgetIdentity ?? ((target: string) => browserIdentityStore().forget(target));
+  const result = await remove(
     { mode: "fast", name },
     {
       scope: "indexeddb",
       openTimeoutMs: FOREGROUND_DELETE_TIMEOUT_MS,
-      beforeDelete: () => browserIdentityStore().forget(name),
+      beforeDelete: () => forget(name),
     },
   );
   if (typeof result === "object") return result.settled;

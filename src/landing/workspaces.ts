@@ -117,6 +117,7 @@ export function listStoredWorkspaces(): Promise<StoredWorkspaceSummary[]> {
           const name = storageName(id);
           const outcome = await inspectIdleWorkspaceMeta(name, WORKSPACE_META_PATH);
           if (outcome.status === "missing") return undefined;
+          if (outcome.status === "unreadable") return unverifiedWorkspace(id, false);
           if (
             outcome.status === "idle" ||
             (confirmedMissingIds.has(id) && (await hasOpenIndexedDbWorkspace(name)))

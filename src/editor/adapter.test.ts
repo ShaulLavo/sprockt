@@ -6,6 +6,7 @@ import {
   loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
+  subscribeDocumentDraft,
 } from "@shaulavo/workbench/editor";
 import { createAnchorSelection, createSelectionSet } from "@singapore-editor/core";
 import type { FilesystemVersion } from "@waffle-os/runtime";
@@ -62,6 +63,7 @@ function makeWorkspace(initial: Record<string, string>) {
   const listeners = new Set<(change: FileChange) => void>();
   let nextWriteMode: "durable" | "checkpoint-fail" | "owner-lost" = "durable";
   let failReadFor: string | undefined;
+  let holdRead: (() => Promise<void>) | undefined;
   let holdWrite: Promise<void> | undefined;
 
   const files: EditorWorkspace["files"] = {
@@ -74,6 +76,11 @@ function makeWorkspace(initial: Record<string, string>) {
     async readVersioned(path) {
       if (failReadFor === path) throw new Error("Simulated read error");
       const item = disk.get(path);
+      if (holdRead) {
+        const wait = holdRead;
+        holdRead = undefined;
+        await wait();
+      }
       if (!item) return undefined;
       return {
         text: item.text,
@@ -122,8 +129,14 @@ function makeWorkspace(initial: Record<string, string>) {
     setFailReadFor(path: string | undefined) {
       failReadFor = path;
     },
+    setHoldRead(fn: (() => Promise<void>) | undefined) {
+      holdRead = fn;
+    },
     setHoldWrite(promise: Promise<void> | undefined) {
       holdWrite = promise;
+    },
+    emitChange(change: FileChange) {
+      for (const listener of listeners) listener(change);
     },
     setDisk(path: string, text: string) {
       disk.set(path, { text, version: nextVersion() });
@@ -417,6 +430,173 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
       expect(reopened?.buffer.materializeFullText()).toBe("disk-2");
       expect(isDraftEntryDirty(reopened!)).toBe(false);
     } finally {
+      editor.dispose();
+    }
+  });
+
+  test("stale revision reads never overwrite reopened saved drafts and read errors never mark drafts missing", async () => {
+    const ws = makeWorkspace({ "a.ts": "v1" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    const unsub = subscribeDocumentDraft(editor.documents, "a.ts", () => {});
+    try {
+      editor.setAutosave(false);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+
+      // Hold a sync read that captured v1, then close, reopen, and save v2 before releasing the stale read.
+      const releaseStaleRead = Promise.withResolvers<void>();
+      ws.setHoldRead(() => releaseStaleRead.promise);
+      ws.revision.set(ws.revision.getSnapshot() + 1);
+      await Promise.resolve();
+
+      editor.requestClose(["a.ts"]);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+      editDraft(editor, "a.ts", "v2");
+      expect(await persistDocumentDraft(editor.documents, "a.ts")).toEqual({ status: "saved" });
+      const savedRevision = getDocumentDraft(editor.documents, "a.ts")?.revision;
+
+      releaseStaleRead.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      const afterStale = getDocumentDraft(editor.documents, "a.ts");
+      expect(afterStale?.buffer.materializeFullText()).toBe("v2");
+      expect(afterStale?.revision).toBe(savedRevision);
+
+      // A transient read error preserves current draft state instead of marking it missing.
+      ws.setFailReadFor("a.ts");
+      ws.revision.set(ws.revision.getSnapshot() + 1);
+      await Promise.resolve();
+      await Promise.resolve();
+      const afterError = getDocumentDraft(editor.documents, "a.ts");
+      expect(afterError?.missing).toBe(false);
+      expect(afterError?.revision).toBe(savedRevision);
+    } finally {
+      unsub();
+      editor.dispose();
+    }
+  });
+
+  test("batched external renames a -> b -> c move the open tab and draft all the way to c", async () => {
+    const ws = makeWorkspace({ "a.ts": "hello" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    try {
+      editor.setAutosave(false);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+
+      ws.deleteDisk("a.ts");
+      ws.setDisk("c.ts", "hello");
+      ws.emitChange({
+        paths: ["a.ts", "b.ts", "c.ts"],
+        removed: [],
+        moves: [
+          { operation: 1, from: "a.ts", to: "b.ts" },
+          { operation: 2, from: "b.ts", to: "c.ts" },
+        ],
+        reset: false,
+      });
+
+      for (let i = 0; i < 20; i += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+      expect(editor.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["c.ts"]);
+      expect(editor.active.getSnapshot()).toBe("c.ts");
+      const moved = getDocumentDraft(editor.documents, "c.ts");
+      expect(moved).toBeDefined();
+      expect(moved?.missing).toBe(false);
+      expect(moved?.buffer.materializeFullText()).toBe("hello");
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  test("closing a tab after undoing an edit whose save is in flight prompts and saves the undone text", async () => {
+    const ws = makeWorkspace({ "a.ts": "a" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    const unsub = subscribeDocumentDraft(editor.documents, "a.ts", () => {});
+    try {
+      editor.setAutosave(false);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+      editDraft(editor, "a.ts", "ab");
+
+      const releaseFirstWrite = Promise.withResolvers<void>();
+      ws.setHoldWrite(releaseFirstWrite.promise);
+      const firstSave = persistDocumentDraft(editor.documents, "a.ts");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Undo back to the prior disk text while "ab" is still writing to disk.
+      getDocumentDraft(editor.documents, "a.ts")!.buffer.undo();
+      expect(getDocumentDraft(editor.documents, "a.ts")!.buffer.materializeFullText()).toBe("a");
+
+      editor.requestClose(["a.ts"]);
+      expect(editor.pendingClose.getSnapshot()?.paths).toEqual(["a.ts"]);
+      expect(editor.tabs.getSnapshot().map((tab) => tab.path)).toEqual(["a.ts"]);
+
+      ws.setHoldWrite(undefined);
+      releaseFirstWrite.resolve();
+      await firstSave;
+      expect(ws.disk.get("a.ts")?.text).toBe("ab");
+
+      await editor.resolvePendingClose("save");
+      expect(ws.disk.get("a.ts")?.text).toBe("a");
+      expect(editor.tabs.getSnapshot()).toEqual([]);
+    } finally {
+      unsub();
+      editor.dispose();
+    }
+  });
+
+  test("a queued autosave behind a move lock skips writing if autosave is disabled before the lock releases", async () => {
+    const ws = makeWorkspace({ "a.ts": "base", "other.ts": "other" });
+    let pendingTimer: (() => void) | undefined;
+    const editor = createSprocktEditor(ws, {
+      storage: memoryStorage(),
+      locks: undefined,
+      autosaveDelay: 100,
+      autosaveTimers: {
+        set(fn) {
+          pendingTimer = fn;
+          return 1 as unknown as ReturnType<typeof setTimeout>;
+        },
+        clear() {
+          pendingTimer = undefined;
+        },
+      },
+    });
+    const unsub = subscribeDocumentDraft(editor.documents, "a.ts", () => {});
+    try {
+      editor.setAutosave(true);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+      editDraft(editor, "a.ts", "edited");
+
+      const releaseMove = Promise.withResolvers<void>();
+      const moving = editor.moveWithLock("a.ts", "a.ts", async () => {
+        await releaseMove.promise;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Fire autosave while the move lock is held so persistDocumentDraft queues behind the lock.
+      expect(pendingTimer).toBeDefined();
+      pendingTimer?.();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Disable autosave before releasing the move lock.
+      editor.setAutosave(false);
+      releaseMove.resolve();
+      await moving;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(ws.disk.get("a.ts")?.text).toBe("base");
+    } finally {
+      unsub();
       editor.dispose();
     }
   });

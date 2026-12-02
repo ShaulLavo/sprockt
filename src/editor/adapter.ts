@@ -655,7 +655,7 @@ export function createSprocktEditor(
       },
       async save(path, canWrite) {
         if (!canWrite()) return;
-        await persistDocumentDraft(documents, path, { autosave: true });
+        await persistDocumentDraft(documents, path, { autosave: true, canWrite });
       },
     },
     enabled: () => autosaveOn.getSnapshot(),
@@ -746,8 +746,20 @@ export function createSprocktEditor(
 
   async function syncOneFromDisk(id: DocumentId): Promise<void> {
     if (disposed || isDetached(id)) return;
-    const disk = await workspace.files.readVersioned(id).catch(() => undefined);
+    const entryBefore = getDocumentDraft(documents, id);
+    if (!entryBefore) return;
+    const revisionBefore = entryBefore.revision;
+    let disk: Awaited<ReturnType<FileService["readVersioned"]>>;
+    try {
+      disk = await workspace.files.readVersioned(id);
+    } catch {
+      return;
+    }
     if (disposed) return;
+    const entryAfter = getDocumentDraft(documents, id);
+    if (entryAfter !== entryBefore || entryAfter.discarded || entryAfter.revision !== revisionBefore) {
+      return;
+    }
     const loaded: LoadedDocument | undefined = disk
       ? {
           text: disk.text,
@@ -796,9 +808,31 @@ export function createSprocktEditor(
     return true;
   }
 
+  let externalMoveQueue = Promise.resolve();
+  let pendingExternalMoves = 0;
+
+  function applyRemovedPaths(removed: readonly string[]): void {
+    if (disposed || removed.length === 0) return;
+    for (const id of getOpenDocumentDraftIds(documents)) {
+      if (isDetached(id)) continue;
+      if (removed.some((root) => isSameOrInside(id, root))) {
+        syncDocumentDraftFromDisk(documents, id, undefined);
+      }
+    }
+  }
+
   function applyExternalMove(from: string, to: string): void {
-    if (consumeHandledMove(from, to) || !hasPendingMoveTarget(from, to)) return;
-    void moveWithLock(from, to, async () => {}).catch(() => {});
+    if (consumeHandledMove(from, to)) return;
+    pendingExternalMoves += 1;
+    externalMoveQueue = externalMoveQueue.then(async () => {
+      try {
+        if (disposed || !hasPendingMoveTarget(from, to)) return undefined;
+        await moveWithLock(from, to, async () => {}).catch(() => {});
+        return undefined;
+      } finally {
+        pendingExternalMoves -= 1;
+      }
+    });
   }
 
   function applyFileChange(change: FileChange): void {
@@ -808,14 +842,17 @@ export function createSprocktEditor(
       lastOperation = move.operation;
       applyExternalMove(move.from, move.to);
     }
-    if (change.removed.length > 0) {
-      for (const id of getOpenDocumentDraftIds(documents)) {
-        if (isDetached(id)) continue;
-        if (change.removed.some((root) => isSameOrInside(id, root))) {
-          syncDocumentDraftFromDisk(documents, id, undefined);
-        }
-      }
+    if (pendingExternalMoves > 0) {
+      const removed = change.removed;
+      const shouldSync = change.moves.length > 0;
+      void externalMoveQueue.then(() => {
+        applyRemovedPaths(removed);
+        if (shouldSync) return syncFromDisk();
+        return undefined;
+      });
+      return;
     }
+    applyRemovedPaths(change.removed);
     if (change.moves.length > 0) void syncFromDisk();
   }
 

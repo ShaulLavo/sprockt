@@ -287,17 +287,23 @@ test("a change outside the project (node_modules, a guest's home) still has to b
 test("a write is skipped when the file changed since it was read", async () => {
   const ctx = createSetup();
   try {
+    await ctx.service.write("a.txt", "what I read");
+    const stale = await ctx.service.readVersioned("a.txt");
     await ctx.service.write("a.txt", "from the shell");
+    const current = await ctx.service.readVersioned("a.txt");
 
-    expect(await ctx.service.writeIfUnchanged("a.txt", "mine", "what I read")).toEqual({
+    expect(await ctx.service.writeDurable("a.txt", "mine", stale!.version)).toEqual({
       written: false,
-      current: "from the shell",
+      currentText: "from the shell",
+      currentRevision: current!.version,
     });
     expect(ctx.text("/workspace/a.txt")).toBe("from the shell");
 
-    expect(await ctx.service.writeIfUnchanged("a.txt", "mine", "from the shell")).toEqual({ written: true });
+    const updated = await ctx.service.writeDurable("a.txt", "mine", current!.version);
+    expect(updated.written).toBe(true);
     expect(ctx.text("/workspace/a.txt")).toBe("mine");
-    expect(await ctx.service.writeIfUnchanged("new.txt", "fresh", undefined)).toEqual({ written: true });
+    const created = await ctx.service.writeDurable("new.txt", "fresh", undefined);
+    expect(created.written).toBe(true);
   } finally {
     ctx.cleanup();
   }
@@ -308,21 +314,19 @@ test("a write expecting no file never replaces one that appeared after the check
   let raced = false;
   const racingFs = wrapRooted(waffle.filesystem, (rooted) => ({
     ...rooted,
-    async readFile(path, options) {
-      const snap = await rooted.readFile(path, options);
+    async writeFileDurable(path, content, options) {
       if (path === "new.txt" && !raced) {
         raced = true;
         waffle.writeRaw("/workspace/new.txt", "from the shell");
       }
-      return snap;
+      return rooted.writeFileDurable(path, content, options);
     },
   }));
   const service = createProjectFiles(racingFs, noWatch);
   try {
-    expect(await service.writeIfUnchanged("new.txt", "mine", undefined)).toEqual({
-      written: false,
-      current: "from the shell",
-    });
+    const outcome = await service.writeDurable("new.txt", "mine", undefined);
+    expect(outcome.written).toBe(false);
+    if (!outcome.written) expect(outcome.currentText).toBe("from the shell");
     expect(waffle.text("/workspace/new.txt")).toBe("from the shell");
   } finally {
     service.dispose();
@@ -350,14 +354,18 @@ test("of two overlapping conditional saves from two tabs, the second sees the fi
   const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
   const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
+    const initial = await first.readVersioned("shared.txt");
     const outcomes = await Promise.all([
-      first.writeIfUnchanged("shared.txt", "base\nfirst tab", "base\n"),
-      second.writeIfUnchanged("shared.txt", "base\nsecond tab", "base\n"),
+      first.writeDurable("shared.txt", "base\nfirst tab", initial!.version),
+      second.writeDurable("shared.txt", "base\nsecond tab", initial!.version),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
     const refused = outcomes.find((outcome) => !outcome.written);
-    expect(refused).toEqual({ written: false, current: waffle.text("/workspace/shared.txt") });
+    expect(refused?.written).toBe(false);
+    if (refused && !refused.written) {
+      expect(refused.currentText).toBe(waffle.text("/workspace/shared.txt"));
+    }
   } finally {
     first.dispose();
     second.dispose();
@@ -393,13 +401,14 @@ test("a save racing another tab's delete of its folder never brings the folder b
   const first = createProjectFiles(slowed(waffle.filesystem, 25), noWatch);
   const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
+    const initial = await first.readVersioned("src/file.txt");
     const [save] = await Promise.all([
-      first.writeIfUnchanged("src/file.txt", "new", "old"),
+      first.writeDurable("src/file.txt", "new", initial!.version),
       second.remove("src"),
     ]);
 
     expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
-    if (!save.written) expect(save.current).toBeUndefined();
+    if (!save.written) expect(save.currentText).toBeUndefined();
   } finally {
     first.dispose();
     second.dispose();
@@ -415,8 +424,9 @@ test("a save racing another tab's move of its folder lands in the moved folder o
   const first = createProjectFiles(slowed(waffle.filesystem, 25), noWatch);
   const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
+    const initial = await first.readVersioned("src/file.txt");
     const [save] = await Promise.all([
-      first.writeIfUnchanged("src/file.txt", "new", "old"),
+      first.writeDurable("src/file.txt", "new", initial!.version),
       second.move("src", "moved"),
     ]);
 
@@ -439,9 +449,10 @@ test("two saves of one file through a folder link and its target: one lands, one
   const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
   const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
+    const initial = await first.readVersioned("real/sub/file.txt");
     const outcomes = await Promise.all([
-      first.writeIfUnchanged("real/sub/file.txt", "through the folder", "base"),
-      second.writeIfUnchanged("alias/sub/file.txt", "through the link", "base"),
+      first.writeDurable("real/sub/file.txt", "through the folder", initial!.version),
+      second.writeDurable("alias/sub/file.txt", "through the link", initial!.version),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);

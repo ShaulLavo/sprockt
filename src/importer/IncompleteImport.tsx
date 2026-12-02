@@ -41,7 +41,7 @@ export function IncompleteImport(props: { id: string; onDeleted: () => void }) {
   async function remove(): Promise<void> {
     setError(undefined);
     // The one deletion every workspace goes through: it forgets the IDE's own records of the
-    // storage in the same step, under the storage's locks (workspace/storage-lifecycle.ts).
+    // storage in the same step, under the storage's locks (landing/storage-discovery.ts).
     const { deleteIdleWorkspaceStorage } = await import("../landing/storage-discovery");
     const result = await deleteIdleWorkspaceStorage(storageName(props.id)).catch(() => "failed");
     if (result === "deleted" || result === "missing") {

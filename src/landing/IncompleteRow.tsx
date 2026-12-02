@@ -24,6 +24,7 @@ const lightweightOpenIdle: OpenIdle = async (selection) => {
   const { inspectIdleWorkspaceMeta } = await import("./storage-discovery");
   const outcome = await inspectIdleWorkspaceMeta(selection.name, WORKSPACE_META_PATH);
   if (outcome.status === "busy" || outcome.status === "missing") return outcome.status;
+  if (outcome.status === "unreadable") return { status: "unreadable", error: outcome.error };
   const bytes = outcome.rawMeta;
   return {
     async readFile(path: string): Promise<Uint8Array | undefined> {

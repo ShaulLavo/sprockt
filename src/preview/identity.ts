@@ -9,7 +9,7 @@
 //   whatever else is equal.
 // - Every tab of a workspace reads the same nonce, so every tab derives the same names.
 // - The nonce lives exactly as long as the storage it was made for
-//   (workspace/storage-lifecycle.ts). It is claimed only by a tab that has the storage open,
+//   (landing/storage-discovery.ts). It is claimed only by a tab that has the storage open,
 //   and forgotten only by the one deletion every workspace goes through, in the same step and
 //   under the storage's locks, where no tab has the storage open or can open it. So a workspace
 //   created again under the same id can only claim a new nonce: it never gets the names where

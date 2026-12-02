@@ -25,7 +25,6 @@ import type {
   UploadItem,
   UploadResult,
   VersionedFile,
-  WriteOutcome,
 } from "./service";
 import { isHeavyPath, sortEntries, toProjectPath } from "./tree";
 import type { WatchUpdate } from "./watch";
@@ -447,37 +446,6 @@ export function createProjectFiles(
     await runRooted(() => rooted.writeFile(path, content, mutationOptions(plan.requireDir)), path);
   }
 
-  async function writeIfUnchangedImpl(
-    path: string,
-    content: string,
-    expected: string | undefined,
-  ): Promise<WriteOutcome> {
-    projectPath(path);
-    const rooted = await getRooted();
-    const stats = createStatCache(rooted, runRootedRead);
-    const plan = await preflightDestination(stats, path);
-    const current = await readVersionedRaw(rooted, path);
-    if (current?.text !== expected) return { written: false, current: current?.text };
-    const options =
-      expected !== undefined && current !== undefined
-        ? { ifVersion: current.version, ...mutationOptions(plan.requireDir) }
-        : { exclusive: true, ...mutationOptions(plan.requireDir) };
-    try {
-      await rooted.writeFile(path, content, options);
-      return { written: true };
-    } catch (error) {
-      remember(error);
-      if (
-        error instanceof RootedFilesystemError &&
-        (error.code === "conflict" || error.code === "exists" || error.code === "stale-dir")
-      ) {
-        const latest = await readVersionedRaw(rooted, path).catch(() => undefined);
-        return { written: false, current: latest?.text };
-      }
-      throw mapRootedError(error, path);
-    }
-  }
-
   async function writeDurable(
     path: string,
     content: string,
@@ -714,8 +682,6 @@ export function createProjectFiles(
       return stat !== undefined;
     },
     write: (path, content) => mutate(() => writeSingle(path, content), [path], "content"),
-    writeIfUnchanged: (path, content, expected) =>
-      mutate(() => writeIfUnchangedImpl(path, content, expected), [path], "content"),
     writeDurable,
     async writeMany(files) {
       const entries = Object.entries(files);

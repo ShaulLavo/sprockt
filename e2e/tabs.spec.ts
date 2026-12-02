@@ -186,10 +186,16 @@ test("a save that never reached storage survives the hosting tab closing, as a c
   await expect(second.getByTestId("editor-dirty")).toHaveCount(0);
 });
 
-const conditionalSave = (tab: Page, path: string, text: string, expected: string) =>
+const conditionalSave = (tab: Page, path: string, text: string, expectedVersion: string | undefined) =>
   tab.evaluate(
-    ([file, content, before]) => globalThis.sprockt!.workspace!.files.writeIfUnchanged(file, content, before),
-    [path, text, expected] as const,
+    ([file, content, version]) =>
+      globalThis.sprockt!.workspace!.files.writeDurable(file, content, version as never),
+    [path, text, expectedVersion] as const,
+  );
+const readVersion = (tab: Page, path: string) =>
+  tab.evaluate(
+    async (file) => (await globalThis.sprockt!.workspace!.files.readVersioned(file))?.version,
+    path,
   );
 const remove = (tab: Page, path: string) =>
   tab.evaluate((target) => globalThis.sprockt!.workspace!.files.remove(target), path);
@@ -198,14 +204,15 @@ const remove = (tab: Page, path: string) =>
 async function folderRace(page: Page, second: Page, round: number, how: "move" | "delete"): Promise<void> {
   const folder = `src-${how}-${round}`;
   await writeFile(page, `${folder}/file.txt`, "old\n");
+  const version = await readVersion(page, `${folder}/file.txt`);
   const [saved] = await Promise.all([
-    conditionalSave(page, `${folder}/file.txt`, "new\n", "old\n"),
+    conditionalSave(page, `${folder}/file.txt`, "new\n", version),
     how === "move" ? move(second, folder, `moved-${round}`) : remove(second, folder),
   ]);
   // The folder never comes back. The save either came first (and moved or went with the folder)
   // or found its folder gone and reports a conflict with a deleted file.
   expect(await fileText(page, `${folder}/file.txt`)).toBeUndefined();
-  if (!saved.written) expect(saved.current).toBeUndefined();
+  if (!saved.written) expect(saved.currentText).toBeUndefined();
   if (how === "move")
     expect(await fileText(page, `moved-${round}/file.txt`)).toBe(saved.written ? "new\n" : "old\n");
 }
@@ -232,9 +239,10 @@ async function makeAlias(page: Page): Promise<void> {
 /** Two tabs save one file at the same moment, one through the link and one through its target. */
 async function aliasedSaveRace(page: Page, second: Page, round: number): Promise<void> {
   await writeFile(page, `real/sub/file-${round}.txt`, "base\n");
+  const version = await readVersion(page, `real/sub/file-${round}.txt`);
   const outcomes = await Promise.all([
-    conditionalSave(page, `real/sub/file-${round}.txt`, "through the folder\n", "base\n"),
-    conditionalSave(second, `alias/sub/file-${round}.txt`, "through the link\n", "base\n"),
+    conditionalSave(page, `real/sub/file-${round}.txt`, "through the folder\n", version),
+    conditionalSave(second, `alias/sub/file-${round}.txt`, "through the link\n", version),
   ]);
   expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
 }
