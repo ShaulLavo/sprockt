@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { openIdleWorkspace } from "waffle";
+import { openIdleWorkspace } from "@waffle-os/runtime/workspaces";
 import { storageName } from "../workspace/paths";
 import { COPY, fill } from "./copy";
 import { readIncomplete, retryPath } from "./incomplete";

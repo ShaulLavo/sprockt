@@ -1,13 +1,19 @@
 // Cold-listing benchmark comparing Waffle kernel WalkTable pruning (`walkPrunedProjectPaths`)
 // against `MemFS.listFiles()` with and without a realistic node_modules tree.
 // Run with: bun scripts/bench-path-index.ts
-import { createFilesystemConnection, FilesystemClient, FilesystemService, MemoryBackend } from "waffle/fs";
-import { MemFS } from "waffle/fs/memory";
+import {
+  createFilesystemConnection,
+  FilesystemClient,
+  FilesystemService,
+  MemoryBackend,
+} from "@waffle-os/runtime/adapter/host";
 import { walkPrunedProjectPaths } from "../src/files/path-index";
 import { isHeavyPath } from "../src/files/tree";
 import { PROJECT_ROOT, projectRelative } from "../src/workspace/paths";
 
-function populate(fs: MemFS, options: { readonly withNodeModules: boolean }) {
+type MemFs = MemoryBackend["fs"];
+
+function populate(fs: MemFs, options: { readonly withNodeModules: boolean }) {
   fs.mkdirp(`${PROJECT_ROOT}/src`);
   for (let dir = 0; dir < 20; dir += 1) {
     const base = `${PROJECT_ROOT}/src/mod-${dir}`;
@@ -27,9 +33,8 @@ function populate(fs: MemFS, options: { readonly withNodeModules: boolean }) {
 }
 
 async function bench(label: string, withNodeModules: boolean): Promise<void> {
-  const fs = new MemFS();
-  populate(fs, { withNodeModules });
-  const backend = new MemoryBackend(fs);
+  const backend = new MemoryBackend();
+  populate(backend.fs, { withNodeModules });
   const service = new FilesystemService(backend);
   const pair = createFilesystemConnection();
   service.connect(pair.server);

@@ -15,8 +15,7 @@ import {
   type LanguageServerDefinitionTarget,
   type LanguageServerPlugin,
 } from "@singapore-editor/lsp/editor";
-import type { Runtime } from "waffle";
-import { startCommand } from "waffle/command";
+import type { Runtime } from "@waffle-os/runtime";
 
 export type GuestServer = {
   /** The absolute path the server program is installed at. */
@@ -58,11 +57,9 @@ export function connectLanguageServer(
 ): LspManagedTransport {
   const stderr = createStderrTail();
   const stdio = createStdioLspTransport({ stop: () => void command.kill() });
-  const command = startCommand(runtime, server.executable, {
-    filesystem: "runtime-root",
+  const command = runtime.spawn(server.executable, server.args, {
     programs: "guest",
     onLeaderExit: "stop",
-    args: server.args,
     cwd: server.rootPath,
     env: server.env,
     stdin: stdio.stdin,
@@ -129,9 +126,13 @@ export function createGuestLanguageServerPlugin(
     rootUri: pathToFileUri(server.rootPath),
     reconnect: { delaysMs: [250, 1000, 4000] },
     connectionProvider: pool.provider(`${name}:${server.rootPath}`),
-    // Document ids are absolute Waffle paths, mapped to URIs exactly.
+    // Document ids are project-relative paths (or NUL-prefixed detached drafts, which LSP skips).
     documentSync: {
-      uriForDocument: (snapshot) => (snapshot.documentId ? pathToFileUri(snapshot.documentId) : null),
+      uriForDocument: (snapshot) => {
+        const id = snapshot.documentId;
+        if (!id || id.startsWith("\0")) return null;
+        return pathToFileUri(id.startsWith("/") ? id : `${server.rootPath}/${id}`);
+      },
     },
     onConnected: host.onConnected,
   });

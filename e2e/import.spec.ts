@@ -704,10 +704,12 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
     await expect.poll(() => blocker.evaluate((state) => state.deleting)).toBe(true);
 
     // Submit without focusing the tab so its focus refresh cannot clear the rename form first.
+    // openIdleWorkspace uses non-blocking maintenance claims, so Rename refuses cleanly as busy
+    // while Delete holds the exclusive maintenance lock without recreating or modifying the DB.
     await renameTab.getByTestId("workspace-rename-save-deletedren").evaluate((button) => {
       (button as HTMLButtonElement).form?.requestSubmit();
     });
-    await expect.poll(pendingMaintenanceLocks).toBe(1);
+    await expect(renameTab.getByTestId("workspace-rename-input-deletedren")).toHaveCount(0);
 
     // Keep a shared maintenance holder alive so a stale discovery probe sees the name as busy.
     const releaseDiscoveryLock = await renameTab.evaluateHandle((name) => {
@@ -716,7 +718,7 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
       return holding.resolve;
     }, maintenanceLock);
     try {
-      await expect.poll(pendingMaintenanceLocks).toBe(2);
+      await expect.poll(pendingMaintenanceLocks).toBe(1);
       const activeTab = await context.newPage();
       await activeTab.goto("/w/discoverylive");
       await expectWorkspace(activeTab);
@@ -725,7 +727,6 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
       await blocker.evaluate((state) => state.database.close());
       await expect(activeBadge).toHaveCount(1);
       await expect(page.getByTestId("workspace-row-deletedren")).toHaveCount(0);
-      await expect(renameTab.getByTestId("workspace-row-deletedren")).toHaveCount(0);
 
       await activeTab.close();
       await expect
@@ -746,6 +747,15 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
       await releaseDiscoveryLock.evaluate((release) => release());
       await releaseDiscoveryLock.dispose();
     }
+    // Attempting Rename again after Delete finishes (without focusing renameTab first) must
+    // report missing and remove the stale row without recreating its IndexedDB database.
+    await renameTab.getByTestId("workspace-rename-deletedren").evaluate((button) => {
+      (button as HTMLButtonElement).click();
+    });
+    await renameTab.getByTestId("workspace-rename-save-deletedren").evaluate((button) => {
+      (button as HTMLButtonElement).form?.requestSubmit();
+    });
+    await expect(renameTab.getByTestId("workspace-row-deletedren")).toHaveCount(0);
   } finally {
     await blocker.evaluate((state) => state.database.close());
     await blocker.dispose();
@@ -775,42 +785,53 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
   await renameTab.close();
 });
 
+async function installShareWritePause(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const idbProto = Object.getPrototypeOf(indexedDB) as IDBFactory;
+    const subtleProto = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
+    const realOpen = idbProto.open;
+    const realDigest = subtleProto.digest;
+    let releasePause!: () => void;
+    const waitPause = new Promise<void>((resolve) => {
+      releasePause = resolve;
+    });
+    const host = globalThis as unknown as {
+      sprocktPausedShareDb?: string;
+      sprocktShareDigestPaused?: boolean;
+      sprocktReleaseShareLock?: () => void;
+    };
+    host.sprocktReleaseShareLock = releasePause;
+    let openedDb = "";
+    let armedDigest = true;
+    idbProto.open = function (this: IDBFactory, name: string, version?: number) {
+      if (armedDigest && version !== undefined && name.startsWith("sprockt-")) {
+        openedDb = name;
+      }
+      return version === undefined ? realOpen.call(this, name) : realOpen.call(this, name, version);
+    } as IDBFactory["open"];
+    subtleProto.digest = async function (
+      this: SubtleCrypto,
+      algorithm: AlgorithmIdentifier,
+      data: BufferSource,
+    ) {
+      if (armedDigest && openedDb) {
+        armedDigest = false;
+        host.sprocktPausedShareDb = openedDb;
+        host.sprocktShareDigestPaused = true;
+        await waitPause;
+      }
+      return realDigest.call(this, algorithm, data);
+    } as SubtleCrypto["digest"];
+  });
+}
+
 test("cancelling a share restore after IndexedDB opens still persists the incomplete marker for landing cleanup", async ({
   page,
 }) => {
   const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
-  await page.addInitScript(() => {
-    const lockManager = navigator.locks;
-    const realRequest = lockManager.request.bind(lockManager);
-    let releaseLock!: () => void;
-    const waitLock = new Promise<void>((resolve) => {
-      releaseLock = resolve;
-    });
-    const host = globalThis as unknown as {
-      sprocktPausedShareDb?: string;
-      sprocktReleaseShareLock?: () => void;
-    };
-    host.sprocktReleaseShareLock = releaseLock;
-    let armed = true;
-    lockManager.request = ((name: string, optionsOrCallback: unknown, maybeCallback?: unknown) => {
-      const hasOptions = typeof optionsOrCallback !== "function";
-      const callback = (hasOptions ? maybeCallback : optionsOrCallback) as (lock: Lock | null) => unknown;
-      if (armed && name.startsWith("bun-wasm:filesystem:indexeddb:sprockt-")) {
-        armed = false;
-        host.sprocktPausedShareDb = name.slice("bun-wasm:filesystem:indexeddb:".length);
-        return waitLock.then(() =>
-          hasOptions
-            ? realRequest(name, optionsOrCallback as LockOptions, callback)
-            : realRequest(name, callback),
-        );
-      }
-      return hasOptions
-        ? realRequest(name, optionsOrCallback as LockOptions, callback)
-        : realRequest(name, callback);
-    }) as typeof lockManager.request;
-  });
+  await installShareWritePause(page);
 
   await page.goto(`/s#${encoded.fragment}`);
   await expect
@@ -825,8 +846,8 @@ test("cancelling a share restore after IndexedDB opens still persists the incomp
   );
   const id = dbName.slice("sprockt-".length);
 
-  // Replace the share fragment to cancel the in-flight attempt right after IDB schema creation,
-  // then return to Sprockt BEFORE releasing the writer lock so landing initially sees it busy.
+  // Replace the share fragment to cancel the in-flight attempt right after IDB creation while the
+  // incomplete marker flush is paused, then return to Sprockt so landing initially sees it busy.
   await page.evaluate(() => {
     location.hash = "#share=not-a-real-link";
   });
@@ -837,7 +858,7 @@ test("cancelling a share restore after IndexedDB opens still persists the incomp
   await expect(row).toBeVisible();
   await expect(page.getByTestId(`workspace-live-${id}`)).toBeVisible();
 
-  // Release the paused writer lock while staying on the same landing page; once the writer flushes
+  // Release the paused writer while staying on the same landing page; once the writer flushes
   // the incomplete marker and closes, the landing page must refresh automatically to expose Delete.
   await page.evaluate(() => {
     (globalThis as unknown as { sprocktReleaseShareLock?: () => void }).sprocktReleaseShareLock?.();
@@ -853,11 +874,19 @@ test("cancelling a share restore after IndexedDB opens still persists the incomp
 
 async function recordExclusiveMaintenanceProbes(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const lockManager = navigator.locks;
-    const realRequest = lockManager.request.bind(lockManager);
+    const proto = Object.getPrototypeOf(navigator.locks) as LockManager & {
+      sprocktRealRequest?: LockManager["request"];
+    };
+    const realRequest = proto.sprocktRealRequest ?? proto.request;
+    proto.sprocktRealRequest = realRequest;
     const host = globalThis as unknown as { sprocktExclusiveProbes?: string[] };
     host.sprocktExclusiveProbes = [];
-    lockManager.request = ((name: string, optionsOrCallback: unknown, maybeCallback?: unknown) => {
+    proto.request = function (
+      this: LockManager,
+      name: string,
+      optionsOrCallback: unknown,
+      maybeCallback?: unknown,
+    ) {
       const hasOptions = typeof optionsOrCallback !== "function";
       const options = hasOptions ? (optionsOrCallback as LockOptions) : undefined;
       if (
@@ -867,8 +896,8 @@ async function recordExclusiveMaintenanceProbes(page: Page): Promise<void> {
         host.sprocktExclusiveProbes?.push(name);
       }
       const callback = (hasOptions ? maybeCallback : optionsOrCallback) as LockGrantedCallback<unknown>;
-      return hasOptions ? realRequest(name, options!, callback) : realRequest(name, callback);
-    }) as typeof lockManager.request;
+      return Reflect.apply(realRequest, this, hasOptions ? [name, options!, callback] : [name, callback]);
+    } as LockManager["request"];
   });
 }
 
@@ -904,7 +933,7 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
   await page.getByTestId("template-bun-sqlite").click();
   await expect(page.getByTestId("template-error")).toBeVisible();
   // Without reloading, the incomplete starter appears immediately with Retry and finishes cleanly
-  // without starting a competing exclusive landing probe before handoff to the workbench.
+  // with only its own writable claim (no competing landing discovery probe before handoff).
   const retryButton = page.getByTestId("incomplete-retry");
   await expect(retryButton).toBeVisible();
   await recordExclusiveMaintenanceProbes(page);
@@ -915,9 +944,11 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
   const retryProbes = await page.evaluate(
     () => (globalThis as unknown as { sprocktExclusiveProbes?: string[] }).sprocktExclusiveProbes ?? [],
   );
-  expect(retryProbes).not.toContain(`bun-wasm:filesystem:indexeddb-maintenance:sprockt-${retriedId}`);
+  expect(
+    retryProbes.filter((name) => name === `bun-wasm:filesystem:indexeddb-maintenance:sprockt-${retriedId}`),
+  ).toHaveLength(1);
 
-  // Launching a fresh starter template from landing must also hand off without an exclusive probe.
+  // Launching a fresh starter template from landing must also hand off with only its own claim.
   await page.goto("/");
   await expect(page.getByTestId("template-bun-sqlite")).toBeVisible();
   await recordExclusiveMaintenanceProbes(page);
@@ -927,7 +958,9 @@ test("a failed starter seed exposes Retry immediately on the landing page withou
   const launchProbes = await page.evaluate(
     () => (globalThis as unknown as { sprocktExclusiveProbes?: string[] }).sprocktExclusiveProbes ?? [],
   );
-  expect(launchProbes).not.toContain(`bun-wasm:filesystem:indexeddb-maintenance:sprockt-${freshId}`);
+  expect(
+    launchProbes.filter((name) => name === `bun-wasm:filesystem:indexeddb-maintenance:sprockt-${freshId}`),
+  ).toHaveLength(1);
 });
 
 test("a cancelled share restore settling during a failing starter Retry still refreshes on landing", async ({
@@ -936,36 +969,7 @@ test("a cancelled share restore settling during a failing starter Retry still re
   const encoded = await encodeShareFragment([{ path: "hello.txt", bytes: new TextEncoder().encode("hi\n") }]);
   if (!encoded.ok) throw new Error("the fixture fits in a link");
 
-  await page.addInitScript(() => {
-    const lockManager = navigator.locks;
-    const realRequest = lockManager.request.bind(lockManager);
-    let releaseLock!: () => void;
-    const waitLock = new Promise<void>((resolve) => {
-      releaseLock = resolve;
-    });
-    const host = globalThis as unknown as {
-      sprocktPausedShareDb?: string;
-      sprocktReleaseShareLock?: () => void;
-    };
-    host.sprocktReleaseShareLock = releaseLock;
-    let armed = true;
-    lockManager.request = ((name: string, optionsOrCallback: unknown, maybeCallback?: unknown) => {
-      const hasOptions = typeof optionsOrCallback !== "function";
-      const callback = (hasOptions ? maybeCallback : optionsOrCallback) as LockGrantedCallback<unknown>;
-      if (armed && name.startsWith("bun-wasm:filesystem:indexeddb:sprockt-")) {
-        armed = false;
-        host.sprocktPausedShareDb = name.slice("bun-wasm:filesystem:indexeddb:".length);
-        return waitLock.then(() =>
-          hasOptions
-            ? realRequest(name, optionsOrCallback as LockOptions, callback)
-            : realRequest(name, callback),
-        );
-      }
-      return hasOptions
-        ? realRequest(name, optionsOrCallback as LockOptions, callback)
-        : realRequest(name, callback);
-    }) as typeof lockManager.request;
-  });
+  await installShareWritePause(page);
 
   // 1. Cancel a share restore while its writer lock is paused and return to landing.
   await page.goto(`/s#${encoded.fragment}`);
@@ -1032,21 +1036,30 @@ test("a cancelled share restore settling during a failing starter Retry still re
   // then fail the starter Retry checkpoint so the visitor stays on landing without a reload.
   await page.evaluate(
     ({ shareDbName, starterDbName }) => {
-      const lockManager = navigator.locks;
-      const realRequest = lockManager.request.bind(lockManager);
+      const lockProto = Object.getPrototypeOf(navigator.locks) as LockManager & {
+        sprocktRealRequest?: LockManager["request"];
+      };
+      const realRequest = lockProto.sprocktRealRequest ?? lockProto.request;
+      lockProto.sprocktRealRequest = realRequest;
       const host = globalThis as unknown as { sprocktReleaseShareLock?: () => void };
       let armedLock = true;
       const waitShareSettled = async (): Promise<void> => {
         host.sprocktReleaseShareLock?.();
         // Taking the maintenance lock exclusively waits deterministically until the share writer
         // finishes flushing the incomplete marker, closes, and fires notifyWorkspaceWriterSettled().
-        await realRequest(
+        await realRequest.call(
+          navigator.locks,
           `bun-wasm:filesystem:indexeddb-maintenance:${shareDbName}`,
           { mode: "exclusive" },
           () => undefined,
         );
       };
-      lockManager.request = ((name: string, optionsOrCallback: unknown, maybeCallback?: unknown) => {
+      lockProto.request = function (
+        this: LockManager,
+        name: string,
+        optionsOrCallback: unknown,
+        maybeCallback?: unknown,
+      ) {
         const hasOptions = typeof optionsOrCallback !== "function";
         const callback = (hasOptions ? maybeCallback : optionsOrCallback) as LockGrantedCallback<unknown>;
         if (armedLock && name === `bun-wasm:filesystem:indexeddb:${starterDbName}`) {
@@ -1055,14 +1068,18 @@ test("a cancelled share restore settling during a failing starter Retry still re
             if (lock) await waitShareSettled();
             return callback(lock);
           };
-          return hasOptions
-            ? realRequest(name, optionsOrCallback as LockOptions, wrapped)
-            : realRequest(name, wrapped);
+          return Reflect.apply(
+            realRequest,
+            this,
+            hasOptions ? [name, optionsOrCallback as LockOptions, wrapped] : [name, wrapped],
+          );
         }
-        return hasOptions
-          ? realRequest(name, optionsOrCallback as LockOptions, callback)
-          : realRequest(name, callback);
-      }) as typeof lockManager.request;
+        return Reflect.apply(
+          realRequest,
+          this,
+          hasOptions ? [name, optionsOrCallback as LockOptions, callback] : [name, callback],
+        );
+      } as LockManager["request"];
 
       const realPut = IDBObjectStore.prototype.put;
       let armedFail = true;

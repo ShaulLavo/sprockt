@@ -2,7 +2,6 @@
 // guests are the pinned files that scripts/fetch-guests.ts stages under /guests.
 import bunWorker from "bun-wasm/worker?worker&url";
 import bunNotificationWorker from "bun-wasm/notification-worker?worker&url";
-import filesystemWorker from "waffle/browser/fs-worker?worker&url";
 import shellWorker from "../../node_modules/bash-web/src/runtime/worker.ts?worker&url";
 import programWorker from "../../node_modules/bun-wasm/web/src/preview1-worker.ts?worker&url";
 import { guestEntries, guestPath, type GuestName } from "./guests";
@@ -15,7 +14,6 @@ function guestFile(name: GuestName) {
 }
 
 export const runtimeAssets = {
-  filesystemWorker: absolute(filesystemWorker),
   programWorker: absolute(programWorker),
   bunWorker: absolute(bunWorker),
   bunNotificationWorker: absolute(bunNotificationWorker),

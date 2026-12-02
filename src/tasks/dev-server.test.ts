@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { SessionOptions } from "bash-web/session";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import { createTerminalStore, type ManagedBrowserSession } from "../terminal/store";
 import { FakeChannels, FakeLocks } from "../workspace/coordinator-fakes";
 import { createDevServer, type DevServer, type DevServerHost } from "./dev-server";

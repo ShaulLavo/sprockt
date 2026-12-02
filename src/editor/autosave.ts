@@ -1,30 +1,23 @@
 // Autosave: unsaved edits are saved about a second after the last keystroke, and at once when the
 // page is hidden, the editor loses focus or another file is shown. A phone with no keyboard has no
 // Ctrl+S, so without this an edit would never reach the disk or the preview.
-//
-// Autosave only ever calls `BufferSet.save`, the same path Ctrl+S takes: saves of one file stay in
-// order, a moved file's save waits for its lock, and a file that changed on disk turns into a
-// conflict instead of being overwritten. A buffer that already has a conflict, whose file was
-// deleted, or that was pushed aside by a move is left alone: those wait for the person to choose.
-
-import type { Subscribable } from "@shaulavo/workbench/core";
 
 /** How long after the last edit autosave waits, in milliseconds. */
 export const AUTOSAVE_DELAY = 1000;
 
-/** What autosave reads of a buffer to decide whether it may write it. */
-export interface AutosaveBuffer {
+/** What autosave reads of a draft to decide whether it may write it. */
+export interface AutosaveEntry {
   readonly path: string;
-  readonly dirty: Subscribable<boolean>;
-  readonly conflict: Subscribable<unknown>;
-  readonly missing: Subscribable<boolean>;
+  readonly dirty: boolean;
+  readonly conflict: boolean;
+  readonly missing: boolean;
 }
 
 export interface AutosaveBuffers {
   paths(): readonly string[];
-  get(path: string): AutosaveBuffer | undefined;
-  /** `when` is asked right before the write starts; false: nothing is written. */
-  save(path: string, options: { when(buffer: AutosaveBuffer): boolean }): Promise<void>;
+  get(path: string): AutosaveEntry | undefined;
+  /** Runs the autosave for `path`; `canWrite` is re-checked right before committing. */
+  save(path: string, canWrite: () => boolean): Promise<void>;
 }
 
 export interface AutosaveTimers {
@@ -42,14 +35,14 @@ export interface AutosaveOptions {
   isDetached(path: string): boolean;
   readonly delay?: number;
   readonly timers?: AutosaveTimers;
-  /** A save that threw (storage refused it). The buffer stays unsaved. */
+  /** A save that threw (storage refused it). The draft stays unsaved. */
   onError?(error: unknown): void;
 }
 
 export interface Autosave {
   /** An edit was made: the idle wait starts again. */
   edited(): void;
-  /** Saves every buffer autosave may write, now. Resolves when those saves have settled. */
+  /** Saves every draft autosave may write, now. Resolves when those saves have settled. */
   flush(): Promise<void>;
   dispose(): void;
 }
@@ -63,11 +56,9 @@ const browserTimers: AutosaveTimers = {
  * Unsaved, with no conflict waiting for the person and a file to write to. A deleted file is not
  * written again behind the person's back: they save it on purpose if they want it back.
  */
-export function autosavable(buffer: AutosaveBuffer, isDetached: (path: string) => boolean): boolean {
-  if (!buffer.dirty.getSnapshot()) return false;
-  if (buffer.conflict.getSnapshot() !== undefined) return false;
-  if (buffer.missing.getSnapshot()) return false;
-  return !isDetached(buffer.path);
+export function autosavable(entry: AutosaveEntry, isDetached: (path: string) => boolean): boolean {
+  if (!entry.dirty || entry.conflict || entry.missing) return false;
+  return !isDetached(entry.path);
 }
 
 export function createAutosave(options: AutosaveOptions): Autosave {
@@ -84,61 +75,55 @@ export function createAutosave(options: AutosaveOptions): Autosave {
 
   const allowed = () => !disposed && options.enabled() && options.writable();
 
-  /**
-   * Asked again right before each write starts, after earlier saves of the file and any move lock:
-   * the file may have been deleted, or the text written, while the save waited.
-   */
-  const stillWanted = (buffer: AutosaveBuffer) => allowed() && autosavable(buffer, options.isDetached);
+  const stillWanted = (path: string) => {
+    if (!allowed()) return false;
+    const entry = options.buffers.get(path);
+    return entry !== undefined && autosavable(entry, options.isDetached);
+  };
 
-  function savable(): AutosaveBuffer[] {
-    return options.buffers.paths().flatMap((path) => {
-      const buffer = options.buffers.get(path);
-      return buffer !== undefined && autosavable(buffer, options.isDetached) ? [buffer] : [];
+  function savablePaths(): string[] {
+    return options.buffers.paths().filter((path) => {
+      const entry = options.buffers.get(path);
+      return entry !== undefined && autosavable(entry, options.isDetached);
     });
   }
 
-  /** Per buffer: the autosave running now, and whether another was asked for meanwhile. */
   interface Running {
     again: boolean;
     done: Promise<void>;
   }
-  const running = new Map<AutosaveBuffer, Running>();
+  const running = new Map<string, Running>();
 
-  async function saveWhileWanted(buffer: AutosaveBuffer, state: Running): Promise<void> {
+  async function saveWhileWanted(path: string, state: Running): Promise<void> {
     try {
       do {
         state.again = false;
-        // oxlint-disable-next-line no-await-in-loop -- one save of a buffer at a time, by design
+        // oxlint-disable-next-line no-await-in-loop -- one autosave per document at a time
         await options.buffers
-          .save(buffer.path, { when: stillWanted })
+          .save(path, () => stillWanted(path))
           .catch((error: unknown) => options.onError?.(error));
       } while (state.again && allowed());
     } finally {
-      // No await between the last check of `again` and this: a request is never dropped.
-      running.delete(buffer);
+      running.delete(path);
     }
   }
 
-  /**
-   * At most one autosave per buffer is queued: asking while one runs asks for one more after it,
-   * however often it is asked, and that one writes only if an unsaved edit is still there.
-   */
-  function autosave(buffer: AutosaveBuffer): Promise<void> {
-    const current = running.get(buffer);
+  function runForPath(path: string): Promise<void> {
+    const current = running.get(path);
     if (current) {
       current.again = true;
       return current.done;
     }
     const state: Running = { again: false, done: Promise.resolve() };
-    running.set(buffer, state);
-    state.done = saveWhileWanted(buffer, state);
+    running.set(path, state);
+    state.done = saveWhileWanted(path, state);
     return state.done;
   }
 
   async function flush(): Promise<void> {
     cancel();
     if (!allowed()) return;
-    await Promise.all(savable().map(autosave));
+    await Promise.all(savablePaths().map(runForPath));
   }
 
   return {

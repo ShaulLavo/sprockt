@@ -165,12 +165,12 @@ test("a shell edit reloads a clean buffer and puts a conflict on a dirty one", a
   await caretToEnd(page);
   await page.keyboard.type("unsaved");
   await runInTerminal(page, "echo from-outside > mine.txt");
-  await expect(page.getByTestId("editor-conflict")).toBeVisible();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await tab(page, "mine.txt").click();
   await expect.poll(() => editorText(page)).toBe("base\nunsaved");
 
-  await page.getByRole("button", { name: "Reload from disk" }).click();
-  await expect(page.getByTestId("editor-conflict")).toHaveCount(0);
+  await page.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toHaveCount(0);
   await expect.poll(() => editorText(page)).toBe("from-outside\n");
   await expect(tab(page, "mine.txt")).not.toHaveAttribute("data-dirty", "true");
 });

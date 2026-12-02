@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   createDerivedSubscribable,
   createSubscribable,
+  isCoarsePointerViewport,
   type GlobalPaneGeometry,
   type Subscribable,
 } from "@shaulavo/workbench/core";
@@ -18,9 +19,8 @@ import {
 } from "@shaulavo/workbench";
 import { installWorkspaceFixture } from "../diagnostics/playwright-fixture";
 import { navigate } from "../routing/router";
-import { EditorPane } from "../editor/EditorPane";
-import { shouldAutoFocusEditor } from "../editor/focus-policy";
-import { createEditorStore, type EditorStore } from "../editor/store";
+import { createSprocktEditor, type SprocktEditor as SprocktEditorController } from "../editor/adapter";
+import { SprocktEditor } from "../editor/SprocktEditor";
 import { Explorer } from "../explorer/Explorer";
 import { PreviewPane } from "../preview/pane/PreviewPane";
 import { workspaceIsOpenElsewhere, type BootStage } from "../runtime/boot";
@@ -87,8 +87,8 @@ function createFrame(workspaceId: string): FrameState {
 
 /** What one open workspace's panes own: created when they mount, disposed when they unmount. */
 interface PaneScope {
-  readonly editor: EditorStore;
-  readonly explorerStore: EditorStore;
+  readonly editor: SprocktEditorController;
+  readonly explorerStore: SprocktEditorController;
   readonly hotkeys: SprocktHotkeys;
   readonly tabs: Subscribable<number>;
   toggleTerminalCollapsed(): void;
@@ -113,7 +113,7 @@ function focusTerminalOrPane(session: WorkspaceSession, pane: PhonePane): void {
 
 function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   const cleanups: (() => void)[] = [];
-  const editor = createEditorStore(session);
+  const editor = createSprocktEditor(session);
   cleanups.push(() => editor.dispose());
   cleanups.push(
     session.terminals.onRevealRequest(() => {
@@ -132,7 +132,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   const showCode = () => {
     if (isPhoneViewport()) frame.layout.setActivePane("code");
   };
-  const explorerStore: EditorStore = {
+  const explorerStore: SprocktEditorController = {
     ...editor,
     open(path, options) {
       editor.open(path, options);
@@ -293,7 +293,7 @@ function PanesBody(props: {
   );
   const editorNode = (
     <PaneSlot name="code" surface="wb-editor">
-      <EditorPane store={panes.editor} hotkeys={panes.hotkeys} />
+      <SprocktEditor editor={panes.editor} hotkeys={panes.hotkeys} />
     </PaneSlot>
   );
   const previewNode = (
@@ -310,7 +310,10 @@ function PanesBody(props: {
         shown={phone ? activePane === "terminal" : effectiveTerminalState !== "hidden"}
         onToggleCollapsed={panes.toggleTerminalCollapsed}
         onOpenFile={(path, location) =>
-          panes.explorerStore.open(path, { ...location, focus: shouldAutoFocusEditor() })
+          panes.explorerStore.open(path, {
+            ...location,
+            focus: !phone && !isCoarsePointerViewport(),
+          })
         }
       />
     </PaneSlot>

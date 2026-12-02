@@ -1,16 +1,11 @@
 {
-  "bunWasm": "05e0504222334d23e8cbf02ad9508de95b731537",
-  "bashWeb": "0.0.114",
+  "bunWasm": "30c899e1707183feb0b5cd8eecd0af18aea66834",
+  "bashWeb": "0.0.115",
   "guests": {
     "bun-browser.wasm": {
       "source": "https://bun-artifacts.shaulavo.dev/62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307/bun.wasm.gz",
       "sha256": "62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307",
       "bytes": 12832502
-    },
-    "shell-engine.wasm": {
-      "source": "https://bun-artifacts.shaulavo.dev/43f6a188756f1d8121eebcb9447136e814d98a6b0f796232f782fe1dee5aae96/shell-engine.wasm.gz",
-      "sha256": "43f6a188756f1d8121eebcb9447136e814d98a6b0f796232f782fe1dee5aae96",
-      "bytes": 2309643
     },
     "tsrs-lsp.wasm": {
       "source": "https://github.com/ShaulLavo/tsrs/releases/download/wasi-lsp-v0.1.1/tsrs-lsp.wasm",

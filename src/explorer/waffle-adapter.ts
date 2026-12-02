@@ -16,7 +16,7 @@ import {
   parentOf,
   topLevelPaths,
 } from "@shaulavo/workbench/tree/model";
-import type { EditorStore } from "../editor/store";
+import type { SprocktEditor } from "../editor/adapter";
 import { DestinationExistsError } from "../files/errors";
 import { rebase } from "../files/paths";
 import type { DirEntry, FileService } from "../files/service";
@@ -27,12 +27,13 @@ interface DirSlot {
   readonly subscribable: Subscribable<DirectoryLoadState>;
   inFlight: Promise<void> | null;
   generation: number;
+  stale: boolean;
 }
 
 export interface WaffleAdapterOptions {
   readonly workspaceId: string;
   readonly files: FileService;
-  readonly store: EditorStore;
+  readonly store: SprocktEditor;
   readonly onDirectoryListed?: (dirPath: string, entries: readonly DirEntry[]) => void;
   readonly onPathsMoved?: (moves: readonly { readonly from: string; readonly to: string }[]) => void;
 }
@@ -67,6 +68,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       listeners,
       inFlight: null,
       generation: 0,
+      stale: false,
       subscribable: {
         getSnapshot: () => slot.state,
         subscribe(listener) {
@@ -89,6 +91,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
   function invalidateSlot(slot: DirSlot): void {
     slot.generation += 1;
     slot.inFlight = null;
+    slot.stale = true;
     if (slot.state.status === "loading") setSlotState(slot, { status: "idle" });
   }
 
@@ -96,6 +99,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     const dir = normalizeTreePath(rawDir);
     const slot = ensureSlot(dir);
     invalidateSlot(slot);
+    slot.stale = false;
     setSlotState(slot, { status: "loaded", entries });
   }
 
@@ -103,7 +107,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     if (disposed) return;
     const dir = normalizeTreePath(rawDir);
     const slot = ensureSlot(dir);
-    if (!loadOptions?.force && slot.state.status === "loaded") return;
+    if (!loadOptions?.force && !slot.stale && slot.state.status === "loaded") return;
     if (slot.inFlight && !loadOptions?.force) return slot.inFlight;
 
     if (slot.state.status === "idle" || slot.state.status === "error") {
@@ -116,6 +120,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
         const raw = await files.readdir(dir);
         if (disposed || slot.generation !== gen) return;
         const list = raw ?? [];
+        slot.stale = false;
         setSlotState(slot, { status: "loaded", entries: list });
         onDirectoryListed?.(dir, list);
       } catch (error) {
@@ -133,6 +138,15 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       await request;
     } finally {
       if (slot.inFlight === request) slot.inFlight = null;
+    }
+    // Wait for any superseding reload to publish before resolving so callers
+    // (such as workbench's stale-directory reload check) never observe the pre-reload snapshot.
+    while (slot.inFlight && slot.inFlight !== request) {
+      if (disposed) break;
+      const superseding = slot.inFlight;
+      // oxlint-disable-next-line no-await-in-loop
+      await superseding;
+      if (slot.inFlight === superseding) break;
     }
   }
 
@@ -194,15 +208,8 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
   async function moveOne(rawFrom: string, rawTo: string): Promise<void> {
     const from = normalizeTreePath(rawFrom);
     const to = normalizeTreePath(rawTo);
-    const lock = await store.lockPaths([from, to]);
-    let moved = false;
-    try {
-      await files.move(from, to);
-      moved = true;
-    } finally {
-      lock.release(moved);
-      if (moved) onPathsMoved?.([{ from, to }]);
-    }
+    await store.moveWithLock(from, to, () => files.move(from, to));
+    onPathsMoved?.([{ from, to }]);
   }
 
   async function runMoveBatch(

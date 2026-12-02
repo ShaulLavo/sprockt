@@ -31,7 +31,7 @@ import { PhoneShowcase } from "./PhoneShowcase";
 import {
   hasWorkspaceHints,
   listStoredWorkspaces,
-  saveWorkspaceHint,
+  seedStoredWorkspace,
   type StoredWorkspaceSummary,
 } from "./workspaces";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -212,7 +212,7 @@ export function Landing() {
 
   useEffect(() => {
     function refreshOnVisible(): void {
-      if (document.visibilityState === "visible") void refreshWorkspaces();
+      if (document.visibilityState === "visible" && !launching.current) void refreshWorkspaces();
     }
     function closeMenuOnEscape(event: KeyboardEvent): void {
       if (event.key === "Escape") setMenuOpen(false);
@@ -250,9 +250,7 @@ export function Landing() {
     setCreatingTemplate(templateId);
     setCreateError(undefined);
     try {
-      const { seedWorkspace } = await import("../templates/seed");
-      const { id, meta } = await seedWorkspace(templateId);
-      saveWorkspaceHint(id, meta);
+      const { id } = await seedStoredWorkspace(templateId);
       navigate({ kind: "workspace", id });
     } catch (error) {
       launching.current = false;

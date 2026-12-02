@@ -4,8 +4,8 @@
 // filesystem worker with zero symlink traversal, caches results only while a recursive watch
 // session is actively open, and discards any in-flight crawl that straddles watch loss or mutation.
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import type { Runtime } from "waffle";
-import { FilesystemClient } from "waffle/fs/client";
+import type { Runtime } from "@waffle-os/runtime";
+import { FilesystemClient } from "@waffle-os/runtime/adapter/host";
 import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import { isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";

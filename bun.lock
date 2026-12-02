@@ -9,24 +9,25 @@
         "@fontsource-variable/jetbrains-mono": "5.3.0",
         "@fontsource-variable/schibsted-grotesk": "5.3.0",
         "@shaulavo/hotkeys": "0.1.0",
-        "@shaulavo/workbench": "0.1.27",
-        "@singapore-editor/core": "0.2.17",
-        "@singapore-editor/dom": "0.2.17",
-        "@singapore-editor/find": "0.2.17",
-        "@singapore-editor/gutters": "0.2.17",
-        "@singapore-editor/highlighting": "0.2.21",
-        "@singapore-editor/lsp": "0.2.15",
-        "@singapore-editor/plugin-ui": "0.2.17",
-        "@singapore-editor/react": "0.2.17",
-        "@waffle-os/relay": "0.0.159",
-        "bash-web": "0.0.114",
-        "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#05e0504222334d23e8cbf02ad9508de95b731537",
+        "@shaulavo/workbench": "0.1.29",
+        "@singapore-editor/core": "0.2.19",
+        "@singapore-editor/dom": "0.2.20",
+        "@singapore-editor/find": "0.2.20",
+        "@singapore-editor/gutters": "0.2.20",
+        "@singapore-editor/highlighting": "0.2.25",
+        "@singapore-editor/lsp": "0.2.18",
+        "@singapore-editor/plugin-ui": "0.2.20",
+        "@singapore-editor/react": "0.2.20",
+        "@waffle-os/relay": "0.0.168",
+        "@waffle-os/runtime": "0.0.168",
+        "bash-web": "0.0.115",
+        "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#30c899e1707183feb0b5cd8eecd0af18aea66834",
         "ghostty-webgpu": "0.3.37",
         "react": "19.3.1",
         "react-dom": "19.3.1",
-        "waffle": "npm:@waffle-os/runtime@0.0.159",
-        "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
-        "waffle-git": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-git-0.0.23.tgz",
+        "waffle": "npm:@waffle-os/runtime@0.0.168",
+        "waffle-base": "npm:@waffle-os/base@0.0.25",
+        "waffle-git": "npm:@waffle-os/git@0.0.25",
       },
       "devDependencies": {
         "@playwright/test": "1.64.1",
@@ -204,6 +205,8 @@
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2" } }, "sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw=="],
 
+    "@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
+
     "@oxc-project/types": ["@oxc-project/types@0.156.0", "", {}, "sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw=="],
 
     "@oxfmt/binding-android-arm-eabi": ["@oxfmt/binding-android-arm-eabi@0.70.0", "", { "os": "android", "cpu": "arm" }, "sha512-Xd7YO4/T2axEj6FTLcj4Why3mTBqFMg+x24xtorT4Lb2+1g82090GH0a/4U1m0pABGYiix2bq1pqkYrmV3f0Sw=="],
@@ -326,11 +329,11 @@
 
     "@shaulavo/hotkeys": ["@shaulavo/hotkeys@0.1.0", "", { "peerDependencies": { "react": ">=19.2.0", "react-dom": ">=19.2.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-sBIjy/8bSsz+bIloaYr6bMHBzynt3hf3MKdyf9qObEmCEHOu8bftccBJfi2yEq9i9PC4UHdutYVgaYCe0R9NAw=="],
 
-    "@shaulavo/tree-sitter-scope-compat": ["@shaulavo/tree-sitter-scope-compat@github:ShaulLavo/tree-sitter-x#97d4925", { "peerDependencies": { "@shaulavo/web-tree-sitter-x": ">=0.28.0" } }, "ShaulLavo-tree-sitter-x-97d4925", "sha512-RsHbfNYTmHyjNAPELHOTqiaTkVjhM/DpFpGSfDINDAUPE2nOqcnVN7HBSj/6w48kCdQsRtDEc7IVhkyg/S+JiQ=="],
+    "@shaulavo/tree-sitter-scope-compat": ["@shaulavo/tree-sitter-scope-compat@github:ShaulLavo/tree-sitter-x#70ad700", { "peerDependencies": { "@shaulavo/web-tree-sitter-x": ">=0.28.0" } }, "ShaulLavo-tree-sitter-x-70ad700", "sha512-iS14OjiNLPi9NcazajszJxJLDfvjwCaTqtlC90VMCunvuC7lEJur4J6XOHba8yyDNpMwfZBP2pwtUyiiRwlwhA=="],
 
     "@shaulavo/web-tree-sitter-x": ["@shaulavo/web-tree-sitter-x@0.28.6", "", {}, "sha512-0s+HxMSIeF6t6eofPdF77FqFZTHEMubf9imykyyOveXCBJ3flDjkCcRoprTgQypzj0vqyiuMwE1t+QZxFA4E/Q=="],
 
-    "@shaulavo/workbench": ["@shaulavo/workbench@0.1.27", "", { "dependencies": { "@shaulavo/hotkeys": "0.1.0" }, "peerDependencies": { "@base-ui/react": "1.9.0", "@dnd-kit/core": "6.3.1", "@dnd-kit/sortable": "10.0.0", "@dnd-kit/utilities": "3.2.2", "@singapore-editor/core": "0.2.17", "@singapore-editor/diff": "0.2.17", "@singapore-editor/dom": "0.2.17", "@singapore-editor/find": "0.2.17", "@singapore-editor/gutters": "0.2.17", "@singapore-editor/highlighting": "0.2.21", "@singapore-editor/lsp": "0.2.15", "@singapore-editor/markdown": "0.2.17", "@singapore-editor/plugin-ui": "0.2.17", "@singapore-editor/react": "0.2.17", "ghostty-webgpu": "0.3.37", "react": "^19.2.0", "react-dom": "^19.2.0" }, "optionalPeers": ["@base-ui/react", "@dnd-kit/core", "@dnd-kit/sortable", "@dnd-kit/utilities", "@singapore-editor/core", "@singapore-editor/diff", "@singapore-editor/dom", "@singapore-editor/find", "@singapore-editor/gutters", "@singapore-editor/highlighting", "@singapore-editor/lsp", "@singapore-editor/markdown", "@singapore-editor/plugin-ui", "@singapore-editor/react", "ghostty-webgpu", "react", "react-dom"] }, "sha512-gjltQACbkpj3l6RilhSDH1c8XCaL5Owq1elY/PXGneClsXwKBLcEUdy2DDDFDOT8Hj1dX9z+2EosPbGXrMiDGw=="],
+    "@shaulavo/workbench": ["@shaulavo/workbench@0.1.29", "", { "dependencies": { "@shaulavo/hotkeys": "0.1.0" }, "peerDependencies": { "@base-ui/react": "1.9.0", "@dnd-kit/core": "6.3.1", "@dnd-kit/sortable": "10.0.0", "@dnd-kit/utilities": "3.2.2", "@singapore-editor/core": "0.2.17", "@singapore-editor/diff": "0.2.17", "@singapore-editor/dom": "0.2.17", "@singapore-editor/find": "0.2.17", "@singapore-editor/gutters": "0.2.17", "@singapore-editor/highlighting": "0.2.21", "@singapore-editor/lsp": "0.2.15", "@singapore-editor/markdown": "0.2.17", "@singapore-editor/plugin-ui": "0.2.17", "@singapore-editor/react": "0.2.17", "ghostty-webgpu": "0.3.37", "react": "^19.2.0", "react-dom": "^19.2.0" }, "optionalPeers": ["@base-ui/react", "@dnd-kit/core", "@dnd-kit/sortable", "@dnd-kit/utilities", "@singapore-editor/core", "@singapore-editor/diff", "@singapore-editor/dom", "@singapore-editor/find", "@singapore-editor/gutters", "@singapore-editor/highlighting", "@singapore-editor/lsp", "@singapore-editor/markdown", "@singapore-editor/plugin-ui", "@singapore-editor/react", "ghostty-webgpu", "react", "react-dom"] }, "sha512-4RIeYDBkjqzVxd/fD8ItSn1Z31pHsufqr7uwFUrV32YFVoUL0NNnYdZMqQYhVbpuoUZqAQQA5+8Ya/z88Ue53g=="],
 
     "@shikijs/themes": ["@shikijs/themes@4.6.0", "", { "dependencies": { "@shikijs/types": "4.6.0" } }, "sha512-qHAVAs80RiGD+IRuH9G+JPDOEc9A/kHsng4EzCUCwB9bLzW6Z0y9WETh2YyCcADJBmfrIaJ1Jp7KBNP6FHkgtQ=="],
 
@@ -340,29 +343,29 @@
 
     "@sindresorhus/is": ["@sindresorhus/is@7.2.0", "", {}, "sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw=="],
 
-    "@singapore-editor/core": ["@singapore-editor/core@0.2.17", "", { "dependencies": { "@singapore-editor/textbuffer": "0.2.9", "diff": "^9.0.0" } }, "sha512-TJvm5PW6WIysNjMif8uw4iHwq8qJv/SdYihJhA24qXyk1d43IxNNE08EsNV1mIh5vjHfIQTKAIIKHaKhKR3UtQ=="],
+    "@singapore-editor/core": ["@singapore-editor/core@0.2.19", "", { "dependencies": { "@singapore-editor/textbuffer": "0.2.10", "diff": "^9.0.0" } }, "sha512-3x2vO0mwoftDWHFnpnYbSE/45+4PWCXB74UiQ/O5TZYMShoGorPSWJYtbSCU/TwOdmzW7kVE31xbjy18CDBAKA=="],
 
-    "@singapore-editor/diff": ["@singapore-editor/diff@0.2.17", "", { "dependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17", "diff": "^9.0.0" } }, "sha512-SNIyUD1vEFrkDpTA6RM12RyOxGfKG9KypPplBfmSCk+Jv8F4Wb+NKfEJNWfqboSDYcDvrHy3gjwnTizOcm6yJg=="],
+    "@singapore-editor/diff": ["@singapore-editor/diff@0.2.21", "", { "dependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20", "diff": "^9.0.0" } }, "sha512-Ozk2oL1UmN4gFdvcoDe6XkYk2NCevGDCJbmc2/IK8NLRt4JVAi5P1RyZK90SeVGKTlr47T5iUgWwMjNDyxr3rQ=="],
 
-    "@singapore-editor/dom": ["@singapore-editor/dom@0.2.17", "", { "dependencies": { "@shaulavo/hotkeys": "0.1.0", "@singapore-editor/core": "0.2.17", "@singapore-editor/textbuffer": "0.2.9", "evlog": "^2.29.0" } }, "sha512-1xfQHDwi+75yXhB8orZBn6RAunA1zbTGCVWr0SbS7lihQKDcOKE+xEQClROSt1CnZJFSWgKxV+ftjOMdZH3hUg=="],
+    "@singapore-editor/dom": ["@singapore-editor/dom@0.2.20", "", { "dependencies": { "@shaulavo/hotkeys": "0.1.0", "@singapore-editor/core": "0.2.19", "@singapore-editor/textbuffer": "0.2.10", "evlog": "^2.29.0" } }, "sha512-xg+VKL5MRRrM7tGfBBChENswbDKvZ7jcc7TxYvUpDKHeWuZ1izakruPhyxvmOYkZ6b09WFVFzKfGFKZ87VSYqg=="],
 
-    "@singapore-editor/find": ["@singapore-editor/find@0.2.17", "", { "peerDependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17" } }, "sha512-4Bbqf08MzK3eay0RIMQKqRk0EmdxYeahqjjVaMm8lz8DkBrUmO6Kh0UKgNeafZ6RNTm4QDd3Vm7pjPlDCigzpA=="],
+    "@singapore-editor/find": ["@singapore-editor/find@0.2.20", "", { "peerDependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20" } }, "sha512-jzHw+QOqhTqXg/t02KR21rXQgI+0mMbA6ciqxXKrvsBSTjKdUxTjkkUv5WjJ3s8p9Hi68ON1j9bRHBN8eR8jJg=="],
 
-    "@singapore-editor/gutters": ["@singapore-editor/gutters@0.2.17", "", { "dependencies": { "@singapore-editor/dom": "0.2.17" } }, "sha512-MvsDUhikm+l7SEnKwvtuFDxFtt7NZFt8Zh3cdgigz/644GEr85YmWFD7ICRZCap0bNdrLgwgJpLuDf/qOyLjsQ=="],
+    "@singapore-editor/gutters": ["@singapore-editor/gutters@0.2.20", "", { "dependencies": { "@singapore-editor/dom": "0.2.20" } }, "sha512-1NbneGfPYVLLUCwi5Tx1U2xVy2qee1DdjnZdHrcHSuMyom10apt5g62v7bh92I/FzxWGhT45DguYyjTlrHknmw=="],
 
-    "@singapore-editor/highlighting": ["@singapore-editor/highlighting@0.2.21", "", { "dependencies": { "@shikijs/themes": "^4.4.3", "@singapore-editor/diff": "0.2.17", "@singapore-editor/tree-sitter": "0.2.20", "@singapore-editor/tree-sitter-languages": "0.2.21" }, "peerDependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17" } }, "sha512-T9X9UH/Vht23hK9FQdXoavua9NX73ZSUCe+jSpNmXoOvG7dgA9FkkUfUe3xPsh/h5AOoSHGr2NByj4sInHtRDQ=="],
+    "@singapore-editor/highlighting": ["@singapore-editor/highlighting@0.2.25", "", { "dependencies": { "@shikijs/themes": "^4.4.3", "@singapore-editor/diff": "0.2.21", "@singapore-editor/tree-sitter": "0.2.24", "@singapore-editor/tree-sitter-languages": "0.2.25" }, "peerDependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20" } }, "sha512-ySPIJnkzqFqnaJjHIGXsps0yDXmDw+kfbX75Ouyxhm2UAkcPBfMovtOqE6+BWUDcf9pBEJUDqIdA4dOHIvGMWQ=="],
 
-    "@singapore-editor/lsp": ["@singapore-editor/lsp@0.2.15", "", { "dependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/plugin-ui": "0.2.17", "vscode-languageserver-protocol": "^3.18.4" }, "peerDependencies": { "@singapore-editor/dom": "0.2.17" }, "optionalPeers": ["@singapore-editor/dom"] }, "sha512-2KZ7/rgOW71/dPU+6tTCqBtiFIH9vt7zI7DKu5LT0TtNuB7ffs0d7TEryoBGzNPCUa4YeSL1FTpZa97/SqdMog=="],
+    "@singapore-editor/lsp": ["@singapore-editor/lsp@0.2.18", "", { "dependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/plugin-ui": "0.2.20", "vscode-languageserver-protocol": "^3.18.4" }, "peerDependencies": { "@singapore-editor/dom": "0.2.20" }, "optionalPeers": ["@singapore-editor/dom"] }, "sha512-XUu5IhKkqVknqxYoBxfKp1fOXaRXeJBdWVkTe4hUtdwwQXom+MVbq4l2ADpkK+6aJU2OUxKZAI8XHeZEaZ+bBw=="],
 
-    "@singapore-editor/plugin-ui": ["@singapore-editor/plugin-ui@0.2.17", "", { "dependencies": { "remark-gfm": "^4.0.1", "remark-parse": "^11.0.0", "remark-stringify": "^11.0.0", "unified": "^11.0.5" }, "peerDependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17" } }, "sha512-/RkPmviGsMwJsJTZvdWofvBhMukQ9BpSDc1hFa8XYICm6ygRbtDI9wGPbVMlb33WDwg8GBF9pCRgeprYxYhVBA=="],
+    "@singapore-editor/plugin-ui": ["@singapore-editor/plugin-ui@0.2.20", "", { "dependencies": { "remark-gfm": "^4.0.1", "remark-parse": "^11.0.0", "remark-stringify": "^11.0.0", "unified": "^11.0.5" }, "peerDependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20" } }, "sha512-mOAoiaXLRFvIHJ5rbvmdAQK7rD2PwUIhtNFxcfsp9CrVPuyEvM/xVciiY/Fr/06RsR1CxUoMhQ+HDDpXLAqk8A=="],
 
-    "@singapore-editor/react": ["@singapore-editor/react@0.2.17", "", { "dependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17" }, "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-I9C1qQhzQpti+bhZ/Lrys8SnoUwRohfNlvEtXiepoFeLsoT6njZ5bJ7eZcdZ9UrHJBSISj1ydlmNwUSmj80pOg=="],
+    "@singapore-editor/react": ["@singapore-editor/react@0.2.20", "", { "dependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20" }, "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-/LRRWikl4aLWp1b9DjPpgDVo0ZqOuh5FLxFsDPL9HswRuqAgX10SzBH2HYxFkYGGvvQkyb0ZKaYEZo1Ud1/d6w=="],
 
-    "@singapore-editor/textbuffer": ["@singapore-editor/textbuffer@0.2.9", "", {}, "sha512-OBQ26lyh5a3Bhc9amEc2DEhm0gs7nuiWzqvouDimvp48VsIE+hxv/v+A5zj8ALzHjsgiWdsJjY9fi77tt+czZA=="],
+    "@singapore-editor/textbuffer": ["@singapore-editor/textbuffer@0.2.10", "", {}, "sha512-DJlG+tyRz7pEkuZMmorisUhYZvpa7WaTGt+5iYEB4zGcNzpQVYtXPpU8J8ml/9A31MVK0sMx1MRzqNCf7nzmMg=="],
 
-    "@singapore-editor/tree-sitter": ["@singapore-editor/tree-sitter@0.2.20", "", { "dependencies": { "@shaulavo/tree-sitter-scope-compat": "github:ShaulLavo/tree-sitter-x#97d49257852882f8c800678c2b53131d7888d3be", "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17", "tree-sitter-md": "github:ShaulLavo/tree-sitter-md#43771275d3b3fe49bf1b8927d56b56565743541c", "web-tree-sitter": "github:ShaulLavo/tree-sitter-x#41e3eaf4bb33cadfeb31defd7734681c238a4d1b" } }, "sha512-RdRgWvxVQEm0ox62GwohplSYww3abm95ncwiCJssDDmTNI1rxFaCwkHUvrQA3s0rY7RHBb1ZqbrMIssQbaj6JQ=="],
+    "@singapore-editor/tree-sitter": ["@singapore-editor/tree-sitter@0.2.24", "", { "dependencies": { "@noble/hashes": "2.4.0", "@shaulavo/tree-sitter-scope-compat": "github:ShaulLavo/tree-sitter-x#70ad700aef972ef7b397ad1e280c6e55c5635af1", "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20", "tree-sitter-md": "github:ShaulLavo/tree-sitter-md#43771275d3b3fe49bf1b8927d56b56565743541c", "web-tree-sitter": "github:ShaulLavo/tree-sitter-x#41e3eaf4bb33cadfeb31defd7734681c238a4d1b" } }, "sha512-Z2zChuBUUxMC0mPsTbh+GtgcYli+quUqqueTnyZpOpvUrtzVHeLRT+PoN9T97ofts48lpQ1nZmcrHB4tgnArpA=="],
 
-    "@singapore-editor/tree-sitter-languages": ["@singapore-editor/tree-sitter-languages@0.2.21", "", { "dependencies": { "@davisvaughan/tree-sitter-r": "1.3.0", "@singapore-editor/tree-sitter": "0.2.20", "@tree-sitter-grammars/tree-sitter-hcl": "1.2.0", "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0", "@tree-sitter-grammars/tree-sitter-lua": "0.4.1", "@tree-sitter-grammars/tree-sitter-toml": "0.7.0", "@tree-sitter-grammars/tree-sitter-yaml": "0.7.1", "@tree-sitter-grammars/tree-sitter-zig": "1.1.2", "tree-sitter-bash": "0.25.1", "tree-sitter-c": "0.24.1", "tree-sitter-c-sharp": "0.23.5", "tree-sitter-cpp": "0.23.4", "tree-sitter-css": "0.25.0", "tree-sitter-elixir": "0.3.5", "tree-sitter-fsharp": "0.3.13", "tree-sitter-go": "0.25.0", "tree-sitter-haskell": "0.23.1", "tree-sitter-html": "0.23.2", "tree-sitter-java": "0.23.5", "tree-sitter-javascript": "0.25.0", "tree-sitter-jsdoc": "0.25.0", "tree-sitter-json": "0.24.8", "tree-sitter-julia": "0.23.1", "tree-sitter-make": "1.1.1", "tree-sitter-md": "github:ShaulLavo/tree-sitter-md#43771275d3b3fe49bf1b8927d56b56565743541c", "tree-sitter-objc": "3.0.2", "tree-sitter-ocaml": "0.24.2", "tree-sitter-php": "0.24.2", "tree-sitter-powershell": "0.26.6", "tree-sitter-python": "0.25.0", "tree-sitter-regex": "0.25.0", "tree-sitter-ruby": "0.23.1", "tree-sitter-rust": "0.24.0", "tree-sitter-scala": "0.24.0", "tree-sitter-svelte": "0.11.0", "tree-sitter-typescript": "0.23.2" }, "peerDependencies": { "@singapore-editor/core": "0.2.17", "@singapore-editor/dom": "0.2.17" } }, "sha512-7W9gk+DJmgp35LpfT/pM4SIl57JTBPQr1/GwqMSeGcNJRN+8CBlbjPEbydDrUumky+KvdUibGiR/Guwx5RNVjQ=="],
+    "@singapore-editor/tree-sitter-languages": ["@singapore-editor/tree-sitter-languages@0.2.25", "", { "dependencies": { "@davisvaughan/tree-sitter-r": "1.3.0", "@singapore-editor/tree-sitter": "0.2.24", "@tree-sitter-grammars/tree-sitter-hcl": "1.2.0", "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0", "@tree-sitter-grammars/tree-sitter-lua": "0.4.1", "@tree-sitter-grammars/tree-sitter-toml": "0.7.0", "@tree-sitter-grammars/tree-sitter-yaml": "0.7.1", "@tree-sitter-grammars/tree-sitter-zig": "1.1.2", "tree-sitter-bash": "0.25.1", "tree-sitter-c": "0.24.1", "tree-sitter-c-sharp": "0.23.5", "tree-sitter-cpp": "0.23.4", "tree-sitter-css": "0.25.0", "tree-sitter-elixir": "0.3.5", "tree-sitter-fsharp": "0.3.13", "tree-sitter-go": "0.25.0", "tree-sitter-haskell": "0.23.1", "tree-sitter-html": "0.23.2", "tree-sitter-java": "0.23.5", "tree-sitter-javascript": "0.25.0", "tree-sitter-jsdoc": "0.25.0", "tree-sitter-json": "0.24.8", "tree-sitter-julia": "0.23.1", "tree-sitter-make": "1.1.1", "tree-sitter-md": "github:ShaulLavo/tree-sitter-md#43771275d3b3fe49bf1b8927d56b56565743541c", "tree-sitter-objc": "3.0.2", "tree-sitter-ocaml": "0.24.2", "tree-sitter-php": "0.24.2", "tree-sitter-powershell": "0.26.6", "tree-sitter-python": "0.25.0", "tree-sitter-regex": "0.25.0", "tree-sitter-ruby": "0.23.1", "tree-sitter-rust": "0.24.0", "tree-sitter-scala": "0.24.0", "tree-sitter-svelte": "0.11.0", "tree-sitter-typescript": "0.23.2" }, "peerDependencies": { "@singapore-editor/core": "0.2.19", "@singapore-editor/dom": "0.2.20" } }, "sha512-omK5YglTA3Ow4WtE1xHuj7XoPSVtzJ0B6WKBugUQFUuOiBoN6nT0P9v14eVVaNnawuPkjY8TRl5f8Xu+ilQwrQ=="],
 
     "@speed-highlight/core": ["@speed-highlight/core@1.2.24", "", {}, "sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw=="],
 
@@ -440,11 +443,25 @@
 
     "@vitejs/plugin-react": ["@vitejs/plugin-react@6.3.0", "", { "dependencies": { "@rolldown/pluginutils": "^1.0.1" }, "peerDependencies": { "@rolldown/plugin-babel": "^0.1.7 || ^0.2.0 || ^0.3.0", "babel-plugin-react-compiler": "^1.0.0", "oxc-transform-react": ">=0.152.0 <0.157.0", "vite": "^8.0.0" }, "optionalPeers": ["@rolldown/plugin-babel", "babel-plugin-react-compiler", "oxc-transform-react"] }, "sha512-H9E955aVvD2F4zNHCw4eIZbIfF6xKldlh7MNu+hSU7xwQzh65lI/N+CJWqmfhi0PEjDXIt/H7T7J/4wU63KJiw=="],
 
-    "@waffle-os/relay": ["@waffle-os/relay@0.0.159", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-938emVP/9E0kQi4lqAFsXg8akDJnO80iEeyuHcYYBuIyigaS5rkj9Msq00jzvDzTf2mpbOGpvAKu4Cg3C5P7wA=="],
+    "@waffle-os/base": ["@waffle-os/base@0.0.25", "", { "dependencies": { "@waffle-os/coreutils": "0.0.25", "@waffle-os/findutils": "0.0.25", "@waffle-os/grep": "0.0.25", "@waffle-os/ripgrep": "0.0.25", "@waffle-os/sed": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-gcsnW5HPjk/M6YHW0w8oGA6VybvAfH8g6L76BtN+MLn/deMIZb/86/cmcQy3X83/KR8xXFCpom3Zh7vKI9w/dw=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.159", "", {}, "sha512-JSgVEMeFWfR6AqfvTMnHsaPtdpLkbGMpVdQ8zcvF3I2E30aMj8eSkkdMgGzA17wOewxWcpDOzIMBpPLWm7oZ/w=="],
+    "@waffle-os/coreutils": ["@waffle-os/coreutils@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-jN7FN2DYQdlouEf0Php/ZwL3i2UXdp0p+F3x/fDEtiQV9wsydKW2z6ZSXS476HAPML6vah3G/wQ2ZUT+OB3Taw=="],
 
-    "@waffle/python": ["@waffle/python@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-python-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-e0jtwUTVM3+dMnS9JtDeSsSv3WS/QtnWR2u4ZOsmUuJAhkcPP0ImC6UIjBL9Jf+rn2qlu571XhPDjn9COiT7GA=="],
+    "@waffle-os/findutils": ["@waffle-os/findutils@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-MhJq3gJrm+SXVkrBVNpJLM2HOsJ0+cptUnQg+lCqF8s458TarzGWlIJRsMQCAl2KRLa+sXaawu48k5bOWe9KYg=="],
+
+    "@waffle-os/git": ["@waffle-os/git@0.0.25", "", { "dependencies": { "buffer": "6.0.3", "diff": "8.0.2", "isomorphic-git": "1.44.5" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-agD60VCfUZkNhagW2i8tqbv0KVKdwvZNYERv7iVpFPf/gupwy9qLLm7LOIXnZgnzsBOhnzBBKWCuF8n7WnnaEQ=="],
+
+    "@waffle-os/grep": ["@waffle-os/grep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-rnQuTZ1c0/VE54ATjqUwRRuz6HDAqIdE5KLe0t1JIXNxQ9X8QB76aR/LxNczOr91t2jDxlGg8qYbeNix9ygsWw=="],
+
+    "@waffle-os/python": ["@waffle-os/python@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-ldO6oHUO40HxciZe0iqpDt9dUNINT821EC9KxZihcBQ4S+UsmSlAa+u1ZqmYiIhNVutZDsis+RvdQUkSLg173Q=="],
+
+    "@waffle-os/relay": ["@waffle-os/relay@0.0.168", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-oKoGVbtojtVGThHYcYUnQgEmvBpFSjZy1oDd29dIb2vPnjFh7njWaRXpxT1FaTpnWkERZxdua74llWEdBBaJPw=="],
+
+    "@waffle-os/ripgrep": ["@waffle-os/ripgrep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-5tdWKrMM+YKf6BRuYJLwduCRodT5G1TYXwfEBGucHQUvwavXUzgffbaVBxU0T/jrskCt0kkUxgDy9RG+S39buA=="],
+
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
+
+    "@waffle-os/sed": ["@waffle-os/sed@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-i6Hyu0KC1/mHR50RN947yTsMoA3KftucXPT804GklrmSjzsxhNycdgi9KDU5dF9c0Q1KDhgINflOP4H3wINHsg=="],
 
     "@webgpu/types": ["@webgpu/types@0.1.74", "", {}, "sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA=="],
 
@@ -458,7 +475,7 @@
 
     "base64-js": ["base64-js@1.5.1", "", {}, "sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA=="],
 
-    "bash-web": ["bash-web@0.0.114", "", { "dependencies": { "@waffle/python": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-python-0.0.23.tgz", "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz", "waffle-git": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-git-0.0.23.tgz", "waffle-ripgrep": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-ripgrep-0.0.23.tgz" }, "peerDependencies": { "waffle": "*" } }, "sha512-sRbHrJt4YnXQHGHLOnqAlOygAlNIsviqp9sJKxA1rZr2u+1hsvainp1FE76cyVaJ5YH3MrgvIgJZZJbuKyJFwQ=="],
+    "bash-web": ["bash-web@0.0.115", "", { "dependencies": { "@waffle-os/base": "0.0.25", "@waffle-os/git": "0.0.25", "@waffle-os/python": "0.0.25", "@waffle-os/ripgrep": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-Pi47dqAF7DcIt8+G6yRa5AOP/g+QdV4Dwt6igarUUbokkQyBrNCRPj+B3x/6PMkwNa/RN7VcDOw0ma1HTU2Zpw=="],
 
     "blake3-wasm": ["blake3-wasm@2.1.5", "", {}, "sha512-F1+K8EbfOZE49dtoPtmxUQrpXaBIl3ICvasLh+nJta0xkz+9kF/7uet9fLnwKqhDrmj6g+6K3Tw9yQPUg2ka5g=="],
 
@@ -466,7 +483,7 @@
 
     "bun-types": ["bun-types@1.4.4", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
 
-    "bun-wasm": ["bun-wasm@github:ShaulLavo/bun-wasm#05e0504", { "peerDependencies": { "@waffle-os/relay": "0.0.156", "waffle": "*", "waffle-base": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz" }, "optionalPeers": ["@waffle-os/relay"], "hasInstallScript": true }, "ShaulLavo-bun-wasm-05e0504", "sha512-/ZhGqjDy7yru6xsCOz5yABglGQZrQJd4PbxrzhSdwbRfGu3DNvBVhL7M6boccz+exEuUgIs/v2W800spyJg3lw=="],
+    "bun-wasm": ["bun-wasm@github:ShaulLavo/bun-wasm#30c899e", { "peerDependencies": { "@waffle-os/base": "0.0.25", "@waffle-os/relay": "0.0.167", "waffle": "*" }, "optionalPeers": ["@waffle-os/relay"], "hasInstallScript": true }, "ShaulLavo-bun-wasm-30c899e", "sha512-rfKayBPGIepylBT0AOzJAa1hoK5RQikaDuw/U3JIVDvSpFslWUvviDi3BjCX1SYro2zel9pg5LJKBknn4m2S2A=="],
 
     "call-bind": ["call-bind@1.0.9", "", { "dependencies": { "call-bind-apply-helpers": "^1.0.2", "es-define-property": "^1.0.1", "get-intrinsic": "^1.3.0", "set-function-length": "^1.2.2" } }, "sha512-a/hy+pNsFUTR+Iz8TCJvXudKVLAnz/DyeSUo10I5yvFDQJBFU2s9uqQpoSrJlroHUKoKqzg+epxyP9lqFdzfBQ=="],
 
@@ -870,21 +887,11 @@
 
     "vscode-languageserver-types": ["vscode-languageserver-types@3.18.6", "", {}, "sha512-DEDtik4YupS+nOg4JxqJ2H5ec/m4tTD9a5mGcBVGYkQKZQo1AIF3ZToiP8+A0kUzyhyqX5dMnPDEnhtmzts7GA=="],
 
-    "waffle": ["@waffle-os/runtime@0.0.159", "", {}, "sha512-JSgVEMeFWfR6AqfvTMnHsaPtdpLkbGMpVdQ8zcvF3I2E30aMj8eSkkdMgGzA17wOewxWcpDOzIMBpPLWm7oZ/w=="],
+    "waffle": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
 
-    "waffle-base": ["waffle-base@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz", { "dependencies": { "waffle-coreutils": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-coreutils-0.0.23.tgz", "waffle-findutils": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-findutils-0.0.23.tgz", "waffle-grep": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-grep-0.0.23.tgz", "waffle-ripgrep": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-ripgrep-0.0.23.tgz", "waffle-sed": "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-sed-0.0.23.tgz" }, "peerDependencies": { "waffle": "*" } }, "sha512-eF2Wlxo8ulWkqPAoS6NFSpim2GW85Dg2cekKJGrgGHRa84z0N/F25tGHUG+Wcz6aogGAPyBOoAG/k6C9E8Enjw=="],
+    "waffle-base": ["@waffle-os/base@0.0.25", "", { "dependencies": { "@waffle-os/coreutils": "0.0.25", "@waffle-os/findutils": "0.0.25", "@waffle-os/grep": "0.0.25", "@waffle-os/ripgrep": "0.0.25", "@waffle-os/sed": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-gcsnW5HPjk/M6YHW0w8oGA6VybvAfH8g6L76BtN+MLn/deMIZb/86/cmcQy3X83/KR8xXFCpom3Zh7vKI9w/dw=="],
 
-    "waffle-coreutils": ["waffle-coreutils@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-coreutils-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-LZgD2i+qfFjnb2dL/GfodpS/jKMXFIxMwOnPS3xrrN8b8fLdCIRtsUBi20kwTLr6RF6NIOJd65oTl95hjOyoVA=="],
-
-    "waffle-findutils": ["waffle-findutils@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-findutils-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-QrJXA/+vpqvCeNKtWz2LKThYvpOlOH5lnXh/MoUhwQPYf/v7J2l8GGokEn7GlmYlXli+GdpW77JjVV/WoZfZcg=="],
-
-    "waffle-git": ["waffle-git@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-git-0.0.23.tgz", { "dependencies": { "buffer": "6.0.3", "diff": "8.0.2", "isomorphic-git": "1.44.5" }, "peerDependencies": { "waffle": "*" } }, "sha512-vaHN1PnzFMDHzQ263ou4lo2OR3uqwviREOwMvYXHjUzjsgKz9q6jWI5hSBU3ay7SqdLZeHtgNfbRRmohRe/7nA=="],
-
-    "waffle-grep": ["waffle-grep@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-grep-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-gynvYTCMXN4VZEP6t30km7NyentLI+T2PWyNlIHMZJ51jp4NOLUruRhpHvRR51wxIflQ2v0Rs7kmKPIjuy8z7w=="],
-
-    "waffle-ripgrep": ["waffle-ripgrep@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-ripgrep-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-uZUiuA9BYHgeaObqRbtLStnq6D2CxLvZPBcrxs4pzPU3j78PmNtv/SZzKy3GYDbOvocx9KB5ley73y1TDIrbIA=="],
-
-    "waffle-sed": ["waffle-sed@https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-sed-0.0.23.tgz", { "peerDependencies": { "waffle": "*" } }, "sha512-MTx4FIQ8/dwhaPli6hsPf47MmGZyjfpsNd9Yld/vdcYRd86THESB4l/YxK2ucmhBN0QZCO1KXbhahF1axPKcnQ=="],
+    "waffle-git": ["@waffle-os/git@0.0.25", "", { "dependencies": { "buffer": "6.0.3", "diff": "8.0.2", "isomorphic-git": "1.44.5" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-agD60VCfUZkNhagW2i8tqbv0KVKdwvZNYERv7iVpFPf/gupwy9qLLm7LOIXnZgnzsBOhnzBBKWCuF8n7WnnaEQ=="],
 
     "web-tree-sitter": ["web-tree-sitter@github:ShaulLavo/tree-sitter-x#41e3eaf", {}, "ShaulLavo-tree-sitter-x-41e3eaf", "sha512-n2E0tvDH64NZOTfX4HouNTATLH7AOib3J/31rvq5/BkGKH2Fg2NQpNqJORVTLavVfZ9VwRidLiESawL3nH+PVw=="],
 
@@ -905,6 +912,8 @@
     "zwitch": ["zwitch@2.0.4", "", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
 
     "@img/sharp-wasm32/@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
+
+    "@waffle-os/git/diff": ["diff@8.0.2", "", {}, "sha512-sSuxWU5j5SR9QQji/o2qMvqRNYRDOcBTgsJ/DeCf4iSN4gW+gNMXM7wFIP+fdXZxoNiAnHUTGjCr+TSWXdRDKg=="],
 
     "miniflare/ws": ["ws@8.21.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g=="],
 

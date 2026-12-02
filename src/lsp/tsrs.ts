@@ -2,8 +2,8 @@
 // with TypeScript's `lib.*.d.ts` files embedded. It runs straight on Waffle: no Bun, one
 // process, a 1 GiB memory maximum. It reads the project through the runtime root at the same
 // absolute paths the editor uses, `node_modules` included.
-import type { Runtime } from "waffle";
-import { installPrograms } from "waffle/programs";
+import type { Runtime } from "@waffle-os/runtime";
+import { installPrograms } from "@waffle-os/runtime/programs";
 import { programLauncher } from "../runtime/boot";
 import { runtimeAssets } from "../runtime/assets";
 import { guestEntries, guestMismatch, guestPath } from "../runtime/guests";

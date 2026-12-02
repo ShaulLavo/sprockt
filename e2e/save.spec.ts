@@ -96,16 +96,16 @@ test("a save does not overwrite a change the shell made under unsaved edits", as
   await typeInEditor(page, "mine");
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
   await runInTerminal(page, "echo from-the-shell > shared.txt");
-  await expect(page.getByTestId("editor-conflict")).toBeVisible();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await page.getByTestId("editor").click();
   await page.keyboard.press("ControlOrMeta+s");
-  await expect(page.getByTestId("editor-conflict")).toBeVisible();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await expect.poll(() => editorText(page)).toBe("original\nmine");
   await runInTerminal(page, "cat shared.txt");
   await expect.poll(() => terminalText(page)).toMatch(/^from-the-shell$/m);
 
-  await page.getByTestId("conflict-reload").click();
-  await expect(page.getByTestId("editor-conflict")).toBeHidden();
+  await page.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeHidden();
   await expect.poll(() => editorText(page)).toBe("from-the-shell\n");
   await expect(page.getByTestId("editor-dirty")).toBeHidden();
 });

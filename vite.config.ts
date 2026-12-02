@@ -68,6 +68,7 @@ export default defineConfig({
     copyWorkbenchNotices(),
   ],
   resolve: {
+    alias: [{ find: /^waffle(\/.*)?$/, replacement: "@waffle-os/runtime$1" }],
     dedupe: [
       "react",
       "react-dom",
@@ -81,6 +82,14 @@ export default defineConfig({
   optimizeDeps: {
     include: ["@singapore-editor/core/internals"],
     exclude: [
+      "@waffle-os/runtime",
+      "@waffle-os/relay",
+      "@waffle-os/base",
+      "@waffle-os/git",
+      "waffle-base",
+      "waffle-git",
+      "bash-web",
+      "bun-wasm",
       "ghostty-webgpu",
       "@singapore-editor/markdown",
       "@singapore-editor/tree-sitter",

@@ -2,7 +2,9 @@
 // everyday command-line programs and the shell registered on it. Nothing here knows about UI.
 import { installShellCommands } from "bash-web";
 import { installBunAdapters, installBunSharedObjects, type BunNetworkOptions } from "bun-wasm";
-import { createRuntime, openIdleWorkspace, type GuestLauncher, type Runtime } from "waffle";
+import { createRuntime, type Runtime } from "@waffle-os/runtime";
+import type { GuestLauncher } from "@waffle-os/runtime/programs";
+import { openIdleWorkspace } from "@waffle-os/runtime/workspaces";
 import { installBase } from "waffle-base";
 import { createGitPackage } from "waffle-git/program";
 import { PROJECT_ROOT, storageName } from "../workspace/paths";
@@ -55,7 +57,7 @@ export interface WorkspaceRuntime {
 export function programLauncher(workerUrl: URL): GuestLauncher {
   return (context, service) =>
     service.launchWorker(context, {
-      workerUrl: workerUrl.href,
+      worker: workerUrl.href,
       request: {
         module: context.module,
         args: context.request.argv,
@@ -81,11 +83,13 @@ function createWorkspaceRuntime(id: string, takeOver: boolean, onStage: (stage: 
     filesystem: {
       mode: "fast",
       name: storageName(id),
-      workerURL: runtimeAssets.filesystemWorker,
       whenBusy: busyPolicy(takeOver),
       onStateChange: (state) => {
         if (state.status === "waiting") onStage("waiting");
       },
+    },
+    workers: {
+      preview1: runtimeAssets.programWorker,
     },
     memoryGroups: MEMORY_GROUPS,
   });
@@ -132,7 +136,7 @@ export async function workspaceIsOpenElsewhere(id: string): Promise<boolean> {
   if (TAB_POLICY === "attach") return false;
   const idle = await openIdleWorkspace({ mode: "fast", name: storageName(id) });
   if (idle === "busy") return true;
-  if (idle !== "missing") await idle.close();
+  if (typeof idle === "object" && idle.status === "open") await idle.close();
   return false;
 }
 

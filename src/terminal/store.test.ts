@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionOptions } from "bash-web/session";
 import type { TerminalStreamEvent } from "@shaulavo/workbench/core";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import { MAX_REPLAY_BYTES } from "./replay-ring";
 import { createTerminalStore, type ManagedBrowserSession } from "./store";
 

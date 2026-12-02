@@ -9,7 +9,7 @@ import {
   type TerminalAttachment,
   type TerminalStreamEvent,
 } from "@shaulavo/workbench/core";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { ShellSettings } from "../runtime/boot";
 import { TerminalReplayRing, type ReplayGroundTransition, type ReplayRingFeedResult } from "./replay-ring";
 import type {

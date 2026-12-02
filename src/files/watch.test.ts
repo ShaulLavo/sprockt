@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { WatchBatch } from "waffle/fs";
+import type { WatchBatch } from "@waffle-os/runtime/adapter/host";
 import { runWatchLoop, type WatchSession } from "./watch";
 
 type Step = WatchBatch | Error;

@@ -803,4 +803,392 @@
       height: 18px;
     }
   }
+
+  /* ───────────── Editor (Sheet & Biro over `@shaulavo/workbench` EditorWorkbench) ───────────── */
+
+  .editor-pane .ico,
+  .wb-palette-item-icon .ico {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: var(--icon-stroke, 1.7);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .editor-pane > .editor-shell {
+    position: relative;
+    grid-row: 1 / -1;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--bg-editor);
+  }
+
+  .editor-search-host {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: min(320px, 42%);
+    min-height: 0;
+    overflow: hidden;
+    border-right: 1px solid var(--line);
+  }
+
+  .editor-search-host > .wb-search-panel {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .editor-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .editor-body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .editor-body > .wb-editor-view {
+    position: absolute;
+    inset: 0;
+    height: auto;
+  }
+
+  .editor-body .editor-host {
+    --editor-cursor-line-row-background: var(--bg-line);
+    --editor-cursor-line-gutter-background: var(--bg-line);
+  }
+
+  .editor-pane .editor-virtualized-fold-toggle {
+    color: var(--fg-subtle);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .editor-pane .editor-virtualized-fold-toggle {
+      opacity: 0;
+      transition: opacity var(--dur-fast) var(--ease-out);
+    }
+
+    .editor-pane .editor-virtualized-gutter:hover .editor-virtualized-fold-toggle,
+    .editor-pane .editor-virtualized-fold-toggle:focus-visible,
+    .editor-pane .editor-virtualized-fold-toggle[data-editor-fold-state="collapsed"] {
+      opacity: 1;
+    }
+
+    .editor-pane .editor-virtualized-fold-toggle:hover {
+      color: var(--fg);
+    }
+  }
+
+  .editor-pane .editor-virtualized-fold-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  .editor-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    padding: 24px;
+    background: var(--bg-editor);
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  .editor-tabs.wb-tab-strip-row {
+    flex: none;
+    height: var(--tab-h);
+    border-bottom: 0;
+    background: var(--bg-tabstrip, var(--bg-panel));
+    box-shadow: inset 0 -1px 0 var(--line);
+    --fade-start: 0px;
+    --fade-end: 0px;
+  }
+
+  .editor-tabs[data-fade-start="true"] {
+    --fade-start: 28px;
+  }
+
+  .editor-tabs[data-fade-end="true"] {
+    --fade-end: 28px;
+  }
+
+  .editor-tabs .wb-tab-strip {
+    display: flex;
+    height: 100%;
+    padding-left: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: 28px;
+    scrollbar-width: none;
+  }
+
+  .editor-tabs[data-fade-start="true"] .wb-tab-strip,
+  .editor-tabs[data-fade-end="true"] .wb-tab-strip {
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent 100%
+    );
+  }
+
+  .editor-tabs .wb-tab {
+    position: relative;
+    z-index: 0;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    max-width: 240px;
+    height: 100%;
+    padding: 0 6px 0 0;
+    border-right: 1px solid var(--line);
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: pan-x;
+    box-shadow: none;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .editor-tabs .wb-tab::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: var(--tab-indicator);
+    background: var(--tab-accent, var(--wb-tab-accent, var(--accent)));
+    opacity: 0.22;
+    transform: scaleX(0.45);
+    transition:
+      opacity var(--dur-base) var(--ease-out),
+      transform var(--dur-base) var(--ease-out);
+  }
+
+  .editor-tabs .wb-tab-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    height: 100%;
+    padding: 0 4px 0 12px;
+    font-size: inherit;
+    font-weight: inherit;
+    touch-action: pan-x;
+  }
+
+  .editor-tabs .wb-tab .ft {
+    width: 14px;
+    height: 14px;
+  }
+
+  .editor-tabs .wb-tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .editor-tabs .wb-tab-hint {
+    overflow: hidden;
+    color: var(--fg-subtle);
+    font-size: var(--text-2xs);
+    text-overflow: ellipsis;
+  }
+
+  .editor-tabs .wb-tab[data-preview="true"] .wb-tab-label {
+    font-style: italic;
+  }
+
+  .editor-tabs .wb-tab[data-missing="true"] .wb-tab-label {
+    color: var(--danger);
+    text-decoration: line-through;
+  }
+
+  .editor-tabs .wb-tab[data-active="true"] {
+    background: var(--bg-editor);
+    color: var(--fg);
+    font-weight: var(--weight-medium);
+    box-shadow: none;
+  }
+
+  .editor-tabs .wb-tab[data-active="true"]::after {
+    opacity: 0.55;
+    transform: scaleX(1);
+  }
+
+  .editor-pane:focus-within .editor-tabs .wb-tab[data-active="true"] {
+    background: color-mix(
+      in oklab,
+      var(--tab-accent, var(--wb-tab-accent, var(--accent))) 6%,
+      var(--bg-editor)
+    );
+    color: var(--fg);
+    font-weight: var(--weight-semibold);
+  }
+
+  .editor-pane:focus-within .editor-tabs .wb-tab[data-active="true"]::after {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .editor-tabs .wb-tab[data-active="false"]:hover {
+      background: color-mix(
+        in oklab,
+        var(--tab-accent, var(--wb-tab-accent, var(--accent))) 5%,
+        var(--bg-hover)
+      );
+    }
+
+    .editor-tabs .wb-tab[data-active="false"]:hover::after {
+      opacity: 0.35;
+      transform: scaleX(0.75);
+    }
+  }
+
+  .editor-tabs .wb-tab[data-dragging="true"] {
+    z-index: 1;
+    background: var(--bg-hover);
+    opacity: 0.85;
+  }
+
+  .editor-tabs .wb-tab-trigger:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .editor-tabs .wb-tab-dirty {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--fg-muted);
+  }
+
+  .editor-tabs .wb-tab[data-active="true"] .wb-tab-dirty {
+    background: var(--dirty);
+  }
+
+  .editor-tabs .wb-tab-close {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: var(--radius-xs);
+    color: inherit;
+    opacity: 0;
+    transition:
+      opacity var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .editor-tabs .wb-tab[data-active="true"] .wb-tab-close {
+    opacity: 1;
+  }
+
+  .editor-tabs .wb-tab-close:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--focus);
+  }
+
+  @media (hover: hover) {
+    .editor-tabs .wb-tab:hover {
+      color: var(--fg);
+    }
+
+    .editor-tabs .wb-tab:hover .wb-tab-close {
+      opacity: 1;
+    }
+
+    .editor-tabs .wb-tab-close:hover {
+      background: var(--line);
+    }
+  }
+
+  .editor-crumbs {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    align-items: center;
+    height: 26px;
+    padding: 0 16px;
+    overflow: hidden;
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+
+  .editor-crumbs:empty {
+    display: none;
+  }
+
+  .editor-crumbs .ico {
+    width: 12px;
+    height: 12px;
+    color: var(--fg-subtle);
+  }
+
+  .editor-crumbs .is-current {
+    color: var(--fg);
+  }
+
+  @media (max-width: 768px) {
+    .editor-tabs.wb-tab-strip-row {
+      height: 44px;
+    }
+
+    .editor-tabs .wb-tab {
+      font-size: var(--text-sm);
+    }
+
+    .editor-tabs .wb-tab-close {
+      width: 28px;
+      height: 28px;
+    }
+
+    .editor-crumbs {
+      height: 24px;
+      padding: 0 12px;
+    }
+
+    .editor-pane .editor-virtualized-fold-toggle {
+      display: none;
+    }
+
+    .editor-tabs .wb-tab[data-active="true"] {
+      color: var(--fg);
+      font-weight: var(--weight-semibold);
+    }
+
+    .editor-tabs .wb-tab[data-active="true"]::after {
+      opacity: 1;
+    }
+
+    .editor-search-host {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      width: auto;
+      border-right: 0;
+    }
+  }
 }

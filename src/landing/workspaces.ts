@@ -15,6 +15,7 @@ import {
   saveWorkspaceHint,
   touchWorkspaceHint,
 } from "../workspace/hint";
+import type { TemplateId } from "../templates/metadata";
 import { storageName, workspaceIdOf } from "../workspace/paths";
 
 export { hasWorkspaceHints, removeWorkspaceHint, saveWorkspaceHint, touchWorkspaceHint };
@@ -191,6 +192,20 @@ export function retryStoredWorkspace(
       handoffSkipId = id;
       handoffSkipThroughSeq = discoverySeq;
     }
+    return result;
+  });
+}
+
+export function seedStoredWorkspace(
+  templateId: TemplateId,
+): Promise<{ readonly id: string; readonly meta: WorkspaceMeta }> {
+  return runSerialized(async () => {
+    const { seedWorkspace } = await import("../templates/seed");
+    const result = await seedWorkspace(templateId);
+    confirmedMissingIds.delete(result.id);
+    saveWorkspaceHint(result.id, result.meta);
+    handoffSkipId = result.id;
+    handoffSkipThroughSeq = discoverySeq;
     return result;
   });
 }

@@ -141,9 +141,7 @@ test("quick open runs Save all, and a matching command shows above the files", a
   await expect.poll(() => fileText(page, "a.txt")).toBe(typed);
 });
 
-test("a tab closed while its autosave waits for a file lock leaves the text for the next tab", async ({
-  page,
-}) => {
+test("a tab closed before its autosave lands leaves the text for the next tab", async ({ page }) => {
   test.skip(TAB_POLICY !== "attach", "two tabs share a workspace only with the attach policy");
   const id = await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
@@ -154,25 +152,18 @@ test("a tab closed while its autosave waits for a file lock leaves the text for 
   await expect(second.getByTestId("terminal-state")).toHaveText("ready");
   await openFile(page, "notes.txt");
 
-  // The second tab holds the file's lock, as its own save of the file would.
-  await second.evaluate((name) => {
-    const held = Promise.withResolvers<void>();
-    (globalThis as { releaseHeld?: () => void }).releaseHeld = held.resolve;
-    return new Promise<void>((granted) => {
-      void navigator.locks.request(name, () => {
-        granted();
-        return held.promise;
-      });
-    });
-  }, `sprockt:${id}:path:/workspace/notes.txt`);
+  // Hold the first tab's durable writes so its autosave cannot finish before pagehide closes it.
+  await page.evaluate(() => {
+    const files = globalThis.sprockt?.workspace?.files;
+    if (files) files.writeDurable = () => new Promise(() => {});
+  });
 
-  // The first tab's text goes nowhere but its own memory: autosave waits for the lock.
+  // The first tab's text goes nowhere on disk: autosave waits on the stalled durable write.
   await page.getByTestId("editor").click();
   await page.keyboard.insertText("draft");
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
   await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
   await page.close({ runBeforeUnload: false });
-  await second.evaluate(() => (globalThis as { releaseHeld?: () => void }).releaseHeld?.());
 
   // The second tab gets the text as an unsaved edit and autosaves it; the stored copy then goes.
   await openFile(second, "notes.txt");
