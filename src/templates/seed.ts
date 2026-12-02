@@ -23,13 +23,7 @@ import {
 } from "../workspace/metadata";
 import { createWorkspaceMeta, updateWorkspaceMetaName } from "../workspace/workspace-meta";
 
-export {
-  NotIncompleteError,
-  RetrySourceMismatchError,
-  WorkspaceBusyError,
-  WorkspaceIdTakenError,
-  WorkspaceMissingError,
-};
+export { RetrySourceMismatchError, WorkspaceIdTakenError };
 
 export interface OpenRenameOptions {
   readonly requireExisting: boolean;

@@ -21,10 +21,6 @@ export async function detectWorkspaceTargets(
   return detectProjectTargetsInFs(project);
 }
 
-export async function detectWorkspace(files: FileService): Promise<ProjectDetection> {
-  return (await detectWorkspaceTargets(files)).detection;
-}
-
 export const shellWord = (word: string) =>
   /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 

@@ -19,7 +19,7 @@ export interface UploadItem {
   readonly data?: Blob;
 }
 
-export interface ExportZipResult {
+interface ExportZipResult {
   readonly blob: Blob;
   /** Project paths left out because they are not portable (see `isPortablePath`). */
   readonly skipped: readonly string[];

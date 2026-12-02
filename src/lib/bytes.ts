@@ -35,7 +35,7 @@ export class ByteLimitError extends Error {
 }
 
 /** Reads a whole stream, throwing `ByteLimitError` as soon as it passes `limit` bytes. */
-export async function readAllBytes(
+async function readAllBytes(
   stream: ReadableStream<Uint8Array>,
   limit = Number.POSITIVE_INFINITY,
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -84,7 +84,7 @@ type ByteTransform = ReadableWritablePair<Uint8Array<ArrayBuffer>, Uint8Array>;
 
 // The DOM typings declare the writable side as `BufferSource`, which TypeScript will not
 // accept for a `ReadableStream<Uint8Array>`; the runtime takes any Uint8Array.
-export function compressionStream(format: CompressionFormat): ByteTransform {
+function compressionStream(format: CompressionFormat): ByteTransform {
   return new CompressionStream(format) as unknown as ByteTransform;
 }
 

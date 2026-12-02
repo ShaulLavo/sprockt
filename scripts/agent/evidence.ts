@@ -10,7 +10,7 @@ const APP_ROOTS = [
   ["import", SELECTORS.importer.page],
 ] as const;
 
-export interface ObservedProblems {
+interface ObservedProblems {
   readonly pageErrors: string[];
   readonly consoleErrors: string[];
   readonly consoleWarnings: string[];

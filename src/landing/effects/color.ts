@@ -13,10 +13,10 @@ export interface EffectPalette {
 export type PaletteKind = "light" | "dark" | "colour";
 export type Vec2 = readonly [number, number];
 export type Vec3 = readonly [number, number, number];
-export type Vec4 = readonly [number, number, number, number];
+type Vec4 = readonly [number, number, number, number];
 export type UniformValue = number | Vec2 | Vec3 | Vec4;
 
-export function clamp(v: number, a: number, b: number): number {
+function clamp(v: number, a: number, b: number): number {
   return Math.min(b, Math.max(a, v));
 }
 
@@ -28,7 +28,7 @@ function toGam(v: number): number {
   return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
 }
 
-export function hexToRgb(hex: string): Vec3 {
+function hexToRgb(hex: string): Vec3 {
   let h = hex.trim().replace(/^#/, "");
   if (h.length === 3 || h.length === 4) {
     h = h
@@ -42,7 +42,7 @@ export function hexToRgb(hex: string): Vec3 {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-export function rgbToHex(c: Vec3): string {
+function rgbToHex(c: Vec3): string {
   return (
     "#" +
     c
@@ -203,7 +203,7 @@ export function grainCSS(opacity = 0.08, frequency = 0.85): string {
   return `url("data:image/svg+xml,${svg.replace(/"/g, "'").replace(/</g, "%3C").replace(/>/g, "%3E").replace(/ /g, "%20")}")`;
 }
 
-export const GLSL_LIB = /* glsl */ `
+const GLSL_LIB = /* glsl */ `
 #if __VERSION__ >= 300
 out vec4 fxColor;
 uint fx_u32(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
@@ -267,9 +267,8 @@ float fx_calm(vec2 uv, vec2 at, float r) {
 }
 `;
 
-export const VERT_GL2 =
-  "#version 300 es\nin vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }";
-export const VERT_GL1 = "attribute vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }";
+const VERT_GL2 = "#version 300 es\nin vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }";
+const VERT_GL1 = "attribute vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }";
 
 function glslType(v: UniformValue): string {
   if (typeof v === "number") return "float";

@@ -19,7 +19,7 @@ export const PROBE = `(() => {
   });
 })();`;
 
-export const PREVIEW_FRAME = "[data-testid=wb-preview-iframe]";
+const PREVIEW_FRAME = "[data-testid=wb-preview-iframe]";
 
 interface Reply {
   readonly value?: unknown;
@@ -72,7 +72,7 @@ export async function inPreview<Result, Argument = undefined>(
 }
 
 /** The text of the first element matching `selector` in the previewed page. */
-export const previewText = (page: Page, selector: string, frame?: string): Promise<string | undefined> =>
+const previewText = (page: Page, selector: string, frame?: string): Promise<string | undefined> =>
   inPreview(page, (query) => document.querySelector(query)?.textContent ?? undefined, selector, frame);
 
 export interface PreviewWait {

@@ -52,7 +52,7 @@ export function touchesProject(names: readonly (string | null)[]): boolean {
 }
 
 /** Folders first, then by name, the way the explorer lists a directory. */
-export function compareEntries(a: DirEntry, b: DirEntry): number {
+function compareEntries(a: DirEntry, b: DirEntry): number {
   if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
   return (
     a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) ||

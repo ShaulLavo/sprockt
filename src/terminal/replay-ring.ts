@@ -33,7 +33,7 @@ export interface ReplayGroundTransition {
   readonly postBoundary: Uint8Array;
 }
 
-export interface ReplayPreAttachEscSplit {
+interface ReplayPreAttachEscSplit {
   /** Stream byte offset of the cancelling `ESC` that ended an earlier chunk. */
   readonly escOffset: number;
   /** Historical sequence closed by that `ESC` (`null` if oversized and dropped). */

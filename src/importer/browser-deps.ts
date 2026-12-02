@@ -69,7 +69,7 @@ const FOREGROUND_OPEN_TIMEOUT_MS = 30_000;
  * Atomically creates and claims a brand-new workspace under an exclusive non-stealing lock.
  * Returns `"taken"` if any workspace already exists or is held by another tab.
  */
-export async function createNewBrowserWriter(
+async function createNewBrowserWriter(
   id: string,
   signal?: AbortSignal,
   options: BrowserWriterOptions = {},
@@ -106,7 +106,7 @@ export async function openExistingBrowserWriter(
   return createIdleWriter(opened, notifyOnClose);
 }
 
-export function createBrowserWorkspaceDeps(options: BrowserWriterOptions = {}): NewWorkspaceDeps {
+function createBrowserWorkspaceDeps(options: BrowserWriterOptions = {}): NewWorkspaceDeps {
   return {
     createNew: (id, signal) => createNewBrowserWriter(id, signal, options),
     openExisting: (id, signal) => openExistingBrowserWriter(id, signal, options),

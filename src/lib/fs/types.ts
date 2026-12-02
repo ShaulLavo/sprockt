@@ -7,7 +7,7 @@
  * Paths are POSIX style and relative to the workspace root, without a leading
  * slash: `src/main.ts`. The root itself is `""`.
  */
-export type EntryKind = "file" | "directory" | "symlink";
+type EntryKind = "file" | "directory" | "symlink";
 
 export interface FsStat {
   readonly kind: EntryKind;

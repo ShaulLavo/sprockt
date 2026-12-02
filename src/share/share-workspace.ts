@@ -6,7 +6,7 @@ import { isMetaPath } from "../workspace/metadata";
 import { decodeShareFragment, encodeShareFragment, type EncodeShareResult, type ShareFile } from "./share";
 
 /** The share page's path; the snapshot rides in the fragment, which never reaches a server. */
-export const SHARE_PATH = "/s";
+const SHARE_PATH = "/s";
 
 export type ShareSource = Pick<FileService, "list" | "readBytes">;
 

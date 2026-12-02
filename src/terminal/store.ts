@@ -31,7 +31,7 @@ import {
   type TerminalTabs,
 } from "./tabs";
 
-export interface NewTerminal {
+interface NewTerminal {
   /** The tab's name; defaults to "bash", "bash 2" and so on. */
   readonly title?: string;
   /** Keep `title` pinned instead of letting OSC shell title sequences replace it. */
@@ -40,7 +40,7 @@ export interface NewTerminal {
   readonly placement?: "tab" | "split";
 }
 
-export type TerminalProcessWaitResult =
+type TerminalProcessWaitResult =
   | { readonly ok: true; readonly process: TerminalProcess }
   | {
       readonly ok: false;
@@ -60,7 +60,7 @@ export interface ManagedBrowserSession {
   dispose(): Promise<void>;
 }
 
-export type CreateBrowserSession = (options: SessionOptions) => Promise<ManagedBrowserSession>;
+type CreateBrowserSession = (options: SessionOptions) => Promise<ManagedBrowserSession>;
 
 export interface TerminalStoreOptions {
   readonly runtime: Runtime;
@@ -68,7 +68,7 @@ export interface TerminalStoreOptions {
   readonly createSession?: CreateBrowserSession;
 }
 
-export interface AttachViewOptions {
+interface AttachViewOptions {
   readonly initialSize: { readonly cols: number; readonly rows: number };
   readonly signal: AbortSignal;
   readonly onEvent: (event: TerminalStreamEvent) => void;

@@ -29,6 +29,22 @@ test("parseLocalPreviewAuthority omits canonical HTTP port 80 and preserves expl
   });
 });
 
+async function checkIdeBlocksPreviewCors(address: { port: number } | string | null | undefined) {
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  const port = address.port;
+  const id = await previewOriginId(`http://localhost:${port}`, "test-identity");
+  const previewHost = `${id}-3000-pv.localhost:${port}`;
+  const previewOrigin = `http://${previewHost}`;
+
+  // IDE responses must NOT grant CORS access to *.localhost preview origins.
+  const ideResponse = await fetch(`http://127.0.0.1:${port}/`, {
+    headers: { host: `localhost:${port}`, origin: previewOrigin },
+  });
+  expect(ideResponse.status).toBe(200);
+  expect(ideResponse.headers.get("access-control-allow-origin")).toBeNull();
+  return { port, previewHost, previewOrigin, ideResponse };
+}
+
 test("real Vite dev server excludes *.localhost from IDE CORS and isolates preview hosts", async () => {
   const server = await createServer({
     root: process.cwd(),
@@ -37,19 +53,7 @@ test("real Vite dev server excludes *.localhost from IDE CORS and isolates previ
   });
   try {
     await server.listen();
-    const address = server.httpServer?.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
-    const port = address.port;
-    const id = await previewOriginId(`http://localhost:${port}`, "test-identity");
-    const previewHost = `${id}-3000-pv.localhost:${port}`;
-    const previewOrigin = `http://${previewHost}`;
-
-    // IDE responses must NOT grant CORS access to *.localhost preview origins.
-    const ideResponse = await fetch(`http://127.0.0.1:${port}/`, {
-      headers: { host: `localhost:${port}`, origin: previewOrigin },
-    });
-    expect(ideResponse.status).toBe(200);
-    expect(ideResponse.headers.get("access-control-allow-origin")).toBeNull();
+    const { port, previewHost, ideResponse } = await checkIdeBlocksPreviewCors(server.httpServer?.address());
     expect(ideResponse.headers.get("cross-origin-opener-policy")).toBe("same-origin");
 
     // Unknown *.localhost subdomain gets 404 from preview worker and never reaches IDE routes or COOP/COEP.
@@ -106,19 +110,7 @@ test("real Vite preview server excludes *.localhost from IDE CORS, routes previe
     preview: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   try {
-    const address = server.httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
-    const port = address.port;
-    const id = await previewOriginId(`http://localhost:${port}`, "test-identity");
-    const previewHost = `${id}-3000-pv.localhost:${port}`;
-    const previewOrigin = `http://${previewHost}`;
-
-    // IDE responses must NOT grant CORS access to *.localhost preview origins in vite preview.
-    const ideResponse = await fetch(`http://127.0.0.1:${port}/`, {
-      headers: { host: `localhost:${port}`, origin: previewOrigin },
-    });
-    expect(ideResponse.status).toBe(200);
-    expect(ideResponse.headers.get("access-control-allow-origin")).toBeNull();
+    const { port, previewHost, previewOrigin } = await checkIdeBlocksPreviewCors(server.httpServer.address());
 
     // /preview-frame rewrites to /preview-frame.html preserving query string.
     const frameResponse = await fetch(

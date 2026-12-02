@@ -16,12 +16,12 @@ const WALK_SKIP_ERRNOS = new Set([44, 54]);
 const WALK_FALLBACK_ERRNOS = new Set([2, 6, 37, 58]);
 const WALK_RECONNECT_ERRNOS = new Set([11]);
 
-export interface WalkGlobPattern {
+interface WalkGlobPattern {
   readonly kind: "basename" | "path";
   readonly glob: string;
 }
 
-export interface WalkPlan {
+interface WalkPlan {
   readonly include: readonly WalkGlobPattern[];
   readonly exclude: readonly WalkGlobPattern[];
   readonly excludeDirectories: readonly WalkGlobPattern[];
@@ -29,21 +29,21 @@ export interface WalkPlan {
   readonly maxDepth: number | null;
 }
 
-export interface WalkCursor {
+interface WalkCursor {
   readonly id: number;
   readonly sequence: number;
 }
 
-export type WalkEntry =
+type WalkEntry =
   | { readonly kind: "file"; readonly path: string }
   | { readonly kind: "error"; readonly path: string; readonly errno: number };
 
-export interface WalkPage {
+interface WalkPage {
   readonly entries: readonly WalkEntry[];
   readonly next: WalkCursor | null;
 }
 
-export const PROJECT_WALK_PLAN: WalkPlan = {
+const PROJECT_WALK_PLAN: WalkPlan = {
   include: [],
   exclude: [
     { kind: "basename", glob: "node_modules" },
