@@ -202,6 +202,8 @@ export class TerminalReplayRing {
   private overflowed = false;
   private pendingUtf8: number[] = [];
   private pendingUtf8Expected = 0;
+  /** The pending code point or sequence began before the last `clear()`, so it is never recorded. */
+  private pendingPredatesClear = false;
 
   constructor(maxReplayBytes = MAX_REPLAY_BYTES, maxSequenceBytes = MAX_SEQUENCE_BUFFER_BYTES) {
     this.maxReplayBytes = maxReplayBytes;
@@ -234,17 +236,15 @@ export class TerminalReplayRing {
   }
 
   /**
-   * Drops everything retained so far, including a sequence still in progress: its start was
-   * output before the clear, so it must not become a replay record when its terminator arrives.
+   * Drops everything retained so far, including a code point or sequence still in progress: its
+   * start was output before the clear, so it must not become a replay record when it completes.
+   * Live delivery of that completion (`groundTransition`) is unchanged.
    */
   clear(): void {
     this.records.length = 0;
     this.recordHead = 0;
     this.totalReplayBytes = 0;
-    if (this.state === "ground") return;
-    this.overflowed = true;
-    this.sequenceParts.length = 0;
-    this.sequenceBytes = 0;
+    this.pendingPredatesClear = !this.inGround;
   }
 
   feed(chunk: Uint8Array): ReplayRingFeedResult {
@@ -275,7 +275,8 @@ export class TerminalReplayRing {
     const completed = Uint8Array.from(this.pendingUtf8);
     this.pendingUtf8.length = 0;
     this.pendingUtf8Expected = 0;
-    this.pushRecord(completed);
+    if (!this.pendingPredatesClear) this.pushRecord(completed);
+    this.pendingPredatesClear = false;
     const postBoundary = chunk.subarray(consumed);
     this.feedFromGround(chunk, consumed, chunkStartOffset);
     return { preAttachEscSplit: null, groundTransition: { completedSequence: completed, postBoundary } };
@@ -308,7 +309,10 @@ export class TerminalReplayRing {
   ): ReplayRingFeedResult {
     const escOffset = this.pendingEscOffset;
     const terminator = cancellationTerminator(cancelledState, true);
+    const predatesClear = this.pendingPredatesClear;
     const closedPrefix = this.finishSequence(EMPTY_BYTES, terminator);
+    // The replacement sequence starts with the same cancelling ESC, so it predates a clear too.
+    this.pendingPredatesClear = predatesClear;
     const postEscLive = prependByte(0x1b, chunk);
     const afterEscTransition = this.scanReplacementSequence(postEscLive, escOffset);
     return {
@@ -414,6 +418,7 @@ export class TerminalReplayRing {
     this.overflowed = false;
     this.pendingEscOffset = -1;
     this.state = "ground";
+    this.pendingPredatesClear = false;
   }
 
   private appendToSequence(slice: Uint8Array): void {
@@ -429,6 +434,7 @@ export class TerminalReplayRing {
   }
 
   private finishSequence(suffix: Uint8Array, terminator?: Uint8Array): Uint8Array | null {
+    const predatesClear = this.pendingPredatesClear;
     const extraBytes = suffix.byteLength + (terminator?.byteLength ?? 0);
     if (this.overflowed || this.sequenceBytes + extraBytes > this.maxSequenceBytes) {
       this.resetSequence();
@@ -444,7 +450,7 @@ export class TerminalReplayRing {
     }
     const complete = concatBytes(this.sequenceParts, this.sequenceBytes);
     this.resetSequence();
-    this.pushRecord(complete);
+    if (!predatesClear) this.pushRecord(complete);
     return complete;
   }
 

@@ -66,6 +66,7 @@ function makeWorkspace(initial: Record<string, string>) {
   let failReadFor: string | undefined;
   let holdRead: (() => Promise<void>) | undefined;
   let holdWrite: Promise<void> | undefined;
+  let onWriteHeld: (() => void) | undefined;
 
   const files: EditorWorkspace["files"] = {
     revision,
@@ -95,7 +96,10 @@ function makeWorkspace(initial: Record<string, string>) {
       };
     },
     async writeDurable(path, content, expectedVersion): Promise<DurableWriteResult> {
-      if (holdWrite) await holdWrite;
+      if (holdWrite) {
+        onWriteHeld?.();
+        await holdWrite;
+      }
       if (nextWriteMode === "owner-lost") {
         nextWriteMode = "durable";
         throw new Error("OWNER_LOST");
@@ -138,8 +142,10 @@ function makeWorkspace(initial: Record<string, string>) {
     setHoldRead(fn: (() => Promise<void>) | undefined) {
       holdRead = fn;
     },
-    setHoldWrite(promise: Promise<void> | undefined) {
+    /** Holds every write on `promise`; `onHeld` runs as each held write starts waiting. */
+    setHoldWrite(promise: Promise<void> | undefined, onHeld?: () => void) {
       holdWrite = promise;
+      onWriteHeld = onHeld;
     },
     emitChange(change: FileChange) {
       for (const listener of listeners) listener(change);
@@ -398,27 +404,24 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
       await loadDocumentDraft(editor.documents, "a.ts");
       editDraft(editor, "a.ts", "v2");
       const gate = Promise.withResolvers<void>();
-      ws.setHoldWrite(gate.promise);
+      const writing = Promise.withResolvers<void>();
+      ws.setHoldWrite(gate.promise, writing.resolve);
       const saving = persistDocumentDraft(editor.documents, "a.ts");
-      await Promise.resolve();
+      await writing.promise;
       let moved = false;
+      // The save is in flight, so the move reserves its paths and waits for it to drain.
       const move = editor.moveWithLock("a.ts", "b.ts", async () => {
         moved = true;
       });
-      await Promise.resolve();
       ws.writable.set(false);
       await expect(move).rejects.toThrow("open in another tab");
       gate.resolve();
       ws.setHoldWrite(undefined);
       await saving;
       expect(moved).toBe(false);
-      // The abandoned acquisition reserved nothing: an overlapping lock is granted right away.
-      const next = await Promise.race([
-        lockDocumentPaths(editor.documents, ["a.ts"]),
-        new Promise<"stuck">((resolve) => setTimeout(() => resolve("stuck"), 5_000)),
-      ]);
-      expect(next).not.toBe("stuck");
-      if (next !== "stuck") next.release();
+      // The abandoned acquisition reserved nothing: an overlapping lock is granted (a stranded
+      // reservation hangs here until the test times out).
+      (await lockDocumentPaths(editor.documents, ["a.ts"])).release();
     } finally {
       editor.dispose();
     }

@@ -431,11 +431,13 @@ const replayForNewView = (page: Page) =>
   page.evaluate(async () => {
     const terminals = globalThis.sprockt!.workspace!.terminals;
     const id = terminals.tabs.getSnapshot().focused!;
+    // Attach at the size the shell already has, so the probe does not resize the live PTY.
+    const { columns, rows } = terminals.handle(id)!.size().shell;
     const decoder = new TextDecoder();
     let text = "";
     const abort = new AbortController();
     const attachment = await terminals.attachView(id, {
-      initialSize: { cols: 80, rows: 24 },
+      initialSize: { cols: columns, rows },
       signal: abort.signal,
       onEvent: (event) => {
         if (event.type !== "replay") return;

@@ -117,11 +117,20 @@ describe("createSprocktHotkeys", () => {
       hotkeys.dispatcher.focus(hotkeys.editorPaneNode);
       expect(press(shellKeys[5])).toBe(true);
       expect(fired).toEqual([SPROCKT_HOTKEY.closeTab]);
-      if (platform !== "mac") {
-        expect(press(shellKeys[0])).toBe(true);
-        expect(press(shellKeys[1])).toBe(true);
-        expect(fired.slice(1)).toEqual([SPROCKT_HOTKEY.quickOpen, SPROCKT_HOTKEY.save]);
+      for (const stroke of platform === "mac" ? [shellKeys[1]] : shellKeys.slice(0, 5)) {
+        expect([stroke.label, press(stroke)]).toEqual([stroke.label, true]);
       }
+      const ideCommands =
+        platform === "mac"
+          ? [SPROCKT_HOTKEY.save]
+          : [
+              SPROCKT_HOTKEY.quickOpen,
+              SPROCKT_HOTKEY.save,
+              SPROCKT_HOTKEY.focusEditor,
+              SPROCKT_HOTKEY.focusPreview,
+              SPROCKT_HOTKEY.focusTerminal,
+            ];
+      expect(fired.slice(1)).toEqual(ideCommands);
 
       terminalNode.remove();
       hotkeys.dispose();

@@ -26,6 +26,27 @@ describe("TerminalReplayRing", () => {
     expect(decodeAll(ring.snapshot())).toBe("after\x1b]0;next\x07");
   });
 
+  it("clear drops a code point that began before it and keeps the output after it", () => {
+    const ring = new TerminalReplayRing();
+    const key = enc.encode("🔑");
+    ring.feed(key.subarray(0, 3));
+    ring.clear();
+    const completion = ring.feed(Uint8Array.from([key[3]!, 0x61]));
+    expect(dec.decode(completion.groundTransition!.completedSequence!)).toBe("🔑");
+    expect(decodeAll(ring.snapshot())).toBe("a");
+  });
+
+  it("clear drops an ESC that began before it when it introduces a replacement sequence", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("\x1b]0;secret\x1b"));
+    ring.clear();
+    ring.feed(enc.encode("[31mred"));
+    expect(decodeAll(ring.snapshot())).toBe("red");
+    ring.feed(enc.encode("\x1b]0;x\x1b"));
+    ring.feed(enc.encode("[1mbold"));
+    expect(decodeAll(ring.snapshot())).toBe("red\x1b]0;x\x1b\\\x1b[1mbold");
+  });
+
   it("buffers split CSI mode changes and emits complete sequence plus post-boundary text on Ground", () => {
     const ring = new TerminalReplayRing();
     const first = ring.feed(enc.encode("prefix\x1b[?2004"));
