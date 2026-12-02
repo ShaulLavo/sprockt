@@ -30,12 +30,12 @@ export interface ServerProcess {
 }
 
 /** The ports this tab's own programs listen on. */
-export interface LocalPorts {
+interface LocalPorts {
   current(): readonly number[];
   subscribe(listener: () => void): () => void;
 }
 
-export interface LineState {
+interface LineState {
   /** The workspace's dev server, in whichever tab it runs. */
   readonly status: DevServerStatus;
   /** Whether this tab runs it. Only that tab can stop it. */

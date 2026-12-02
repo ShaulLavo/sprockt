@@ -11,7 +11,7 @@ const BLOCK = 512;
 const MAX_META_BYTES = 1024 * 1024;
 const nameDecoder = new TextDecoder();
 
-export type TarEntryType = "file" | "directory" | "symlink" | "hardlink" | "other";
+type TarEntryType = "file" | "directory" | "symlink" | "hardlink" | "other";
 
 export interface TarHeader {
   readonly path: string;

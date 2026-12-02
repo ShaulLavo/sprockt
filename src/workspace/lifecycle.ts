@@ -2,11 +2,11 @@
 // workspace opens only after the previous one is fully torn down, and a workspace that is
 // closed while it is still starting is disposed the moment it arrives.
 
-export interface Disposable {
+interface Disposable {
   dispose(): Promise<void>;
 }
 
-export interface Opening<T> {
+interface Opening<T> {
   /** The session, once the previous one is gone and this one has started. */
   readonly session: Promise<T>;
   /** Ends this workspace, started or not. Resolves when its runtime is gone. */

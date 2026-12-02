@@ -31,7 +31,7 @@ import type { MatchingRefs } from "../src/importer/github/source.ts";
 import type { Fetch } from "../src/lib/bytes.ts";
 
 /** Cloudflare's Workers rate limiting binding (`ratelimits` in wrangler.jsonc). */
-export interface RateLimiter {
+interface RateLimiter {
   limit(options: { readonly key: string }): Promise<{ readonly success: boolean }>;
 }
 

@@ -5,12 +5,12 @@ import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core"
 
 const HEARTBEAT_MS = 4000;
 /** A tab not heard from for this long is gone (it crashed or its page froze). */
-export const PEER_TTL_MS = 10_000;
+const PEER_TTL_MS = 10_000;
 
 type Message = { readonly kind: "hello" | "here" | "bye"; readonly tab: string };
 
 /** Drops peers not heard from within the time limit. Returns the same map when nothing expired. */
-export function prunePeers(peers: ReadonlyMap<string, number>, now: number): ReadonlyMap<string, number> {
+function prunePeers(peers: ReadonlyMap<string, number>, now: number): ReadonlyMap<string, number> {
   const alive = Array.from(peers).filter(([, seen]) => now - seen < PEER_TTL_MS);
   return alive.length === peers.size ? peers : new Map(alive);
 }

@@ -12,13 +12,13 @@ import {
 } from "@shaulavo/hotkeys";
 import type { HotkeyAdapter, WorkbenchCommand } from "@shaulavo/workbench/core";
 import { ghosttyKeymap } from "ghostty-webgpu/hotkeys";
-import { SPROCKT_HOTKEY, type SprocktHotkeyCommandId } from "../workspace/session/slots";
+import { SPROCKT_HOTKEY } from "../workspace/session/slots";
 
-export { SPROCKT_HOTKEY, type SprocktHotkeyCommandId };
+export { SPROCKT_HOTKEY };
 
 export type SprocktPlatform = "mac" | "windows" | "linux";
 
-export function buildSprocktBindings(platform: SprocktPlatform): readonly Binding[] {
+function buildSprocktBindings(platform: SprocktPlatform): readonly Binding[] {
   const mac = platform === "mac";
   // Off macOS, Mod is Control, so these keys belong to the shell (readline history, i-search,
   // kill ring) while the terminal has focus. Alt+W is the shell's on every platform.

@@ -1,6 +1,6 @@
 export type BrowserEngine = "chromium" | "webkit" | "firefox";
-export type ColorScheme = "light" | "dark";
-export type CliVerb = "look" | "scenario" | "list";
+type ColorScheme = "light" | "dark";
+type CliVerb = "look" | "scenario" | "list";
 
 export interface ViewportSpec {
   readonly label: string;

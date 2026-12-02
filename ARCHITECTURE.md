@@ -186,20 +186,20 @@ Once the session flushes the accepted plan's removal, reloading the workspace re
 
 ## Packages and guests
 
-| Package                                                                        | Pin               | Source                                                                |
-| ------------------------------------------------------------------------------ | ----------------- | --------------------------------------------------------------------- |
-| `waffle` (`@waffle-os/runtime`)                                                | 0.0.159           | npm                                                                   |
-| `@waffle-os/relay`                                                             | 0.0.159           | npm                                                                   |
-| `waffle-base`, `waffle-git`                                                    | programs-v0.0.23  | GitHub release tarballs                                               |
-| `bash-web`                                                                     | 0.0.114           | npm                                                                   |
-| `bun-wasm`                                                                     | commit `05e05042` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
-| `@shaulavo/hotkeys`                                                            | 0.0.5             | npm                                                                   |
-| `@shaulavo/workbench`                                                          | 0.1.24            | npm                                                                   |
-| `ghostty-webgpu`                                                               | 0.3.35            | npm                                                                   |
-| `@singapore-editor/core`, `/diff`, `/react`, `/find`, `/gutters`, `/plugin-ui` | 0.2.15            | npm                                                                   |
-| `@singapore-editor/highlighting`, `/tree-sitter-languages`                     | 0.2.19            | npm (Tree-sitter grammars load per language, on first use)            |
-| `@singapore-editor/lsp-plugin`, `/tree-sitter`                                 | 0.2.18            | npm                                                                   |
-| `@singapore-editor/lsp`                                                        | 0.2.14            | npm                                                                   |
+| Package                                                          | Pin               | Source                                                                |
+| ---------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
+| `waffle` (`@waffle-os/runtime`)                                  | 0.0.159           | npm                                                                   |
+| `@waffle-os/relay`                                               | 0.0.159           | npm                                                                   |
+| `waffle-base`, `waffle-git`                                      | programs-v0.0.23  | GitHub release tarballs                                               |
+| `bash-web`                                                       | 0.0.114           | npm                                                                   |
+| `bun-wasm`                                                       | commit `05e05042` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
+| `@shaulavo/hotkeys`                                              | 0.0.5             | npm                                                                   |
+| `@shaulavo/workbench`                                            | 0.1.24            | npm                                                                   |
+| `ghostty-webgpu`                                                 | 0.3.35            | npm                                                                   |
+| `@singapore-editor/core`, `/diff`, `/react`, `/find`, `/gutters` | 0.2.15            | npm                                                                   |
+| `@singapore-editor/highlighting`, `/tree-sitter-languages`       | 0.2.19            | npm (Tree-sitter grammars load per language, on first use)            |
+| `@singapore-editor/lsp-plugin`, `/tree-sitter`                   | 0.2.18            | npm                                                                   |
+| `@singapore-editor/lsp`                                          | 0.2.14            | npm                                                                   |
 
 Guests are the WASM programs the workers run. They are published to the hash-addressed guest
 store, `bun-artifacts.shaulavo.dev/<sha256>/<file>.gz`, served gzip-encoded with immutable

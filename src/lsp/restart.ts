@@ -13,7 +13,7 @@ export interface RestartTiming {
   readonly minGapMs: number;
 }
 
-export const RESTART_TIMING: RestartTiming = { quietMs: 1000, minGapMs: 60_000 };
+const RESTART_TIMING: RestartTiming = { quietMs: 1000, minGapMs: 60_000 };
 
 export interface Clock {
   now(): number;

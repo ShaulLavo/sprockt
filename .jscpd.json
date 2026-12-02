@@ -1,0 +1,9 @@
+{
+  "format": ["tsx", "typescript"],
+  "crossFormats": [["typescript", "tsx"]],
+  "minLines": 10,
+  "minTokens": 100,
+  "mode": "mild",
+  "absolute": true,
+  "gitignore": true
+}

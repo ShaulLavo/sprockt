@@ -15,7 +15,7 @@
 // Ported in spirit from bun-wasm's `sandbox/src/dev-server-coordinator.ts`, without its reset and
 // handover machinery. No Solid and no DOM import: panes wrap `subscribe` in a signal.
 
-export type DevServerPhase = "starting" | "up" | "down";
+type DevServerPhase = "starting" | "up" | "down";
 
 /** What the owning tab says about its dev server. */
 export interface DevServerState {
@@ -34,9 +34,9 @@ export interface DevServerState {
   readonly setup?: "pending" | "complete";
 }
 
-export type DevServerUpdate = Pick<DevServerState, "phase" | "ports" | "command" | "targetId" | "setup">;
+type DevServerUpdate = Pick<DevServerState, "phase" | "ports" | "command" | "targetId" | "setup">;
 
-export type DevServerRole = "owner" | "follower";
+type DevServerRole = "owner" | "follower";
 
 /** Handed to the elected tab while it owns the server. */
 export interface DevServerLease {
@@ -88,7 +88,7 @@ type Message =
   | { readonly type: "stopped"; readonly lease: string }
   | { readonly type: "hello" };
 
-export function devServerLockName(workspaceId: string): string {
+function devServerLockName(workspaceId: string): string {
   return `sprockt:${workspaceId}:dev-server`;
 }
 

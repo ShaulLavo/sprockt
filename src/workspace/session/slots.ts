@@ -5,10 +5,10 @@
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { IconName } from "../../ui/icons";
 
-export type StatusTone = "neutral" | "ok" | "warn" | "danger";
+type StatusTone = "neutral" | "ok" | "warn" | "danger";
 
 /** A secondary control on a status item, such as the dev server's stop button. */
-export interface StatusAction {
+interface StatusAction {
   readonly label: string;
   readonly icon: IconName;
   run(): void;
@@ -56,7 +56,7 @@ export interface StatusItems {
   set(id: string, item: StatusItem | undefined): void;
 }
 
-export function sortStatus(entries: readonly StatusEntry[]): StatusEntry[] {
+function sortStatus(entries: readonly StatusEntry[]): StatusEntry[] {
   const rank = (entry: StatusEntry) => (entry.side === "end" ? 1 : 0);
   return entries.toSorted((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
 }
@@ -114,8 +114,6 @@ export const SPROCKT_HOTKEY = {
   nextTab: "sprockt.editor.nextTab",
   find: "sprockt.editor.find",
 } as const;
-
-export type SprocktHotkeyCommandId = (typeof SPROCKT_HOTKEY)[keyof typeof SPROCKT_HOTKEY];
 
 export interface EditorHotkeyScope {
   readonly adapter: { formatHint(commandId: string): string | undefined };

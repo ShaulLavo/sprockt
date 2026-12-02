@@ -3,17 +3,17 @@
 // Ctrl+S, so without this an edit would never reach the disk or the preview.
 
 /** How long after the last edit autosave waits, in milliseconds. */
-export const AUTOSAVE_DELAY = 1000;
+const AUTOSAVE_DELAY = 1000;
 
 /** What autosave reads of a draft to decide whether it may write it. */
-export interface AutosaveEntry {
+interface AutosaveEntry {
   readonly path: string;
   readonly dirty: boolean;
   readonly conflict: boolean;
   readonly missing: boolean;
 }
 
-export interface AutosaveBuffers {
+interface AutosaveBuffers {
   paths(): readonly string[];
   get(path: string): AutosaveEntry | undefined;
   /** Runs the autosave for `path`; `canWrite` is re-checked right before committing. */
@@ -56,7 +56,7 @@ const browserTimers: AutosaveTimers = {
  * Unsaved, with no conflict waiting for the person and a file to write to. A deleted file is not
  * written again behind the person's back: they save it on purpose if they want it back.
  */
-export function autosavable(entry: AutosaveEntry, isDetached: (path: string) => boolean): boolean {
+function autosavable(entry: AutosaveEntry, isDetached: (path: string) => boolean): boolean {
   if (!entry.dirty || entry.conflict || entry.missing) return false;
   return !isDetached(entry.path);
 }

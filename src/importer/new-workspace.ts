@@ -15,7 +15,7 @@ import {
   type WorkspaceMeta,
 } from "../workspace/metadata";
 
-export interface WorkspaceWriterFilesystem extends MetaFilesystem {
+interface WorkspaceWriterFilesystem extends MetaFilesystem {
   /** Removes a file or directory subtree at `path`; no-op if absent. */
   remove(path: string): Promise<unknown>;
 }

@@ -23,7 +23,7 @@ export async function collectFiles(
   return entries.sort(compareEntryPaths);
 }
 
-export function compareEntryPaths(a: FileEntry, b: FileEntry): number {
+function compareEntryPaths(a: FileEntry, b: FileEntry): number {
   if (a.path === b.path) return 0;
   return a.path < b.path ? -1 : 1;
 }

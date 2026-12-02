@@ -2,7 +2,7 @@ import type { Browser, Page } from "@playwright/test";
 import type { ParsedArgs } from "../args.ts";
 import type { EvidenceSession } from "../evidence.ts";
 
-export interface ScenarioContext {
+interface ScenarioContext {
   readonly browser: Browser;
   readonly page: Page;
   readonly baseUrl: string;

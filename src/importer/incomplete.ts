@@ -1,7 +1,7 @@
 // Finding and acting on workspaces whose writing was cut off (marker `state: "importing"` in
 // /.sprockt/workspace.json, see new-workspace.ts). Shared with the landing page and with
 // template seeding: anything that writes a new workspace through `createWorkspaceWithFiles`
-// gets the marker, and the landing list shows the result through `IncompleteImport`.
+// gets the marker, and the landing list shows the result through `IncompleteRow`.
 import { routePath } from "../routing/routes";
 import { storageName } from "../workspace/paths";
 import { INCOMPLETE, readMetaFile, type WorkspaceMeta } from "../workspace/metadata";
