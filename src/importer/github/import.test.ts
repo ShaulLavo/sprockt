@@ -459,5 +459,5 @@ describe("importGitHubRepo with a real git archive", () => {
 
     const sub = await importGitHubRepo(source("/github/acme/demo/tree/main/pkg"), { fetch });
     expect(sub.files.map((file) => file.path).sort()).toEqual(["package.json", "src/index.ts"]);
-  });
+  }, 60_000); // Hang cap only: five real git spawns take seconds on a loaded host.
 });
