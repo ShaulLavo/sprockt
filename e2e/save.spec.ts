@@ -109,3 +109,25 @@ test("a save does not overwrite a change the shell made under unsaved edits", as
   await expect.poll(() => editorText(page)).toBe("from-the-shell\n");
   await expect(page.getByTestId("editor-dirty")).toBeHidden();
 });
+
+test("a watch-only shell deletion marks an inactive clean tab missing without selecting it", async ({
+  page,
+}) => {
+  await newWorkspace(page);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  await writeFile(page, "a.txt", "alpha\n");
+  await writeFile(page, "b.txt", "beta\n");
+
+  await openFile(page, "a.txt");
+  await expect.poll(() => editorText(page)).toBe("alpha\n");
+  await openFile(page, "b.txt");
+  await expect.poll(() => editorText(page)).toBe("beta\n");
+  const tabA = page.locator('[data-testid="editor-tab"][data-path="a.txt"]');
+  await expect(tabA).not.toHaveAttribute("data-missing", "true");
+
+  // Delete a.txt from the shell (watch-only change) while b.txt stays selected.
+  await runInTerminal(page, "rm a.txt && echo REMOVED_OK");
+  await expect.poll(() => terminalText(page)).toContain("REMOVED_OK");
+  await expect(tabA).toHaveAttribute("data-missing", "true");
+  await expect.poll(() => editorText(page)).toBe("beta\n");
+});

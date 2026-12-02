@@ -600,4 +600,75 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
       editor.dispose();
     }
   });
+
+  test("queued autosave follows a background tab rename instead of skipping the write", async () => {
+    const ws = makeWorkspace({ "a.ts": "base", "other.ts": "other" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    const unsubA = subscribeDocumentDraft(editor.documents, "a.ts", () => {});
+    const unsubB = subscribeDocumentDraft(editor.documents, "b.ts", () => {});
+    try {
+      editor.setAutosave(true);
+      editor.open("other.ts");
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+      await loadDocumentDraft(editor.documents, "other.ts");
+      editDraft(editor, "a.ts", "edited");
+
+      const releaseMove = Promise.withResolvers<void>();
+      const moving = editor.moveWithLock("a.ts", "b.ts", async () => {
+        await releaseMove.promise;
+        ws.deleteDisk("a.ts");
+        ws.setDisk("b.ts", "base");
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Switching displayed tabs triggers autosave.flush() while the rename lock is held.
+      editor.setDisplayed("other.ts");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      releaseMove.resolve();
+      await moving;
+      for (let i = 0; i < 20; i += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+
+      expect(ws.disk.get("b.ts")?.text).toBe("edited");
+      expect(editor.hasUnsaved("b.ts")).toBe(false);
+    } finally {
+      unsubA();
+      unsubB();
+      editor.dispose();
+    }
+  });
+
+  test("deleting and recreating an open file in one batch reloads the recreated text and clears missing", async () => {
+    const ws = makeWorkspace({ "a.ts": "old" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    const unsub = subscribeDocumentDraft(editor.documents, "a.ts", () => {});
+    try {
+      editor.setAutosave(false);
+      editor.open("a.ts");
+      await loadDocumentDraft(editor.documents, "a.ts");
+
+      // Simulate a single batch where remove + write happened: revision starts a read, then removed hint fires.
+      ws.setDisk("a.ts", "recreated");
+      ws.revision.set(ws.revision.getSnapshot() + 1);
+      ws.emitChange({ paths: ["a.ts"], removed: ["a.ts"], moves: [], reset: false });
+
+      for (let i = 0; i < 20; i += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+      const entry = getDocumentDraft(editor.documents, "a.ts");
+      expect(entry?.missing).toBe(false);
+      expect(entry?.buffer.materializeFullText()).toBe("recreated");
+      expect(entry?.revision).toBe(ws.disk.get("a.ts")?.version);
+    } finally {
+      unsub();
+      editor.dispose();
+    }
+  });
 });
