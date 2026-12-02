@@ -19,6 +19,12 @@ export interface UploadItem {
   readonly data?: Blob;
 }
 
+export interface ExportZipResult {
+  readonly blob: Blob;
+  /** Project paths left out because they are not portable (see `isPortablePath`). */
+  readonly skipped: readonly string[];
+}
+
 export interface UploadResult {
   /** Project paths of the files and directories that were written. */
   readonly written: string[];
@@ -125,8 +131,11 @@ export interface FileService {
    * notification for the whole batch.
    */
   upload(items: readonly UploadItem[], directory: string): Promise<UploadResult>;
-  /** The whole project as a ZIP, without node_modules and .git. */
-  exportZip(): Promise<Blob>;
+  /**
+   * The whole project as a ZIP, without node_modules and .git. Files whose names other systems
+   * would misread (a backslash) are left out and listed in `skipped` instead of failing the export.
+   */
+  exportZip(): Promise<ExportZipResult>;
   /** Like `revision`, but says what changed, so a view can refresh only that. Returns an unsubscribe. */
   subscribe(listener: (change: FileChange) => void): () => void;
   /**

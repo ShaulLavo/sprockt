@@ -54,7 +54,7 @@ function makeHarness(overrides?: {
       if (overrides?.move) await overrides.move(from, to);
     },
     upload: async () => ({ written: [], skipped: 0 }),
-    exportZip: async () => new Blob(),
+    exportZip: async () => ({ blob: new Blob(), skipped: [] }),
     subscribe(listener) {
       listeners.add(listener);
       return () => {

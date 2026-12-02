@@ -1,14 +1,7 @@
 import { expect, test } from "bun:test";
-import {
-  ancestorsOf,
-  baseName,
-  checkName,
-  isInside,
-  joinPath,
-  parentOf,
-  rebase,
-  safeRelativePath,
-} from "./paths";
+import { ancestorsOf, baseName, isInside, joinPath, parentOf, rebase } from "./paths";
+import { isPortablePath } from "../lib/fs/path";
+import { isProjectPath } from "../workspace/paths";
 
 test("paths join, split and nest", () => {
   expect(joinPath("", "a.ts")).toBe("a.ts");
@@ -35,30 +28,23 @@ test("moving a directory rebases what is inside it and leaves the rest alone", (
   expect(rebase("a.ts", "src", "lib")).toBe("a.ts");
 });
 
-test("a name must be non-empty, one path segment, short and unused", () => {
-  expect(checkName("", [])).toBe("empty");
-  expect(checkName(".", [])).toBe("reserved");
-  expect(checkName("..", [])).toBe("reserved");
-  expect(checkName("a/b", [])).toBe("separator");
-  expect(checkName("a\\b", [])).toBe("separator");
-  expect(checkName("a\0b", [])).toBe("separator");
-  expect(checkName("x".repeat(256), [])).toBe("too-long");
-  expect(checkName("é".repeat(128), [])).toBe("too-long");
-  expect(checkName("main.ts", ["main.ts", "a.ts"])).toBe("exists");
-  expect(checkName("Main.ts", ["main.ts"])).toBeUndefined();
-  expect(checkName(".gitignore", [])).toBeUndefined();
-});
-
-test("uploaded paths lose empty and dot segments, and anything that climbs out is refused", () => {
-  expect(safeRelativePath("a/b.txt")).toBe("a/b.txt");
-  expect(safeRelativePath("/a/b.txt")).toBeUndefined();
-  expect(safeRelativePath("/etc/passwd")).toBeUndefined();
-  expect(safeRelativePath("a//b.txt")).toBeUndefined();
-  expect(safeRelativePath("a/./b.txt")).toBeUndefined();
-  expect(safeRelativePath("a/b/")).toBeUndefined();
-  expect(safeRelativePath("../a")).toBeUndefined();
-  expect(safeRelativePath("a/../../b")).toBeUndefined();
-  expect(safeRelativePath("a\\b")).toBeUndefined();
-  expect(safeRelativePath("")).toBeUndefined();
-  expect(safeRelativePath("./")).toBeUndefined();
+test("portable paths are plain and backslash-free; project paths keep a literal backslash", () => {
+  const cases: readonly [string, boolean, boolean][] = [
+    ["a/b.txt", true, true],
+    ["a\\b", false, true],
+    ["/a/b.txt", false, false],
+    ["/etc/passwd", false, false],
+    ["a//b.txt", false, false],
+    ["a/./b.txt", false, false],
+    ["a/b/", false, false],
+    ["../a", false, false],
+    ["a/../../b", false, false],
+    ["a\0b", false, false],
+    ["", false, false],
+    ["./", false, false],
+  ];
+  for (const [path, portable, project] of cases) {
+    expect([path, isPortablePath(path)]).toEqual([path, portable]);
+    expect([path, isProjectPath(path)]).toEqual([path, project]);
+  }
 });

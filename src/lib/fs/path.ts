@@ -11,6 +11,15 @@ export function normalizePath(path: string): string | undefined {
   return segments.join("/");
 }
 
+/**
+ * The portable-path rule for paths that cross to other systems (uploads, archives, share links,
+ * ZIP export): already normalized, non-empty, and free of backslashes, which Windows tools read
+ * as separators. Project paths inside the VFS follow the looser `isProjectPath` rule.
+ */
+export function isPortablePath(path: string): boolean {
+  return path !== "" && normalizePath(path) === path;
+}
+
 export function joinPath(dir: string, name: string): string {
   return dir === "" ? name : `${dir}/${name}`;
 }

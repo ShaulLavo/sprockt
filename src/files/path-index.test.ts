@@ -9,7 +9,6 @@ import {
 import {
   createProjectPathIndex,
   createWafflePathCrawler,
-  isValidProjectPath,
   listProjectPaths,
   walkPrunedProjectPaths,
   type WafflePathCrawlerHost,
@@ -17,6 +16,7 @@ import {
 } from "./path-index";
 import { createProjectFiles, type ProjectFilesystem, type ProjectWatchCallbacks } from "./project-files";
 import { createWaffleTestFilesystem } from "./waffle-test-fs";
+import { isProjectPath } from "../workspace/paths";
 
 type MemFS = MemoryBackend["fs"];
 const createMemFs = (): MemFS => new MemoryBackend().fs;
@@ -148,7 +148,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
     }
   });
 
-  test("listProjectPaths and isValidProjectPath preserve backslash filenames and reject traversal segments", async () => {
+  test("listProjectPaths and isProjectPath preserve backslash filenames and reject traversal segments", async () => {
     const mem = createMemFs();
     mem.mkdirp("/workspace/src");
     mem.writeFile("/workspace/src/a\\b.ts", "ok");
@@ -157,12 +157,12 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
 
     const paths = await listProjectPaths({ listFiles: async (dir) => mem.listFiles(dir) });
     expect(paths).toEqual(["src/a\\b.ts"]);
-    expect(isValidProjectPath("src/a\\b.ts")).toBe(true);
-    expect(isValidProjectPath("")).toBe(false);
-    expect(isValidProjectPath("/abs")).toBe(false);
-    expect(isValidProjectPath("a/../b")).toBe(false);
-    expect(isValidProjectPath("a/./b")).toBe(false);
-    expect(isValidProjectPath("a\0b")).toBe(false);
+    expect(isProjectPath("src/a\\b.ts")).toBe(true);
+    expect(isProjectPath("")).toBe(false);
+    expect(isProjectPath("/abs")).toBe(false);
+    expect(isProjectPath("a/../b")).toBe(false);
+    expect(isProjectPath("a/./b")).toBe(false);
+    expect(isProjectPath("a\0b")).toBe(false);
   });
 
   test("falls back to listProjectPaths when a nested directory hits Waffle's snapshot bound or a regular file is mode 0200", async () => {
