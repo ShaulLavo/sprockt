@@ -314,6 +314,11 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await assertHomeKeepsPaneOpen("terminal", "data-terminal");
 
   await page.setViewportSize({ width: 2560, height: 900 });
+  // Let the split layout rescale to the new width first; otherwise its resize pass can land after
+  // Home and grow the just-minimized preview proportionally (seen on WebKit in CI).
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
   await page.locator('[data-wb-splitter="preview"]').focus();
   await page.keyboard.press("Home");
   const previewAtHome = (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
