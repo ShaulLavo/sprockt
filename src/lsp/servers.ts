@@ -5,7 +5,7 @@
 // and needs `initializationOptions` (no automatic type acquisition, no syntax server), a
 // writable `/tmp` and TypeScript 6.0.x; the glue already passes `programs: "guest"` and
 // `onLeaderExit: "stop"`, which Bun and its forked tsserver need.
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { GuestServer } from "./glue";
 
 export interface TypeScriptServer {

@@ -3,7 +3,7 @@
 //
 // `isolated` keeps previewed code apart from the IDE, from other workspaces and from other
 // servers: each server gets an origin of its own (`<id>-<port>-pv.<preview domain>`).
-import type { PreviewServer as PreviewBackend } from "waffle/browser/preview";
+import type { PreviewServer as PreviewBackend } from "@waffle-os/runtime/preview";
 
 export type { PreviewBackend };
 

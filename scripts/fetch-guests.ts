@@ -7,6 +7,8 @@
 // checkouts and CI runs.
 import { readdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { shellGuest } from "bash-web/guest";
 import { guestEntries, guestMismatch, type GuestEntry, type GuestName } from "../src/runtime/guests";
 import { guestBytes } from "./guest-bytes";
 
@@ -18,11 +20,25 @@ function sha256(bytes: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 }
 
-async function verified(path: string, entry: GuestEntry): Promise<Uint8Array | undefined> {
+async function verified(
+  path: string,
+  entry: Pick<GuestEntry, "bytes" | "sha256">,
+): Promise<Uint8Array | undefined> {
   const file = Bun.file(path);
   if (!(await file.exists())) return undefined;
   const bytes = await file.bytes();
   return guestMismatch(entry, bytes.byteLength, sha256(bytes)) ? undefined : bytes;
+}
+
+async function stageShellGuest(): Promise<string> {
+  const target = join(staged, shellGuest.sha256, "shell-engine.wasm");
+  if (await verified(target, shellGuest)) return "already staged";
+  const sourcePath = fileURLToPath(shellGuest.url);
+  const bytes = await Bun.file(sourcePath).bytes();
+  const mismatch = guestMismatch(shellGuest, bytes.byteLength, sha256(bytes));
+  if (mismatch) throw new Error(`shell-engine.wasm: bash-web/guest mismatch (${mismatch})`);
+  await publish(target, bytes);
+  return "from package";
 }
 
 async function download(name: GuestName, entry: GuestEntry): Promise<Uint8Array> {
@@ -63,8 +79,12 @@ async function removeStale(keep: ReadonlySet<string>): Promise<void> {
 }
 
 const names = Object.keys(guestEntries) as GuestName[];
-const outcomes = await Promise.all(names.map((name) => stage(name, guestEntries[name])));
-await removeStale(new Set(names.map((name) => guestEntries[name].sha256)));
+const [shellOutcome, ...outcomes] = await Promise.all([
+  stageShellGuest(),
+  ...names.map((name) => stage(name, guestEntries[name])),
+]);
+await removeStale(new Set([shellGuest.sha256].concat(names.map((name) => guestEntries[name].sha256))));
+console.log(`shell-engine.wasm: ${shellOutcome} (${(shellGuest.bytes / 1024 / 1024).toFixed(1)} MB)`);
 for (const [index, name] of names.entries()) {
   const megabytes = (guestEntries[name].bytes / 1024 / 1024).toFixed(1);
   console.log(`${name}: ${outcomes[index]} (${megabytes} MB)`);

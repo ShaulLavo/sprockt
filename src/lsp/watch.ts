@@ -5,7 +5,7 @@
 // re-reads the disk; the editor re-opens its documents with their unsaved text.
 import { pathToFileUri } from "@singapore-editor/lsp";
 import type { LanguageServerConnectionContext } from "@singapore-editor/lsp/editor";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import { watchFilesystemEvents, type WatchEvent } from "../files/watch";
 import { fileChangeType, isWatchedPath, projectRelativeName, type FileChangeType } from "./project";
 import { createRestartScheduler } from "./restart";

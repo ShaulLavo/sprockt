@@ -15,6 +15,7 @@ import {
   saveWorkspaceHint,
   touchWorkspaceHint,
 } from "../workspace/hint";
+import type { TemplateId } from "../templates/metadata";
 import { storageName, workspaceIdOf } from "../workspace/paths";
 
 export { hasWorkspaceHints, removeWorkspaceHint, saveWorkspaceHint, touchWorkspaceHint };
@@ -116,6 +117,7 @@ export function listStoredWorkspaces(): Promise<StoredWorkspaceSummary[]> {
           const name = storageName(id);
           const outcome = await inspectIdleWorkspaceMeta(name, WORKSPACE_META_PATH);
           if (outcome.status === "missing") return undefined;
+          if (outcome.status === "unreadable") return unverifiedWorkspace(id, false);
           if (
             outcome.status === "idle" ||
             (confirmedMissingIds.has(id) && (await hasOpenIndexedDbWorkspace(name)))
@@ -191,6 +193,20 @@ export function retryStoredWorkspace(
       handoffSkipId = id;
       handoffSkipThroughSeq = discoverySeq;
     }
+    return result;
+  });
+}
+
+export function seedStoredWorkspace(
+  templateId: TemplateId,
+): Promise<{ readonly id: string; readonly meta: WorkspaceMeta }> {
+  return runSerialized(async () => {
+    const { seedWorkspace } = await import("../templates/seed");
+    const result = await seedWorkspace(templateId);
+    confirmedMissingIds.delete(result.id);
+    saveWorkspaceHint(result.id, result.meta);
+    handoffSkipId = result.id;
+    handoffSkipThroughSeq = discoverySeq;
     return result;
   });
 }

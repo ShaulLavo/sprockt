@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createSubscribable } from "@shaulavo/workbench/core";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { WorkspaceSession } from "../workspace/session";
 import { createTerminalStore, type ManagedBrowserSession } from "./store";
 import {

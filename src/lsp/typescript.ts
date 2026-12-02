@@ -6,7 +6,7 @@
 // Order matters: the plugin starts the server as soon as it is mounted, so the program is
 // installed first. Otherwise the first start fails with ExecutableNotFound and uses up the
 // first restart delay.
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { EditorHostContext, EditorPluginSet } from "../editor/plugins";
 import { watchFilesystemEvents, type WatchUpdate } from "../files/watch";
 import { STATUS_SLOT, type StatusItem } from "../workspace/session/slots";

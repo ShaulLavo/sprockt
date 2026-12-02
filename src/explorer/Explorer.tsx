@@ -10,7 +10,7 @@ import {
   type FileTreeViewHandle,
   type TreeEntryRow,
 } from "@shaulavo/workbench/tree";
-import type { EditorStore } from "../editor/store";
+import type { SprocktEditor } from "../editor/adapter";
 import { DestinationExistsError, FolderGoneError } from "../files/errors";
 import type { UploadItem } from "../files/service";
 import { zipFilename } from "../workspace/workspace-meta";
@@ -107,7 +107,7 @@ function formatOperationError(error: unknown): string {
   });
 }
 
-export function Explorer(props: { readonly store: EditorStore }) {
+export function Explorer(props: { readonly store: SprocktEditor }) {
   const { store } = props;
   const workspace = useWorkspace();
   const { files } = workspace;
@@ -206,7 +206,7 @@ export function Explorer(props: { readonly store: EditorStore }) {
   useSubscribable(workspaceHintsRevision);
   const projectName = workspaceName(workspace.id);
   const tabs = useSubscribable(store.tabs);
-  const dirtyList = useSubscribable(store.buffers.dirtyPaths);
+  const dirtyList = useSubscribable(store.dirtyPaths);
   const dirtyPaths = useMemo(() => {
     const dirtySet = new Set(dirtyList);
     const dirty = new Set<string>();

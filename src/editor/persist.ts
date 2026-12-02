@@ -1,6 +1,6 @@
 // Open tabs and the active tab, remembered per workspace in this browser. A convenience: when the
 // storage is missing, full or blocked the editor simply starts with no tabs.
-import type { EditorTab } from "./tabs";
+import type { EditorTab } from "./adapter";
 
 export interface SavedTabs {
   readonly tabs: readonly EditorTab[];

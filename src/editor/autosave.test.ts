@@ -1,37 +1,110 @@
 import { expect, test } from "bun:test";
+import { createSubscribable } from "@shaulavo/workbench/core";
+import {
+  getDocumentDraft,
+  isDraftEntryDirty,
+  loadDocumentDraft,
+  lockDocumentPaths,
+  subscribeDocumentDraft,
+} from "@shaulavo/workbench/editor";
+import { createAnchorSelection, createSelectionSet } from "@singapore-editor/core";
+import type { FilesystemVersion } from "@waffle-os/runtime";
+import type { DurableWriteResult, FileChange } from "../files/service";
+import { createSprocktEditor, isDetached, type EditorWorkspace, type SprocktEditor } from "./adapter";
 import {
   AUTOSAVE_SETTING_KEY,
-  createAutosave,
   loadAutosaveSetting,
   storeAutosaveSetting,
   type AutosaveTimers,
 } from "./autosave";
-import { createBufferSet, isDetached } from "./buffers";
 
-/** An in-memory FileService whose writes check the expected text first, as the real one does. */
-function memoryFiles(initial: Record<string, string>) {
-  const disk = new Map(Object.entries(initial));
-  const writes: string[] = [];
-  /** While set, every write waits on it after it was counted, as a slow storage would. */
-  const hold: { gate: Promise<void> | undefined } = { gate: undefined };
+function memoryStorage() {
+  const map = new Map<string, string>();
   return {
+    get length() {
+      return map.size;
+    },
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => void map.set(key, value),
+    removeItem: (key: string) => void map.delete(key),
+  };
+}
+
+function memoryWorkspace(initial: Record<string, string>, writableInitial = true) {
+  let versionSeq = 0;
+  const nextVersion = () => `1:${(versionSeq += 1)}` as FilesystemVersion;
+  const disk = new Map<string, { text: string; version: FilesystemVersion }>(
+    Object.entries(initial).map(([path, text]) => [path, { text, version: nextVersion() }]),
+  );
+  const writes: string[] = [];
+  const hold: { gate: Promise<void> | undefined } = { gate: undefined };
+  const revision = createSubscribable(0);
+  const writable = createSubscribable(writableInitial);
+  const listeners = new Set<(change: FileChange) => void>();
+
+  const files: EditorWorkspace["files"] = {
+    revision,
+    writable,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async size(path) {
+      const item = disk.get(path);
+      return item ? new TextEncoder().encode(item.text).length : undefined;
+    },
+    async readVersioned(path) {
+      const item = disk.get(path);
+      if (!item) return undefined;
+      return {
+        text: item.text,
+        version: item.version,
+        byteLength: new TextEncoder().encode(item.text).length,
+      };
+    },
+    async writeDurable(path, content, expectedVersion): Promise<DurableWriteResult> {
+      const current = disk.get(path);
+      if (expectedVersion === undefined) {
+        if (current) {
+          return { written: false, currentText: current.text, currentRevision: current.version };
+        }
+      } else if (!current || current.version !== expectedVersion) {
+        return { written: false, currentText: current?.text, currentRevision: current?.version };
+      }
+      writes.push(path);
+      if (hold.gate) await hold.gate;
+      const version = nextVersion();
+      disk.set(path, { text: content, version });
+      return { written: true, nextRevision: version, durable: true };
+    },
+  };
+
+  return {
+    id: `ws-autosave-${crypto.randomUUID()}`,
+    files,
     disk,
     writes,
     hold,
-    saved: () => Promise.resolve(),
-    read: async (path: string) => disk.get(path),
-    async writeIfUnchanged(path: string, content: string, expected: string | undefined) {
-      const current = disk.get(path);
-      if (current !== expected) return { written: false as const, current };
-      writes.push(path);
-      if (hold.gate) await hold.gate;
-      disk.set(path, content);
-      return { written: true as const };
+    writable,
+    setDisk(path: string, text: string) {
+      disk.set(path, { text, version: nextVersion() });
+    },
+    deleteDisk(path: string) {
+      disk.delete(path);
+    },
+    emitChange(change: Partial<FileChange>) {
+      const full: FileChange = {
+        paths: change.paths ?? [],
+        reset: change.reset ?? false,
+        moves: change.moves ?? [],
+        removed: change.removed ?? [],
+      };
+      for (const listener of listeners) listener(full);
     },
   };
 }
 
-/** Timers a test advances by hand. */
 function manualTimers() {
   let now = 0;
   const pending = new Map<number, { at: number; run: () => void }>();
@@ -61,254 +134,296 @@ function manualTimers() {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function setUp(initial: Record<string, string>, settings: { enabled?: boolean; writable?: boolean } = {}) {
-  const files = memoryFiles(initial);
+  const ws = memoryWorkspace(initial, settings.writable ?? true);
   const clock = manualTimers();
-  const state = { enabled: settings.enabled ?? true, writable: settings.writable ?? true };
-  // The store wires it the same way: every edit restarts the wait.
-  const autosave = createAutosave({
-    buffers: {
-      paths: () => buffers.paths(),
-      get: (path) => buffers.get(path),
-      save: (path, options) => buffers.save(path, options),
-    },
-    enabled: () => state.enabled,
-    writable: () => state.writable,
-    isDetached,
-    timers: clock.timers,
+  const storage = memoryStorage();
+  if (settings.enabled === false) storeAutosaveSetting(storage, false);
+  const editor = createSprocktEditor(ws, {
+    storage,
+    locks: undefined,
+    autosaveTimers: clock.timers,
   });
-  const buffers = createBufferSet(files, { onChange: () => autosave.edited() });
-  return { files, clock, state, autosave, buffers };
+  return { ws, clock, editor };
 }
 
-type Buffers = ReturnType<typeof createBufferSet>;
-
-function type(buffers: Buffers, path: string, text: string): void {
-  const session = buffers.get(path)?.session;
-  if (!session) throw new Error(`${path} is not open`);
-  const end = session.materializeFullText().length;
-  session.applyEdits([{ from: end, to: end, text }]);
+function type(editor: SprocktEditor, path: string, text: string): void {
+  const entry = getDocumentDraft(editor.documents, path);
+  if (!entry) throw new Error(`${path} is not open`);
+  const snap = entry.buffer.getSnapshot();
+  entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, snap.length, snap.length)]), [
+    { from: snap.length, to: snap.length, text },
+  ]);
 }
 
 test("an edit is saved once a second has passed since the last keystroke", async () => {
-  const { files, clock, buffers } = setUp({ "a.txt": "one" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", " t");
-  clock.advance(600);
-  type(buffers, "a.txt", "wo");
-  // The second keystroke started the wait again.
-  clock.advance(600);
-  await settle();
-  expect(files.disk.get("a.txt")).toBe("one");
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
-  clock.advance(400);
-  await settle();
-  expect(files.disk.get("a.txt")).toBe("one two");
-  expect(files.writes).toEqual(["a.txt"]);
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
+  const { ws, clock, editor } = setUp({ "a.txt": "one" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", " t");
+    clock.advance(600);
+    type(editor, "a.txt", "wo");
+    clock.advance(600);
+    await settle();
+    expect(ws.disk.get("a.txt")?.text).toBe("one");
+    expect(editor.hasUnsaved("a.txt")).toBe(true);
+    clock.advance(400);
+    await settle();
+    expect(ws.disk.get("a.txt")?.text).toBe("one two");
+    expect(ws.writes).toEqual(["a.txt"]);
+    expect(editor.hasUnsaved("a.txt")).toBe(false);
+  } finally {
+    editor.dispose();
+  }
 });
 
-test("a flush saves every unsaved buffer at once and cancels the pending wait", async () => {
-  const { files, clock, autosave, buffers } = setUp({ "a.txt": "A", "b.txt": "B", "c.txt": "C" });
-  await buffers.load("a.txt");
-  await buffers.load("b.txt");
-  await buffers.load("c.txt");
-  type(buffers, "a.txt", "1");
-  type(buffers, "b.txt", "2");
-  expect(clock.count()).toBe(1);
-  await autosave.flush();
-  expect(files.disk.get("a.txt")).toBe("A1");
-  expect(files.disk.get("b.txt")).toBe("B2");
-  // A clean buffer is not written.
-  expect(files.writes.toSorted()).toEqual(["a.txt", "b.txt"]);
-  expect(clock.count()).toBe(0);
+test("a flush saves every unsaved draft at once and cancels the pending wait", async () => {
+  const { ws, clock, editor } = setUp({ "a.txt": "A", "b.txt": "B", "c.txt": "C" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    await loadDocumentDraft(editor.documents, "b.txt");
+    await loadDocumentDraft(editor.documents, "c.txt");
+    type(editor, "a.txt", "1");
+    type(editor, "b.txt", "2");
+    expect(clock.count()).toBe(1);
+    await editor.flushAutosave();
+    expect(ws.disk.get("a.txt")?.text).toBe("A1");
+    expect(ws.disk.get("b.txt")?.text).toBe("B2");
+    expect(ws.writes.toSorted()).toEqual(["a.txt", "b.txt"]);
+    expect(clock.count()).toBe(0);
+  } finally {
+    editor.dispose();
+  }
 });
 
-test("reloading a clean buffer from disk is not an edit and starts no save", async () => {
-  const { files, clock, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  files.disk.set("a.txt", "A from the shell");
-  await buffers.sync();
-  expect(buffers.get("a.txt")?.session.materializeFullText()).toBe("A from the shell");
-  expect(clock.count()).toBe(0);
-  expect(files.writes).toEqual([]);
+test("reloading a clean draft from disk is not an edit and starts no save", async () => {
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    ws.setDisk("a.txt", "A from the shell");
+    await editor.syncFromDisk();
+    expect(getDocumentDraft(editor.documents, "a.txt")?.buffer.materializeFullText()).toBe(
+      "A from the shell",
+    );
+    expect(clock.count()).toBe(0);
+    expect(ws.writes).toEqual([]);
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("a conflict is never resolved by autosave: the disk keeps the other change", async () => {
-  const { files, clock, autosave, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", " mine");
-  // The shell writes the file before the idle wait is over.
-  files.disk.set("a.txt", "A from the shell");
-  await buffers.sync();
-  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from the shell" });
-  clock.advance(1000);
-  await settle();
-  await autosave.flush();
-  type(buffers, "a.txt", " more");
-  clock.advance(1000);
-  await settle();
-  expect(files.writes).toEqual([]);
-  expect(files.disk.get("a.txt")).toBe("A from the shell");
-  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from the shell" });
-  expect(buffers.get("a.txt")?.session.materializeFullText()).toBe("A mine more");
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", " mine");
+    ws.setDisk("a.txt", "A from the shell");
+    await editor.syncFromDisk();
+    expect(getDocumentDraft(editor.documents, "a.txt")?.conflict?.diskText).toBe("A from the shell");
+    clock.advance(1000);
+    await settle();
+    await editor.flushAutosave();
+    type(editor, "a.txt", " more");
+    clock.advance(1000);
+    await settle();
+    expect(ws.writes).toEqual([]);
+    expect(ws.disk.get("a.txt")?.text).toBe("A from the shell");
+    expect(getDocumentDraft(editor.documents, "a.txt")?.buffer.materializeFullText()).toBe("A mine more");
+    expect(editor.hasUnsaved("a.txt")).toBe(true);
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("a change on disk that autosave's own write runs into becomes a conflict, not an overwrite", async () => {
-  const { files, clock, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", " mine");
-  // No change event has arrived yet: the save itself finds the disk moved.
-  files.disk.set("a.txt", "A from another tab");
-  clock.advance(1000);
-  await settle();
-  expect(files.disk.get("a.txt")).toBe("A from another tab");
-  expect(buffers.get("a.txt")?.conflict.getSnapshot()).toEqual({ diskText: "A from another tab" });
-  // Further typing does not retry over it.
-  type(buffers, "a.txt", "!");
-  clock.advance(1000);
-  await settle();
-  expect(files.writes).toEqual([]);
-  expect(files.disk.get("a.txt")).toBe("A from another tab");
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", " mine");
+    ws.setDisk("a.txt", "A from another tab");
+    clock.advance(1000);
+    await settle();
+    expect(ws.disk.get("a.txt")?.text).toBe("A from another tab");
+    expect(getDocumentDraft(editor.documents, "a.txt")?.conflict?.diskText).toBe("A from another tab");
+    type(editor, "a.txt", "!");
+    clock.advance(1000);
+    await settle();
+    expect(ws.writes).toEqual([]);
+    expect(ws.disk.get("a.txt")?.text).toBe("A from another tab");
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("a file deleted under unsaved edits is not written again by autosave", async () => {
-  const { files, autosave, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", " kept");
-  files.disk.delete("a.txt");
-  await buffers.sync();
-  expect(buffers.get("a.txt")?.missing.getSnapshot()).toBe(true);
-  await autosave.flush();
-  expect(files.disk.has("a.txt")).toBe(false);
-  expect(buffers.get("a.txt")?.session.materializeFullText()).toBe("A kept");
+  const { ws, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", " kept");
+    ws.deleteDisk("a.txt");
+    await editor.syncFromDisk();
+    expect(getDocumentDraft(editor.documents, "a.txt")?.missing).toBe(true);
+    await editor.flushAutosave();
+    expect(ws.disk.has("a.txt")).toBe(false);
+    expect(getDocumentDraft(editor.documents, "a.txt")?.buffer.materializeFullText()).toBe("A kept");
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("a draft moved aside is not given a file by autosave", async () => {
-  const { files, autosave, buffers } = setUp({ "a.txt": "A", "b.txt": "B" });
-  await buffers.load("a.txt");
-  await buffers.load("b.txt");
-  type(buffers, "b.txt", " draft");
-  // a.txt moves onto b.txt: the draft goes to a detached key.
-  files.disk.set("b.txt", "A");
-  files.disk.delete("a.txt");
-  const [aside] = buffers.rename("a.txt", "b.txt");
-  expect(aside && isDetached(aside.to)).toBe(true);
-  await autosave.flush();
-  expect(files.writes).toEqual([]);
-  expect(aside && buffers.get(aside.to)?.dirty.getSnapshot()).toBe(true);
+  const { ws, editor } = setUp({ "a.txt": "A", "b.txt": "B" });
+  try {
+    editor.open("a.txt");
+    editor.open("b.txt");
+    await loadDocumentDraft(editor.documents, "a.txt");
+    await loadDocumentDraft(editor.documents, "b.txt");
+    type(editor, "b.txt", " draft");
+    await editor.moveWithLock("a.txt", "b.txt", async () => {
+      ws.setDisk("b.txt", "A");
+      ws.deleteDisk("a.txt");
+    });
+    const detachedTab = editor.tabs.getSnapshot().find((tab) => isDetached(tab.path));
+    expect(detachedTab).toBeDefined();
+    await editor.flushAutosave();
+    expect(ws.writes).toEqual([]);
+    expect(detachedTab && editor.hasUnsaved(detachedTab.path)).toBe(true);
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("with autosave off, or after another tab took the workspace, nothing is written", async () => {
   const off = setUp({ "a.txt": "A" }, { enabled: false });
-  await off.buffers.load("a.txt");
-  type(off.buffers, "a.txt", "1");
-  expect(off.clock.count()).toBe(0);
-  await off.autosave.flush();
-  expect(off.files.writes).toEqual([]);
+  try {
+    await loadDocumentDraft(off.editor.documents, "a.txt");
+    type(off.editor, "a.txt", "1");
+    expect(off.clock.count()).toBe(0);
+    await off.editor.flushAutosave();
+    expect(off.ws.writes).toEqual([]);
+  } finally {
+    off.editor.dispose();
+  }
 
   const lost = setUp({ "a.txt": "A" });
-  await lost.buffers.load("a.txt");
-  type(lost.buffers, "a.txt", "1");
-  lost.state.writable = false;
-  lost.clock.advance(1000);
-  await settle();
-  expect(lost.files.writes).toEqual([]);
-  expect(lost.buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
+  try {
+    await loadDocumentDraft(lost.editor.documents, "a.txt");
+    type(lost.editor, "a.txt", "1");
+    lost.ws.writable.set(false);
+    lost.clock.advance(1000);
+    await settle();
+    expect(lost.ws.writes).toEqual([]);
+    expect(lost.editor.hasUnsaved("a.txt")).toBe(true);
+  } finally {
+    lost.editor.dispose();
+  }
 });
 
 test("turning autosave off cancels a save that was waiting", async () => {
-  const { files, clock, state, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", "1");
-  state.enabled = false;
-  clock.advance(1000);
-  await settle();
-  expect(files.writes).toEqual([]);
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", "1");
+    editor.setAutosave(false);
+    clock.advance(1000);
+    await settle();
+    expect(ws.writes).toEqual([]);
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("edits made while autosave writes stay unsaved and are saved after the next pause", async () => {
-  const { files, clock, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", "1");
-  clock.advance(1000);
-  // The write is running; the person keeps typing.
-  type(buffers, "a.txt", "2");
-  await settle();
-  expect(files.disk.get("a.txt")).toBe("A1");
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(true);
-  clock.advance(1000);
-  await settle();
-  expect(files.disk.get("a.txt")).toBe("A12");
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", "1");
+    const gate = Promise.withResolvers<void>();
+    ws.hold.gate = gate.promise;
+    clock.advance(1000);
+    await settle();
+    type(editor, "a.txt", "2");
+    ws.hold.gate = undefined;
+    gate.resolve();
+    await settle();
+    expect(ws.disk.get("a.txt")?.text).toBe("A1");
+    expect(editor.hasUnsaved("a.txt")).toBe(true);
+    clock.advance(1000);
+    await settle();
+    expect(ws.disk.get("a.txt")?.text).toBe("A12");
+    expect(editor.hasUnsaved("a.txt")).toBe(false);
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("a file deleted while its autosave waited for a move lock is not written again", async () => {
-  const { files, autosave, buffers } = setUp({ "docs/a.txt": "A" });
-  await buffers.load("docs/a.txt");
-  type(buffers, "docs/a.txt", " edited");
-  // A folder operation holds the path; the autosave is asked for while it waits.
-  const lock = await buffers.lock(["docs"]);
-  const saving = autosave.flush();
-  // The operation deleted the folder.
-  files.disk.delete("docs/a.txt");
-  buffers.markRemoved(["docs"]);
-  lock.release();
-  await saving;
-  expect(files.writes).toEqual([]);
-  expect(files.disk.has("docs/a.txt")).toBe(false);
-  expect(buffers.get("docs/a.txt")?.session.materializeFullText()).toBe("A edited");
+  const { ws, editor } = setUp({ "docs/a.txt": "A" });
+  try {
+    await loadDocumentDraft(editor.documents, "docs/a.txt");
+    type(editor, "docs/a.txt", " edited");
+    const lock = await lockDocumentPaths(editor.documents, ["docs"]);
+    const saving = editor.flushAutosave();
+    ws.deleteDisk("docs/a.txt");
+    ws.emitChange({ removed: ["docs"] });
+    lock.release();
+    await saving;
+    expect(ws.writes).toEqual([]);
+    expect(ws.disk.has("docs/a.txt")).toBe(false);
+    expect(getDocumentDraft(editor.documents, "docs/a.txt")?.buffer.materializeFullText()).toBe("A edited");
+  } finally {
+    editor.dispose();
+  }
 });
 
 test("many autosave requests while one write is held open write the edit once", async () => {
-  const { files, autosave, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", "1");
-  const gate = Promise.withResolvers<void>();
-  files.hold.gate = gate.promise;
-  // The first write starts; the edit is then still "unsaved" to anyone asking before it lands.
-  const first = autosave.flush();
-  const more = Array.from({ length: 8 }, () => autosave.flush());
-  gate.resolve();
-  await Promise.all(more.concat([first]));
-  expect(files.writes).toEqual(["a.txt"]);
-  expect(files.disk.get("a.txt")).toBe("A1");
+  const { ws, editor } = setUp({ "a.txt": "A" });
+  const stop = subscribeDocumentDraft(editor.documents, "a.txt", () => {});
+  try {
+    await loadDocumentDraft(editor.documents, "a.txt");
+    type(editor, "a.txt", "1");
+    const gate = Promise.withResolvers<void>();
+    ws.hold.gate = gate.promise;
+    const first = editor.flushAutosave();
+    const more = Array.from({ length: 8 }, () => editor.flushAutosave());
+    gate.resolve();
+    await Promise.all(more.concat([first]));
+    expect(ws.writes).toEqual(["a.txt"]);
+    expect(ws.disk.get("a.txt")?.text).toBe("A1");
 
-  // An edit made during a held write is written once more after it, not once per request.
-  const second = Promise.withResolvers<void>();
-  files.hold.gate = second.promise;
-  type(buffers, "a.txt", "2");
-  const writing = autosave.flush();
-  type(buffers, "a.txt", "3");
-  const requests = Array.from({ length: 8 }, () => autosave.flush());
-  second.resolve();
-  files.hold.gate = undefined;
-  await Promise.all(requests.concat([writing]));
-  expect(files.writes).toEqual(["a.txt", "a.txt", "a.txt"]);
-  expect(files.disk.get("a.txt")).toBe("A123");
-  expect(buffers.get("a.txt")?.dirty.getSnapshot()).toBe(false);
+    const second = Promise.withResolvers<void>();
+    ws.hold.gate = second.promise;
+    type(editor, "a.txt", "2");
+    const writing = editor.flushAutosave();
+    await settle();
+    type(editor, "a.txt", "3");
+    const requests = Array.from({ length: 8 }, () => editor.flushAutosave());
+    second.resolve();
+    ws.hold.gate = undefined;
+    await Promise.all(requests.concat([writing]));
+    expect(ws.writes).toEqual(["a.txt", "a.txt", "a.txt"]);
+    expect(ws.disk.get("a.txt")?.text).toBe("A123");
+    expect(isDraftEntryDirty(getDocumentDraft(editor.documents, "a.txt")!)).toBe(false);
+  } finally {
+    stop();
+    editor.dispose();
+  }
 });
 
-test("a disposed autosave saves nothing", async () => {
-  const { files, clock, autosave, buffers } = setUp({ "a.txt": "A" });
-  await buffers.load("a.txt");
-  type(buffers, "a.txt", "1");
-  autosave.dispose();
+test("a disposed editor saves nothing", async () => {
+  const { ws, clock, editor } = setUp({ "a.txt": "A" });
+  await loadDocumentDraft(editor.documents, "a.txt");
+  type(editor, "a.txt", "1");
+  editor.dispose();
   clock.advance(1000);
-  await autosave.flush();
-  expect(files.writes).toEqual([]);
+  await editor.flushAutosave();
+  expect(ws.writes).toEqual([]);
 });
 
 test("the setting defaults to on, remembers off, and survives blocked storage", () => {
-  const values = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => void values.set(key, value),
-    removeItem: (key: string) => void values.delete(key),
-  };
+  const storage = memoryStorage();
   expect(loadAutosaveSetting(storage)).toBe(true);
   storeAutosaveSetting(storage, false);
-  expect(values.get(AUTOSAVE_SETTING_KEY)).toBe("off");
+  expect(storage.getItem(AUTOSAVE_SETTING_KEY)).toBe("off");
   expect(loadAutosaveSetting(storage)).toBe(false);
   storeAutosaveSetting(storage, true);
   expect(loadAutosaveSetting(storage)).toBe(true);

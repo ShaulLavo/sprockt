@@ -5,8 +5,7 @@ import {
   FilesystemClient,
   FilesystemService,
   MemoryBackend,
-} from "waffle/fs";
-import { MemFS } from "waffle/fs/memory";
+} from "@waffle-os/runtime/adapter/host";
 import {
   createProjectPathIndex,
   createWafflePathCrawler,
@@ -17,6 +16,10 @@ import {
   type WalkClient,
 } from "./path-index";
 import { createProjectFiles, type ProjectFilesystem, type ProjectWatchCallbacks } from "./project-files";
+import { createWaffleTestFilesystem } from "./waffle-test-fs";
+
+type MemFS = MemoryBackend["fs"];
+const createMemFs = (): MemFS => new MemoryBackend().fs;
 
 function openWaffleWalkHarness(mem: MemFS) {
   const backend = new MemoryBackend(mem);
@@ -54,7 +57,7 @@ function addSocket(mem: MemFS, parentPath: string, name: string): void {
 
 describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   test("prunes node_modules and .git inside the worker, skips symlinks and sockets, and keeps valid POSIX filenames including backslashes", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     mem.mkdirp("/workspace/src/nested");
     mem.mkdirp("/workspace/node_modules/pkg");
     mem.mkdirp("/workspace/.git/objects");
@@ -92,7 +95,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   });
 
   test("refuses to traverse an intermediate directory replaced by an out-of-root symlink mid-walk", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     mem.mkdirp("/outside");
     mem.writeFile("/outside/secret.txt", "top secret");
     mem.mkdirp("/workspace/a");
@@ -131,7 +134,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   });
 
   test("returns empty when /workspace is missing or is itself a symlink", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     mem.mkdirp("/outside");
     mem.writeFile("/outside/secret.txt", "secret");
     const harness = openWaffleWalkHarness(mem);
@@ -146,7 +149,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   });
 
   test("listProjectPaths and isValidProjectPath preserve backslash filenames and reject traversal segments", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     mem.mkdirp("/workspace/src");
     mem.writeFile("/workspace/src/a\\b.ts", "ok");
     mem.mkdirp("/workspace/node_modules/pkg");
@@ -163,7 +166,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   });
 
   test("falls back to listProjectPaths when a nested directory hits Waffle's snapshot bound or a regular file is mode 0200", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     const deepDir = Array.from({ length: 130 }, (_, i) => `d${i}`).join("/");
     mem.mkdirp(`/workspace/${deepDir}`);
     mem.writeFile("/workspace/root.ts", "root");
@@ -193,24 +196,12 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
     };
     const crawler = createWafflePathCrawler(host);
     const projectFs: ProjectFilesystem = {
-      mkdirp: async (path) => {
-        mem.mkdirp(path);
-      },
-      writeFile: async (path, content) => {
-        mem.writeFile(path, content);
-      },
-      readFile: async (path) => mem.readFile(path),
+      bindRoot: () => Promise.reject(new Error("unused in list fallback test")),
       listFiles: async (path) => mem.listFiles(path),
-      remove: async (path) => mem.remove(path),
-      move: async () => {},
       flush: async () => {},
-      resolvePath: async (path) => {
-        const entry = mem.lookup(path);
-        return entry ? { path, kind: entry.kind } : undefined;
-      },
       lookup: async (path) => mem.lookup(path),
     };
-    const files = createProjectFiles(projectFs, () => () => {}, undefined, undefined, crawler);
+    const files = createProjectFiles(projectFs, () => () => {}, crawler);
     try {
       const listed = await files.list();
       expect(listed).toEqual([`${deepDir}/leaf.ts`, "root.ts", "write-only.ts"]);
@@ -228,7 +219,7 @@ describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
   });
 
   test("recreates the client and retries after a transient preopen failure, and never opens a fork after dispose", async () => {
-    const mem = new MemFS();
+    const mem = createMemFs();
     mem.mkdirp("/workspace");
     mem.writeFile("/workspace/ok.ts", "ok");
     const backend = new MemoryBackend(mem);
@@ -455,50 +446,37 @@ describe("createProjectPathIndex", () => {
   });
 
   test("createProjectFiles shares the pruned path index across content edits, structural mutations, and watch drops", async () => {
-    const fs = new MemFS();
-    fs.mkdirp("/workspace/src");
-    fs.mkdirp("/workspace/node_modules/pkg");
-    fs.writeFile("/workspace/src/app.ts", "v1");
-    fs.writeFile("/workspace/node_modules/pkg/index.js", "ignored");
-
-    const harness = openWaffleWalkHarness(fs);
+    const waffle = createWaffleTestFilesystem({
+      directories: ["/workspace/src", "/workspace/node_modules/pkg"],
+      files: {
+        "/workspace/src/app.ts": "v1",
+        "/workspace/node_modules/pkg/index.js": "ignored",
+      },
+    });
+    const serviceBus = new FilesystemService(waffle.backend);
+    const pair = createFilesystemConnection();
+    serviceBus.connect(pair.server);
+    const client = new FilesystemClient(pair.client);
     let crawls = 0;
-    const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
-    const projectFs: ProjectFilesystem = {
-      mkdirp: async (path) => {
-        fs.mkdirp(path);
-      },
-      writeFile: async (path, content) => {
-        fs.writeFile(path, content);
-      },
-      readFile: async (path) => fs.readFile(path),
-      listFiles: async (path) => fs.listFiles(path),
-      remove: async (path) => fs.remove(path),
-      move: async () => {},
-      flush: async () => {},
-      resolvePath: async (path) => {
-        const entry = fs.lookup(path);
-        if (!entry) return undefined;
-        return { path, kind: entry.kind };
-      },
-      lookup: async (path) => fs.lookup(path),
-    };
+    const fsRoot = (await client.asyncCall("preopen", ["/"])) as number;
 
     let callbacks: ProjectWatchCallbacks | undefined;
     const service = createProjectFiles(
-      projectFs,
+      waffle.filesystem,
       (cb) => {
         callbacks = cb;
         return () => {};
       },
-      undefined,
-      undefined,
       {
         async crawl() {
           crawls += 1;
-          return walkPrunedProjectPaths(harness.client, fsRoot);
+          return walkPrunedProjectPaths(client, fsRoot);
         },
-        dispose: () => harness.dispose(),
+        dispose() {
+          client.dispose();
+          serviceBus.dispose();
+          waffle.dispose();
+        },
       },
     );
 
@@ -525,7 +503,7 @@ describe("createProjectPathIndex", () => {
     const revBeforeDrop = service.pathRevision.getSnapshot();
     callbacks?.onStateChange?.(false);
     expect(service.pathRevision.getSnapshot()).toBe(revBeforeDrop + 1);
-    fs.writeFile("/workspace/src/from-shell.ts", "shell");
+    waffle.writeRaw("/workspace/src/from-shell.ts", "shell");
     expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts", "src/from-shell.ts"]);
     service.dispose();
   });

@@ -160,7 +160,7 @@ export async function openWorkspace(
     options?.signal?.removeEventListener("abort", forwardBootAbort);
   }
   opened.resolve();
-  const files = createFileService(booted.runtime, booted.id);
+  const files = createFileService(booted.runtime);
   const shell = withServerEnv(booted.shell, preview.serverEnv);
   const terminals = createTerminalStore({ runtime: booted.runtime, shell });
   const devServer = createDevServer({

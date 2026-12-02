@@ -95,9 +95,9 @@ async function saveRace(page: Page, second: Page, name: string): Promise<void> {
   const landed = await fileText(page, name);
   const [loser, draft] =
     landed === "base\nfirst tab" ? [second, "base\nsecond tab"] : [page, "base\nfirst tab"];
-  await expect(loser.getByTestId("editor-conflict")).toBeVisible();
+  await expect(loser.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await expect.poll(() => editorText(loser)).toBe(draft);
-  await loser.getByTestId("conflict-reload").click();
+  await loser.getByTestId("wb-editor-conflict-theirs").click();
   await expect.poll(() => editorText(loser)).toBe(landed);
 }
 
@@ -178,18 +178,24 @@ test("a save that never reached storage survives the hosting tab closing, as a c
 
   await page.close();
   // The files come back from storage without the save. The editor keeps its text and says so.
-  await expect(second.getByTestId("editor-conflict")).toBeVisible();
+  await expect(second.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await expect.poll(() => editorText(second)).toBe("durable\nsecond tab's work");
-  await second.getByTestId("conflict-keep").click();
+  await second.getByTestId("wb-editor-conflict-keep").click();
   await expect.poll(() => fileText(second, "notes.txt")).toBe("durable\nsecond tab's work");
   await expect(second.getByTestId("save-state")).toHaveText("saved");
   await expect(second.getByTestId("editor-dirty")).toHaveCount(0);
 });
 
-const conditionalSave = (tab: Page, path: string, text: string, expected: string) =>
+const conditionalSave = (tab: Page, path: string, text: string, expectedVersion: string | undefined) =>
   tab.evaluate(
-    ([file, content, before]) => globalThis.sprockt!.workspace!.files.writeIfUnchanged(file, content, before),
-    [path, text, expected] as const,
+    ([file, content, version]) =>
+      globalThis.sprockt!.workspace!.files.writeDurable(file, content, version as never),
+    [path, text, expectedVersion] as const,
+  );
+const readVersion = (tab: Page, path: string) =>
+  tab.evaluate(
+    async (file) => (await globalThis.sprockt!.workspace!.files.readVersioned(file))?.version,
+    path,
   );
 const remove = (tab: Page, path: string) =>
   tab.evaluate((target) => globalThis.sprockt!.workspace!.files.remove(target), path);
@@ -198,14 +204,15 @@ const remove = (tab: Page, path: string) =>
 async function folderRace(page: Page, second: Page, round: number, how: "move" | "delete"): Promise<void> {
   const folder = `src-${how}-${round}`;
   await writeFile(page, `${folder}/file.txt`, "old\n");
+  const version = await readVersion(page, `${folder}/file.txt`);
   const [saved] = await Promise.all([
-    conditionalSave(page, `${folder}/file.txt`, "new\n", "old\n"),
+    conditionalSave(page, `${folder}/file.txt`, "new\n", version),
     how === "move" ? move(second, folder, `moved-${round}`) : remove(second, folder),
   ]);
   // The folder never comes back. The save either came first (and moved or went with the folder)
   // or found its folder gone and reports a conflict with a deleted file.
   expect(await fileText(page, `${folder}/file.txt`)).toBeUndefined();
-  if (!saved.written) expect(saved.current).toBeUndefined();
+  if (!saved.written) expect(saved.currentText).toBeUndefined();
   if (how === "move")
     expect(await fileText(page, `moved-${round}/file.txt`)).toBe(saved.written ? "new\n" : "old\n");
 }
@@ -232,9 +239,10 @@ async function makeAlias(page: Page): Promise<void> {
 /** Two tabs save one file at the same moment, one through the link and one through its target. */
 async function aliasedSaveRace(page: Page, second: Page, round: number): Promise<void> {
   await writeFile(page, `real/sub/file-${round}.txt`, "base\n");
+  const version = await readVersion(page, `real/sub/file-${round}.txt`);
   const outcomes = await Promise.all([
-    conditionalSave(page, `real/sub/file-${round}.txt`, "through the folder\n", "base\n"),
-    conditionalSave(second, `alias/sub/file-${round}.txt`, "through the link\n", "base\n"),
+    conditionalSave(page, `real/sub/file-${round}.txt`, "through the folder\n", version),
+    conditionalSave(second, `alias/sub/file-${round}.txt`, "through the link\n", version),
   ]);
   expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
 }

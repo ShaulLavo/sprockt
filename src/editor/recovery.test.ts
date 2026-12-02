@@ -7,7 +7,7 @@ import {
   pickRecovered,
   type Draft,
 } from "./recovery";
-import { renamedPath } from "./tabs";
+import { renamedPath } from "./adapter";
 
 function memoryStorage() {
   const items = new Map<string, string>();

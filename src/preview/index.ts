@@ -8,7 +8,7 @@ import { createInactivePreviewTransport, type PreviewTransport } from "./transpo
  *
  * `opened` resolves once this tab has the workspace's storage open. The preview identity is
  * claimed only after that: a tab that holds the storage open cannot meet a deletion of it,
- * which is the one place an identity is forgotten (workspace/storage-lifecycle.ts).
+ * which is the one place an identity is forgotten (landing/storage-discovery.ts).
  */
 export function createPreviewTransport(workspace: string, opened: Promise<unknown>): PreviewTransport {
   const domain = buildPreviewDomain();

@@ -1,18 +1,20 @@
 # FileService contract
 
 `src/files/service.ts` is the only door to a workspace's files. Paths are project-relative
-(`src/main.ts`; the root is `""`). The members below were added to the foundation's; nothing that
-existed before changed meaning.
+(`src/main.ts`; the root is `""`). Every read, stat, and mutation executes through Waffle's
+workspace-bound `RootedFilesystem` (`runtime.filesystem.bindRoot("/workspace")`).
 
-| Member                     | What it is for                                                                                                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `readdir(path)`            | One directory level, folders first, with empty directories and `node_modules` / `.git`; `undefined` when it is missing or a file. Lazy trees use this.                                                                                                  |
-| `create(path, content?)`   | Creates a file that does not exist. Throws `DestinationExistsError` instead of replacing anything, even when the name was taken a moment ago by the shell or another tab.                                                                               |
-| `move(from, to)`           | Rename or move. Throws `DestinationExistsError` when the destination exists and `MoveIntoItselfError` for a destination inside the source, both before anything is changed. Waffle has no no-replace rename, so the check is made just before the move. |
-| `upload(items, directory)` | Files and folders from outside, replacing files with the same path. Names must be plain relative paths: absolute names and empty, `.` or `..` segments are skipped, as is anything inside `node_modules` or `.git`.                                     |
-| `exportZip()`              | The whole project as a ZIP `Blob` (the writer in `src/lib/zip`), without `node_modules` and `.git`.                                                                                                                                                     |
-| `subscribe(listener)`      | Like `revision` but says what changed (below).                                                                                                                                                                                                          |
-| `size(path)`               | A file's size in bytes without reading it (a stat through the filesystem worker); `undefined` when it is missing or not a file. Search skips large files with it.                                                                                       |
+| Member                                         | What it is for                                                                                                                                                                                                              |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readdir(path)`                                | One directory level, folders first, with empty directories and `node_modules` / `.git`; `undefined` when it is missing or a file. Lazy trees use this.                                                                      |
+| `readVersioned(path)`                          | Reads a file together with its exact Waffle `FilesystemVersion` and byte length for CAS saves.                                                                                                                              |
+| `writeDurable(path, content, expectedVersion)` | Atomically compares `expectedVersion` (or `exclusive: true` when undefined) and commits durably via `rooted.writeFileDurable`, surfacing `durable: false` + `nextRevision` if checkpointing fails after live apply.         |
+| `create(path, content?)`                       | Creates a file that does not exist. Throws `DestinationExistsError` instead of replacing anything, enforced atomically inside Waffle.                                                                                       |
+| `move(from, to)`                               | Atomic no-replace rename or move inside Waffle's `RootedFilesystem`. Throws `DestinationExistsError` when the destination exists and `MoveIntoItselfError` for a destination inside the source, before anything is changed. |
+| `upload(items, directory)`                     | Files and folders from outside, replacing files with the same path. Runs a whole-batch read-only preflight before writing any entry; skips unsafe paths and anything inside `node_modules` or `.git`.                       |
+| `exportZip()`                                  | The whole project as a ZIP `Blob` (the writer in `src/lib/zip`), without `node_modules` and `.git`.                                                                                                                         |
+| `subscribe(listener)`                          | Like `revision` but says what changed (below).                                                                                                                                                                              |
+| `size(path)`                                   | A file's size in bytes without reading it (via `rooted.stat(path, { follow: false })`); `undefined` when it is missing or not a file. Search skips large files with it.                                                     |
 
 `subscribeEdits(listener)` calls back with the paths of each change made through this service
 (the editor, the explorer, an upload), as soon as it is made. A change the shell, a program or
@@ -37,17 +39,16 @@ folder has nothing to follow).
 
 ## Rules every operation follows
 
-- Every path is checked by the foundation's resolver (Waffle resolves it, the result must be inside
-  `/workspace`) right before it is used, with a fresh check per file; upload reads a file's bytes
-  first and checks afterwards, so the check describes the filesystem as the write finds it.
-- Waffle returns a failed change to its caller and keeps the same error to throw again at the
-  next flush. A flush that throws exactly an error one of our operations already reported to its
-  caller (a refused `create` or `move`) is tried again; any other error, including one that cannot
-  be matched to an operation, fails the save state. Waffle should report a failure once
-  (ARCHITECTURE.md, Known gaps 5).
-- Two windows remain until Waffle has a no-replace rename and operations bound to a root: a name
-  taken between `move`'s last look and the rename is replaced, and a link changed between the
-  boundary check and the operation can lead elsewhere (Known gaps 5).
+- All reads and mutations execute on Waffle's `RootedFilesystem` bound to `/workspace`. Symlinks
+  leading outside `/workspace` are refused inside Waffle's kernel lock; symlinks staying strictly
+  inside `/workspace` may be traversed for existing files and real subdirectories, while creating
+  new files or directories directly beneath a directory symlink is refused (`noCreateInSymlink: true`).
+- Every mutating operation captures the nearest existing ancestor directory's `{ path, nodeId }`
+  during preflight and passes it as `requireDir` into Waffle's atomic mutation lock. Deleting,
+  recreating, or retargeting an ancestor directory mid-operation fails closed with `FolderGoneError`
+  instead of resurrecting deleted folders or redirecting writes.
+- `upload` and `writeMany` run a whole-batch read-only preflight before writing the first byte, so
+  a disallowed destination in the batch rejects with zero writes.
 
 ## Watcher
 

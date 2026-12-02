@@ -21,7 +21,7 @@
 //   removes them from every editor again.
 import type { EditorDisposable } from "@singapore-editor/core";
 import type { EditorPlugin } from "@singapore-editor/dom";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { StatusItems } from "../../workspace/session/slots";
 
 export interface EditorHostContext {

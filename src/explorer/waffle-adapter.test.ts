@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createSubscribable, type DirectoryLoadState } from "@shaulavo/workbench/core";
-import type { EditorStore } from "../editor/store";
+import type { SprocktEditor } from "../editor/adapter";
 import { DestinationExistsError } from "../files/errors";
 import type { DirEntry, FileChange, FileService } from "../files/service";
 import { createWaffleFileSystemAdapter } from "./waffle-adapter";
@@ -37,10 +37,11 @@ function makeHarness(overrides?: {
     readdir: overrides?.readdir ?? (async () => []),
     read: async () => undefined,
     readBytes: async () => undefined,
+    readVersioned: async () => undefined,
     size: async () => undefined,
     exists: overrides?.exists ?? (async () => false),
     write: async () => {},
-    writeIfUnchanged: async () => ({ written: true }),
+    writeDurable: async () => ({ written: true, nextRevision: "1:1" as never, durable: true }),
     writeMany: async () => {},
     mkdir: async () => {},
     remove: async (path) => {
@@ -80,8 +81,8 @@ function makeHarness(overrides?: {
       tabs.delete(path);
     },
     open: () => {},
-    lockPaths: async () => ({ release: () => {} }),
-  } as unknown as EditorStore;
+    moveWithLock: async (_from: string, _to: string, run: () => Promise<void>) => run(),
+  } as unknown as SprocktEditor;
 
   const emitChange = (change: Partial<FileChange>) => {
     const full: FileChange = {
@@ -254,6 +255,151 @@ describe("createWaffleFileSystemAdapter", () => {
     ).rejects.toBeInstanceOf(DestinationExistsError);
     expect(harness.moveCalls).toEqual([]);
 
+    handle.dispose();
+  });
+
+  test("re-reads an invalidated loaded directory even when loadDirectory is called without force", async () => {
+    let entries: DirEntry[] = [{ name: "initial.txt", kind: "file" }];
+    const harness = makeHarness({ readdir: async () => entries });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-stale",
+      files: harness.files,
+      store: harness.store,
+    });
+
+    await handle.adapter.lazy!.loadDirectory("");
+    expect(
+      (
+        handle.adapter.lazy!.getDirectoryState("").getSnapshot() as Extract<
+          DirectoryLoadState,
+          { status: "loaded" }
+        >
+      ).entries.map((e) => e.name),
+    ).toEqual(["initial.txt"]);
+
+    entries = [
+      { name: "initial.txt", kind: "file" },
+      { name: "added.txt", kind: "file" },
+    ];
+    harness.emitChange({ paths: ["added.txt"] });
+    await handle.adapter.lazy!.loadDirectory("");
+
+    expect(
+      (
+        handle.adapter.lazy!.getDirectoryState("").getSnapshot() as Extract<
+          DirectoryLoadState,
+          { status: "loaded" }
+        >
+      ).entries.map((e) => e.name),
+    ).toEqual(["initial.txt", "added.txt"]);
+    handle.dispose();
+  });
+
+  test("waits for a superseding forced reload to publish when the older read finishes first", async () => {
+    const initial = [{ name: "a.txt", kind: "file" as const }];
+    const firstReload = deferred<DirEntry[]>();
+    const secondReload = deferred<DirEntry[]>();
+    let call = 0;
+
+    const harness = makeHarness({
+      readdir: async () => {
+        call += 1;
+        if (call === 1) return initial;
+        return call === 2 ? firstReload.promise : secondReload.promise;
+      },
+    });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-supersede",
+      files: harness.files,
+      store: harness.store,
+    });
+
+    await handle.adapter.lazy!.loadDirectory("");
+    const before = handle.adapter.lazy!.getDirectoryState("").getSnapshot();
+    let publications = 0;
+    const unsub = handle.adapter.lazy!.getDirectoryState("").subscribe(() => {
+      publications += 1;
+    });
+
+    const p1 = handle.adapter.lazy!.loadDirectory("", { force: true });
+    const p2 = handle.adapter.lazy!.loadDirectory("", { force: true });
+    let p1Settled = false;
+    const p1Done = (async () => {
+      await p1;
+      p1Settled = true;
+    })();
+
+    // Older read resolves first while the superseding read is still in flight.
+    firstReload.resolve([{ name: "stale.txt", kind: "file" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(p1Settled).toBe(false);
+    expect(publications).toBe(0);
+
+    secondReload.resolve([
+      { name: "a.txt", kind: "file" },
+      { name: "taken.txt", kind: "file" },
+    ]);
+    await Promise.all([p1Done, p2]);
+
+    expect(p1Settled).toBe(true);
+    expect(publications).toBe(1);
+    const after = handle.adapter.lazy!.getDirectoryState("").getSnapshot() as Extract<
+      DirectoryLoadState,
+      { status: "loaded" }
+    >;
+    expect(after).not.toBe(before);
+    expect(after.entries.map((e) => e.name)).toEqual(["a.txt", "taken.txt"]);
+
+    unsub();
+    handle.dispose();
+  });
+
+  test("a non-forced caller joining an in-flight reload waits for a superseding forced reload", async () => {
+    const firstReload = Promise.withResolvers<DirEntry[]>();
+    const secondReload = Promise.withResolvers<DirEntry[]>();
+    let reads = 0;
+    const harness = makeHarness({
+      readdir: async () => {
+        reads += 1;
+        if (reads === 1) return [{ name: "initial.txt", kind: "file" }];
+        if (reads === 2) return firstReload.promise;
+        return secondReload.promise;
+      },
+    });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-join-supersede",
+      files: harness.files,
+      store: harness.store,
+    });
+
+    await handle.adapter.lazy!.loadDirectory("");
+    const first = handle.adapter.lazy!.loadDirectory("", { force: true });
+    // Non-forced caller joins the in-flight reload.
+    const joined = handle.adapter.lazy!.loadDirectory("");
+    // Third caller supersedes the in-flight reload with a forced reload.
+    const forced = handle.adapter.lazy!.loadDirectory("", { force: true });
+
+    let joinedSettled = false;
+    const joinedDone = (async () => {
+      await joined;
+      joinedSettled = true;
+    })();
+
+    firstReload.resolve([{ name: "stale.txt", kind: "file" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(joinedSettled).toBe(false);
+
+    secondReload.resolve([{ name: "fresh.txt", kind: "file" }]);
+    await Promise.all([first, joinedDone, forced]);
+
+    expect(joinedSettled).toBe(true);
+    const snap = handle.adapter.lazy!.getDirectoryState("").getSnapshot() as Extract<
+      DirectoryLoadState,
+      { status: "loaded" }
+    >;
+    expect(snap.entries.map((entry) => entry.name)).toEqual(["fresh.txt"]);
     handle.dispose();
   });
 });

@@ -4,7 +4,7 @@
 // One tab of a workspace runs the server (tasks/dev-server-line.ts decides which); this file is
 // the process and the signals a pane reads.
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import type { Runtime } from "waffle";
+import type { Runtime } from "@waffle-os/runtime";
 import type { FileService } from "../files/service";
 import type { PreviewTransport } from "../preview/transport";
 import type { ShellSettings } from "../runtime/boot";

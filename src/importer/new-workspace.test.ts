@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseRoute } from "../routing/routes";
-import { createProjectFiles, type ProjectFilesystem, type ResolvedEntry } from "../files/project-files";
+import { createProjectFiles, type ProjectFilesystem } from "../files/project-files";
+import { createWaffleTestFilesystem } from "../files/waffle-test-fs";
 import { PROJECT_ROOT, storageName } from "../workspace/paths";
 import { readIncomplete, retryPath, type OpenIdle } from "./incomplete";
 import {
@@ -591,17 +592,7 @@ describe("finding unfinished workspaces", () => {
 });
 
 function meteredProjectFilesystem(initial: Readonly<Record<string, string>> = {}, quota = 1024) {
-  const textEncoder = new TextEncoder();
-  const files = new Map<string, Uint8Array>(
-    Object.entries(initial).map(([path, text]) => [path, textEncoder.encode(text)]),
-  );
-  const directories = new Set<string>(["/", PROJECT_ROOT]);
-  for (const path of files.keys()) {
-    const parts = path.split("/").filter(Boolean);
-    for (let index = 0; index < parts.length - 1; index += 1) {
-      directories.add(`/${parts.slice(0, index + 1).join("/")}`);
-    }
-  }
+  const harness = createWaffleTestFilesystem({ files: initial });
   let inFlight = 0;
   let peak = 0;
 
@@ -621,54 +612,51 @@ function meteredProjectFilesystem(initial: Readonly<Record<string, string>> = {}
   }
 
   const filesystem: ProjectFilesystem = {
+    bindRoot: (rootPath) =>
+      track(async () => {
+        const rooted = await harness.filesystem.bindRoot(rootPath);
+        return {
+          path: rooted.path,
+          stat: (path, options) => track(() => rooted.stat(path, options)),
+          readFile: (path, options) => track(() => rooted.readFile(path, options)),
+          writeFile: (path, data, options) => track(() => rooted.writeFile(path, data, options)),
+          writeFileDurable: (path, data, options) =>
+            track(() => rooted.writeFileDurable(path, data, options)),
+          mkdirp: (path, options) => track(() => rooted.mkdirp(path, options)),
+          move: (from, to, options) => track(() => rooted.move(from, to, options)),
+          remove: (path, options) => track(() => rooted.remove(path, options)),
+        };
+      }),
+    listFiles: (path) => track(() => harness.filesystem.listFiles(path)),
+    lookup: (path) => track(() => harness.filesystem.lookup(path)),
+    flush: () => track(() => harness.filesystem.flush()),
+  };
+
+  const writerFilesystem: WorkspaceWriter["runtime"]["filesystem"] = {
     mkdirp: (path) =>
       track(() => {
-        const parts = path.split("/").filter(Boolean);
-        for (let index = 0; index < parts.length; index += 1) {
-          directories.add(`/${parts.slice(0, index + 1).join("/")}`);
-        }
+        harness.mkdirRaw(path);
       }),
     writeFile: (path, content) =>
       track(() => {
-        files.set(path, typeof content === "string" ? textEncoder.encode(content) : content);
+        const text = typeof content === "string" ? content : new TextDecoder().decode(content);
+        harness.writeRaw(path, text);
       }),
-    readFile: (path) => track(() => files.get(path)),
-    listFiles: (path) => track(() => Array.from(files.keys()).filter((file) => file.startsWith(`${path}/`))),
+    readFile: (path) =>
+      track(() => (harness.hasFile(path) ? new TextEncoder().encode(harness.text(path)) : undefined)),
     remove: (path) =>
       track(() => {
-        const prefix = `${path}/`;
-        let removed = false;
-        for (const key of Array.from(files.keys())) {
-          if (key === path || key.startsWith(prefix)) {
-            files.delete(key);
-            removed = true;
-          }
-        }
-        for (const dir of Array.from(directories)) {
-          if (dir === path || dir.startsWith(prefix)) directories.delete(dir);
-        }
-        return removed;
+        harness.removeRaw(path);
       }),
-    move: () => track(() => undefined),
-    flush: () => track(() => undefined),
-    lookup: (path) =>
-      track(() => {
-        if (files.has(path)) return { kind: "file" };
-        return directories.has(path) ? { kind: "dir", children: new Map() } : undefined;
-      }),
-    resolvePath: (path): Promise<ResolvedEntry | undefined> =>
-      track(() => {
-        if (files.has(path)) return { path, kind: "file" };
-        if (directories.has(path)) return { path, kind: "dir" };
-        const parent = path.slice(0, path.lastIndexOf("/")) || "/";
-        if (parent === "/" || directories.has(parent)) return undefined;
-        throw Object.assign(new Error("filesystem errno 44"), { errno: 44 });
-      }),
+    flush: () => track(() => harness.filesystem.flush()),
   };
 
   return {
     filesystem,
-    files,
+    writerFilesystem,
+    hasFile: (path: string) => harness.hasFile(path),
+    readText: (path: string) => (harness.hasFile(path) ? harness.text(path) : undefined),
+    allFiles: () => harness.allFiles(),
     get peak() {
       return peak;
     },
@@ -691,7 +679,7 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
       newId: () => "large",
       createNew: async () => ({
         files: projectFiles,
-        runtime: { filesystem: metered.filesystem },
+        runtime: { filesystem: metered.writerFilesystem },
         dispose: async () => projectFiles.dispose(),
       }),
       openExisting: async () => "missing",
@@ -700,10 +688,9 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
     const id = await createWorkspaceWithFiles(numberedFiles(1500, "file"), META, deps);
     expect(id).toBe("large");
     expect(metered.peak).toBeLessThanOrEqual(8);
-    expect(metered.files.has(`${PROJECT_ROOT}/pkg-0/file-0.ts`)).toBe(true);
-    expect(metered.files.has(`${PROJECT_ROOT}/pkg-59/file-1499.ts`)).toBe(true);
-    const metaBytes = metered.files.get(WORKSPACE_META_PATH);
-    expect(parseMeta(metaBytes && new TextDecoder().decode(metaBytes))?.state).toBeUndefined();
+    expect(metered.hasFile(`${PROJECT_ROOT}/pkg-0/file-0.ts`)).toBe(true);
+    expect(metered.hasFile(`${PROJECT_ROOT}/pkg-59/file-1499.ts`)).toBe(true);
+    expect(parseMeta(metered.readText(WORKSPACE_META_PATH))?.state).toBeUndefined();
   });
 
   test("Retry cleans up 1,500 stale files via subtree removal and writes 1,500 new files with bounded RPCs", async () => {
@@ -719,7 +706,7 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
       createNew: async () => "taken",
       openExisting: async () => ({
         files: projectFiles,
-        runtime: { filesystem: metered.filesystem },
+        runtime: { filesystem: metered.writerFilesystem },
         dispose: async () => projectFiles.dispose(),
       }),
     };
@@ -731,9 +718,8 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
     const expectedPaths = [WORKSPACE_META_PATH]
       .concat(Object.keys(fresh).map((path) => `${PROJECT_ROOT}/${path}`))
       .sort();
-    expect(Array.from(metered.files.keys()).sort()).toEqual(expectedPaths);
-    const metaBytes = metered.files.get(WORKSPACE_META_PATH);
-    expect(parseMeta(metaBytes && new TextDecoder().decode(metaBytes))).toEqual(META);
+    expect(metered.allFiles()).toEqual(expectedPaths);
+    expect(parseMeta(metered.readText(WORKSPACE_META_PATH))).toEqual(META);
   });
 
   test("Retry accepts an incomplete GitHub import whose workspace.json omits or nulls name", async () => {
@@ -764,7 +750,7 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
       createNew: async () => "taken",
       openExisting: async () => ({
         files: projectFiles,
-        runtime: { filesystem: metered.filesystem },
+        runtime: { filesystem: metered.writerFilesystem },
         dispose: async () => projectFiles.dispose(),
       }),
     };
@@ -773,9 +759,8 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
       into: "nameless1",
     });
     expect(id).toBe("nameless1");
-    expect(metered.files.has(`${PROJECT_ROOT}/stale.txt`)).toBe(false);
-    expect(metered.files.has(`${PROJECT_ROOT}/index.ts`)).toBe(true);
-    const metaBytes = metered.files.get(WORKSPACE_META_PATH);
-    expect(parseMeta(metaBytes && new TextDecoder().decode(metaBytes))).toEqual(retryMeta);
+    expect(metered.hasFile(`${PROJECT_ROOT}/stale.txt`)).toBe(false);
+    expect(metered.hasFile(`${PROJECT_ROOT}/index.ts`)).toBe(true);
+    expect(parseMeta(metered.readText(WORKSPACE_META_PATH))).toEqual(retryMeta);
   });
 });

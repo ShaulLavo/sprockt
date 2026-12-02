@@ -10,6 +10,10 @@ export interface Persistence {
   begin(): () => void;
   /** Something changed in memory and needs a flush. */
   touch(): void;
+  /** Clears any transient failure after a self-committing durable write succeeded. */
+  clearFailure(): void;
+  /** Records a durable-write checkpoint failure so `saveState` reports `"failed"` until recovered. */
+  fail(reason: unknown): void;
   /**
    * Resolves once every change acknowledged before this call is flushed, however many changes
    * follow: a caller waits for its own write, not for the workspace to go quiet. Rejects when
@@ -91,6 +95,16 @@ export function createPersistence(
       if (!stopped) failure = undefined;
       publish();
       void pump();
+    },
+    clearFailure() {
+      if (stopped || failure === undefined) return;
+      failure = undefined;
+      publish();
+      void pump();
+    },
+    fail(reason) {
+      failure = reason ?? new Error("Flushing to browser storage failed");
+      publish();
     },
     settled() {
       if (failure !== undefined) return Promise.reject(failure);

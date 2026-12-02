@@ -8,11 +8,10 @@
 // growing pause, and only then asks the listener to resync, so nothing between the old watch's
 // end and the new one's start is missed. (Same recovery as bun-wasm's
 // `web/src/workspace-watch.ts`, and the file-tree slice's draft of this file.)
-import type { Runtime } from "waffle";
-import type { WatchBatch, WatchEvent } from "waffle/fs";
-import { FilesystemClient } from "waffle/fs/client";
+import type { Runtime } from "@waffle-os/runtime";
+import { FilesystemClient, type WatchBatch } from "@waffle-os/runtime/adapter/host";
 
-export type { WatchEvent };
+export type WatchEvent = WatchBatch["events"][number];
 
 /**
  * Either the next events, or `"resync"`: events may have been lost, so the listener reconciles

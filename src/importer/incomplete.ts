@@ -7,11 +7,16 @@ import { storageName } from "../workspace/paths";
 import { INCOMPLETE, readMetaFile, type WorkspaceMeta } from "../workspace/metadata";
 
 /** What `readIncomplete` needs from Waffle's idle workspace API (`openIdleWorkspace`). */
-export type OpenIdle = (selection: {
-  readonly mode: "fast";
-  readonly name: string;
-}) => Promise<
-  { readFile(path: string): Promise<Uint8Array | undefined>; close(): Promise<void> } | "busy" | "missing"
+export type OpenIdle = (selection: { readonly mode: "fast"; readonly name: string }) => Promise<
+  | {
+      readonly status?: "open";
+      readFile(path: string): Promise<Uint8Array | undefined>;
+      close(): Promise<void>;
+    }
+  | { readonly status: "unreadable"; readonly error: unknown }
+  | "busy"
+  | "missing"
+  | "exists"
 >;
 
 /**
@@ -20,7 +25,7 @@ export type OpenIdle = (selection: {
  */
 export async function readIncomplete(id: string, openIdle: OpenIdle): Promise<WorkspaceMeta | undefined> {
   const idle = await openIdle({ mode: "fast", name: storageName(id) });
-  if (idle === "busy" || idle === "missing") return undefined;
+  if (typeof idle !== "object" || idle.status === "unreadable") return undefined;
   try {
     const meta = await readMetaFile(idle);
     return meta?.state === INCOMPLETE ? meta : undefined;

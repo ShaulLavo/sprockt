@@ -96,16 +96,38 @@ test("a save does not overwrite a change the shell made under unsaved edits", as
   await typeInEditor(page, "mine");
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
   await runInTerminal(page, "echo from-the-shell > shared.txt");
-  await expect(page.getByTestId("editor-conflict")).toBeVisible();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await page.getByTestId("editor").click();
   await page.keyboard.press("ControlOrMeta+s");
-  await expect(page.getByTestId("editor-conflict")).toBeVisible();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeVisible();
   await expect.poll(() => editorText(page)).toBe("original\nmine");
   await runInTerminal(page, "cat shared.txt");
   await expect.poll(() => terminalText(page)).toMatch(/^from-the-shell$/m);
 
-  await page.getByTestId("conflict-reload").click();
-  await expect(page.getByTestId("editor-conflict")).toBeHidden();
+  await page.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(page.getByTestId("wb-editor-conflict-bar")).toBeHidden();
   await expect.poll(() => editorText(page)).toBe("from-the-shell\n");
   await expect(page.getByTestId("editor-dirty")).toBeHidden();
+});
+
+test("a watch-only shell deletion marks an inactive clean tab missing without selecting it", async ({
+  page,
+}) => {
+  await newWorkspace(page);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  await writeFile(page, "a.txt", "alpha\n");
+  await writeFile(page, "b.txt", "beta\n");
+
+  await openFile(page, "a.txt");
+  await expect.poll(() => editorText(page)).toBe("alpha\n");
+  await openFile(page, "b.txt");
+  await expect.poll(() => editorText(page)).toBe("beta\n");
+  const tabA = page.locator('[data-testid="editor-tab"][data-path="a.txt"]');
+  await expect(tabA).not.toHaveAttribute("data-missing", "true");
+
+  // Delete a.txt from the shell (watch-only change) while b.txt stays selected.
+  await runInTerminal(page, "rm a.txt && echo REMOVED_OK");
+  await expect.poll(() => terminalText(page)).toContain("REMOVED_OK");
+  await expect(tabA).toHaveAttribute("data-missing", "true");
+  await expect.poll(() => editorText(page)).toBe("beta\n");
 });
