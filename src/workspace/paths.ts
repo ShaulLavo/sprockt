@@ -41,16 +41,30 @@ export function isInsideProject(absolute: string): boolean {
   return absolute === PROJECT_ROOT || absolute.startsWith(`${PROJECT_ROOT}/`);
 }
 
+function projectPathProblem(path: string): string | undefined {
+  if (path === "") return "it is empty";
+  if (path.startsWith("/")) return "it is absolute";
+  if (path.includes("\0")) return "it contains a NUL character";
+  const bad = path.split("/").find((segment) => segment === "" || segment === "." || segment === "..");
+  return bad === undefined ? undefined : `"${bad}" is not a file or directory name`;
+}
+
+/**
+ * The one project-path rule: a plain relative POSIX path. `/` is the only separator, so a
+ * backslash is an ordinary filename character here. Paths leaving the project for other systems
+ * (ZIP export) use the stricter portable rule in `lib/fs/path.ts`.
+ */
+export function isProjectPath(path: string): boolean {
+  return projectPathProblem(path) === undefined;
+}
+
 /**
  * The absolute location of a project-relative path. Rejects anything that is not a plain
  * relative path: absolute paths, empty names, `.` and `..` segments, and NUL.
  */
 export function projectPath(path: string): string {
-  if (path === "") throw new ProjectPathError(path, "it is empty");
-  if (path.startsWith("/")) throw new ProjectPathError(path, "it is absolute");
-  if (path.includes("\0")) throw new ProjectPathError(path, "it contains a NUL character");
-  const bad = path.split("/").find((segment) => segment === "" || segment === "." || segment === "..");
-  if (bad !== undefined) throw new ProjectPathError(path, `"${bad}" is not a file or directory name`);
+  const problem = projectPathProblem(path);
+  if (problem !== undefined) throw new ProjectPathError(path, problem);
   return `${PROJECT_ROOT}/${path}`;
 }
 

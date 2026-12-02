@@ -11,7 +11,7 @@ import {
 import type { TerminalThemeInput } from "@shaulavo/workbench/terminal";
 import { parseCssColor, type RgbColor } from "@shaulavo/workbench/tokens";
 import type { Terminal } from "ghostty-webgpu";
-import { PROJECT_ROOT, projectRelative } from "../workspace/paths";
+import { isProjectPath, PROJECT_ROOT, projectRelative } from "../workspace/paths";
 import type { WorkspaceSession } from "../workspace/session";
 import type { SessionState } from "./session";
 
@@ -173,10 +173,7 @@ export function normalizeTerminalLinkPath(raw: string): string | undefined {
     return undefined;
   }
   while (path.startsWith("./")) path = path.slice(2);
-  if (!path || path.endsWith("/") || path.includes("\0")) return undefined;
-  const badSegment = path.split("/").find((seg) => seg === "" || seg === "." || seg === "..");
-  if (badSegment !== undefined) return undefined;
-  return path;
+  return isProjectPath(path) ? path : undefined;
 }
 
 export function createWaffleTerminalBridge(

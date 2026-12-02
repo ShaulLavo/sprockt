@@ -52,6 +52,10 @@ export const copy = {
     skippedOne: "Skipped 1 item.",
     skipped: "Skipped {count} items.",
     zipFailed: "Could not create ZIP: {message}",
+    zipSkippedOne:
+      "Left {path} out of the ZIP: other systems read a backslash in a name as a folder separator.",
+    zipSkipped:
+      "Left {count} files out of the ZIP, such as {path}: other systems read a backslash in a name as a folder separator.",
   },
 } as const;
 

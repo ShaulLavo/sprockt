@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { inflateRawSync } from "node:zlib";
 import { ProjectPathError } from "../workspace/paths";
 import { createProjectFiles, type ProjectFilesystem } from "./project-files";
-import { DestinationExistsError, MoveIntoItselfError } from "./errors";
+import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
 import type { FileChange } from "./service";
 import { createWaffleTestFilesystem } from "./waffle-test-fs";
 
@@ -370,11 +370,55 @@ test("the ZIP holds the project's files and nothing from node_modules or .git", 
       "node_modules/dep/index.js": "dep",
       ".git/HEAD": "ref",
     });
-    const archive = await (await service.exportZip()).arrayBuffer();
+    const archive = await (await service.exportZip()).blob.arrayBuffer();
     const files = unzip(new Uint8Array(archive));
     expect(Array.from(files.keys())).toEqual(["package.json", "src/main.ts"]);
     expect(files.get("package.json")).toBe('{"name":"x"}');
     expect(files.get("src/main.ts")).toBe("export const answer = 42;\n".repeat(20));
+  } finally {
+    service.dispose();
+    dispose();
+  }
+});
+
+test("a directory replaced while it is listed fails closed instead of listing the replacement", async () => {
+  const waffle = createWaffleTestFilesystem();
+  const raw = await waffle.filesystem.bindRoot("/workspace");
+  await raw.mkdirp("a");
+  await raw.writeFile("a/original.txt", "x");
+  let swap = false;
+  const filesystem: ProjectFilesystem = {
+    ...waffle.filesystem,
+    async lookup(path) {
+      if (swap) {
+        swap = false;
+        await raw.move("a", "a-old");
+        await raw.mkdirp("a");
+        await raw.writeFile("a/replacement.txt", "y");
+      }
+      return waffle.filesystem.lookup(path);
+    },
+  };
+  const service = createProjectFiles(filesystem, () => () => {});
+  try {
+    expect((await service.readdir("a"))?.map((entry) => entry.name)).toEqual(["original.txt"]);
+    swap = true;
+    await expect(service.readdir("a")).rejects.toBeInstanceOf(FolderGoneError);
+    expect((await service.readdir("a"))?.map((entry) => entry.name)).toEqual(["replacement.txt"]);
+  } finally {
+    service.dispose();
+    waffle.dispose();
+  }
+});
+
+test("a backslash file name is left out of the ZIP and reported instead of failing the export", async () => {
+  const { service, dispose } = setup();
+  try {
+    await service.writeMany({ "package.json": "{}", "notes\\draft.txt": "kept in the VFS" });
+    const { blob, skipped } = await service.exportZip();
+    expect(skipped).toEqual(["notes\\draft.txt"]);
+    const files = unzip(new Uint8Array(await blob.arrayBuffer()));
+    expect(Array.from(files.keys())).toEqual(["package.json"]);
   } finally {
     service.dispose();
     dispose();

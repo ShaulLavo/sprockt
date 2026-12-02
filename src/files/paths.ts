@@ -52,14 +52,3 @@ export function checkName(name: string, siblings: Iterable<string>): NameProblem
   for (const sibling of siblings) if (sibling === name) return "exists";
   return undefined;
 }
-
-/**
- * A relative path from outside (an upload) checked: the path itself when it is plain, undefined
- * when it is absolute, empty, has an empty, "." or ".." segment, or contains a backslash or NUL.
- * Nothing is repaired: an absolute name is not a relative one with its slash stripped.
- */
-export function safeRelativePath(path: string): string | undefined {
-  if (path === "" || /[\\\0]/.test(path)) return undefined;
-  const plain = path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
-  return plain ? path : undefined;
-}

@@ -405,7 +405,9 @@ test("a folder holding unsaved edits can be renamed, moved and deleted; the edit
   expect(await readFile(page, "other/renamed/a.txt")).toBeUndefined();
 });
 
-test("the ZIP download holds the project's files and leaves node_modules out", async ({ page }, testInfo) => {
+test("the ZIP download holds the project's files, leaves node_modules out, and reports a backslash name", async ({
+  page,
+}, testInfo) => {
   await newWorkspace(page);
   await page.getByTestId("upload-input").setInputFiles([
     { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("first file\n") },
@@ -415,6 +417,7 @@ test("the ZIP download holds the project's files and leaves node_modules out", a
   await create(page, "folder", "src");
   await runInTerminal(page, "mkdir -p node_modules/dep && echo hidden > node_modules/dep/index.js");
   await runInTerminal(page, "echo from-shell > src/shell.txt");
+  await runInTerminal(page, "echo odd > 'odd\\name.txt'");
   await expect(row(page, "node_modules")).toBeVisible();
   await expandRow(page, "src");
   await expect(row(page, "src/shell.txt")).toBeVisible();
@@ -431,6 +434,8 @@ test("the ZIP download holds the project's files and leaves node_modules out", a
   expect(files.get("two.json")).toBe('{"two":2}\n');
   expect(files.get("src/shell.txt")).toBe("from-shell\n");
   expect(Array.from(files.keys()).some((name) => name.startsWith("node_modules"))).toBe(false);
+  expect(Array.from(files.keys()).some((name) => name.includes("\\"))).toBe(false);
+  await expect(page.getByTestId("tree-notice")).toContainText("odd\\name.txt");
 });
 
 test("what the terminal does to files shows up in the tree, in open folders too, and survives a reload", async ({

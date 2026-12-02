@@ -11,10 +11,11 @@ import {
   type RootedPathStat,
   type RootedRequireDir,
 } from "@waffle-os/runtime";
+import { isPortablePath } from "../lib/fs/path";
 import { createZipBlob } from "../lib/zip/zip";
 import { PROJECT_ROOT, projectPath, ProjectPathError, projectRelative } from "../workspace/paths";
 import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
-import { isSameOrInside, joinPath, rebase, safeRelativePath } from "./paths";
+import { isSameOrInside, joinPath, rebase } from "./paths";
 import { createProjectPathIndex, listProjectPaths, type ProjectPathCrawler } from "./path-index";
 import { createPersistence, type SaveState } from "./persistence";
 import type {
@@ -431,10 +432,32 @@ export function createProjectFiles(
     return pathIndex.list(options);
   }
 
+  function rootedStat(rooted: RootedFilesystem, path: string): Promise<RootedPathStat | undefined> {
+    return runRootedRead(() => rooted.stat(path === "" ? "." : path, { follow: false }), path);
+  }
+
+  /**
+   * Runs an absolute Waffle enumeration of the directory at `path` only while rooted stats taken
+   * before and after it name the same directory node, so the listed members belong to the
+   * directory the rooted checks saw. Published Waffle has no rooted enumeration yet; this goes
+   * away when the Waffle VFS `RootedFilesystem.readdir` lands.
+   */
+  async function enumerateBound<T>(
+    rooted: RootedFilesystem,
+    path: string,
+    before: RootedPathStat,
+    enumerate: (absolute: string) => Promise<T>,
+  ): Promise<T> {
+    const result = await pastReported(() => enumerate(path === "" ? PROJECT_ROOT : projectPath(path)));
+    const after = await rootedStat(rooted, path);
+    if (after?.kind !== "dir" || after.nodeId !== before.nodeId) throw new FolderGoneError(path);
+    return result;
+  }
+
   async function filesInside(rooted: RootedFilesystem, path: string): Promise<string[]> {
-    const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
+    const stat = await rootedStat(rooted, path);
     if (stat?.kind !== "dir") return [];
-    const files = await pastReported(() => filesystem.listFiles(projectPath(path)));
+    const files = await enumerateBound(rooted, path, stat, (absolute) => filesystem.listFiles(absolute));
     return files.flatMap((file) => projectRelative(file) ?? []);
   }
 
@@ -546,13 +569,11 @@ export function createProjectFiles(
   async function upload(items: readonly UploadItem[], directory: string): Promise<UploadResult> {
     let skipped = 0;
     const accepted = items.flatMap((item) => {
-      const relative = safeRelativePath(item.path);
-      const path = relative && joinPath(directory, relative);
-      if (!relative || !path || isHeavyPath(relative)) {
+      if (!isPortablePath(item.path) || isHeavyPath(item.path)) {
         skipped += 1;
         return [];
       }
-      return [{ path, data: item.data }];
+      return [{ path: joinPath(directory, item.path), data: item.data }];
     });
     if (directory !== "") projectPath(directory);
     if (accepted.length === 0) return { written: [], skipped };
@@ -645,16 +666,14 @@ export function createProjectFiles(
     saved: () => persistence.settled(),
     list: projectFiles,
     async readdir(path) {
-      const absolute = path === "" ? PROJECT_ROOT : projectPath(path);
-      if (path !== "") {
-        const rooted = await getRooted();
-        const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
-        if (stat?.kind === "symlink") {
-          throw new ProjectPathError(path, "it is a symbolic link, and links are not followed here");
-        }
-        if (stat?.kind !== "dir") return undefined;
+      if (path !== "") projectPath(path);
+      const rooted = await getRooted();
+      const stat = await rootedStat(rooted, path);
+      if (stat?.kind === "symlink") {
+        throw new ProjectPathError(path, "it is a symbolic link, and links are not followed here");
       }
-      const entry = await pastReported(() => filesystem.lookup(absolute));
+      if (stat?.kind !== "dir") return undefined;
+      const entry = await enumerateBound(rooted, path, stat, (absolute) => filesystem.lookup(absolute));
       if (entry?.kind !== "dir") return undefined;
       const entries: DirEntry[] = [];
       for (const [name, meta] of entry.children ?? []) {
@@ -733,13 +752,15 @@ export function createProjectFiles(
     move: (from, to) => mutate((effects) => moveEntry(from, to, effects), [from, to]),
     upload: (items, directory) => upload(items, directory),
     async exportZip() {
+      const paths = await projectFiles();
+      const skipped = paths.filter((path) => !isPortablePath(path));
       const entries: { path: string; bytes: Uint8Array }[] = [];
-      await inBatches(await projectFiles(), async (path) => {
+      await inBatches(paths.filter(isPortablePath), async (path) => {
         const bytes = await readBytes(path);
         if (bytes) entries.push({ path, bytes });
       });
       entries.sort((a, b) => (a.path < b.path ? -1 : 1));
-      return createZipBlob(entries);
+      return { blob: await createZipBlob(entries), skipped };
     },
     subscribe(listener) {
       listeners.add(listener);

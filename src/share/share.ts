@@ -1,4 +1,4 @@
-import { normalizePath } from "../lib/fs/path.ts";
+import { isPortablePath } from "../lib/fs/path.ts";
 import type { FileEntry } from "../lib/fs/types.ts";
 import { githubImportPath } from "../importer/github/source.ts";
 import {
@@ -54,7 +54,7 @@ export async function encodeShareFragment(
   options: ShareOptions = {},
 ): Promise<EncodeShareResult> {
   const maxLength = Math.min(options.maxLength ?? DEFAULT_SHARE_MAX_LENGTH, MAX_SHARE_FRAGMENT_LENGTH);
-  const badPath = files.find((file) => !isCleanPath(file.path))?.path;
+  const badPath = files.find((file) => !isPortablePath(file.path))?.path;
   if (badPath !== undefined) return { ok: false, reason: "invalid-path", path: badPath };
   const payload: Payload = { t: BLANK_BASE, f: files.map(encodeFile) };
   const json = textEncoder.encode(JSON.stringify(payload));
@@ -67,11 +67,6 @@ export async function encodeShareFragment(
   if (fragment.length > maxLength)
     return { ok: false, reason: "too-big", length: fragment.length, maxLength };
   return { ok: true, fragment };
-}
-
-/** A workspace path the decoder will accept unchanged: normalized, non-empty, inside the root. */
-function isCleanPath(path: string): boolean {
-  return path !== "" && normalizePath(path) === path;
 }
 
 function encodeFile({ path, bytes }: ShareFile): EncodedFile {
@@ -139,7 +134,7 @@ function parseJson(json: string): unknown {
 function decodeFile(item: unknown): ShareFile | undefined {
   if (!Array.isArray(item) || item.length < 2 || item.length > 3) return undefined;
   const [path, content, binary]: readonly unknown[] = item;
-  if (typeof path !== "string" || !isCleanPath(path) || typeof content !== "string") return undefined;
+  if (typeof path !== "string" || !isPortablePath(path) || typeof content !== "string") return undefined;
   if (item.length === 2) return { path, bytes: textEncoder.encode(content) };
   if (binary !== 1) return undefined;
   const bytes = fromBase64Url(content);

@@ -12,7 +12,7 @@ workspace-bound `RootedFilesystem` (`runtime.filesystem.bindRoot("/workspace")`)
 | `create(path, content?)`                       | Creates a file that does not exist. Throws `DestinationExistsError` instead of replacing anything, enforced atomically inside Waffle.                                                                                       |
 | `move(from, to)`                               | Atomic no-replace rename or move inside Waffle's `RootedFilesystem`. Throws `DestinationExistsError` when the destination exists and `MoveIntoItselfError` for a destination inside the source, before anything is changed. |
 | `upload(items, directory)`                     | Files and folders from outside, replacing files with the same path. Runs a whole-batch read-only preflight before writing any entry; skips unsafe paths and anything inside `node_modules` or `.git`.                       |
-| `exportZip()`                                  | The whole project as a ZIP `Blob` (the writer in `src/lib/zip`), without `node_modules` and `.git`.                                                                                                                         |
+| `exportZip()`                                  | `{ blob, skipped }`: the whole project as a ZIP (the writer in `src/lib/zip`), without `node_modules` and `.git`. Names that are not portable (a backslash) are left out and listed in `skipped`.                           |
 | `subscribe(listener)`                          | Like `revision` but says what changed (below).                                                                                                                                                                              |
 | `size(path)`                                   | A file's size in bytes without reading it (via `rooted.stat(path, { follow: false })`); `undefined` when it is missing or not a file. Search skips large files with it.                                                     |
 
@@ -47,6 +47,13 @@ folder has nothing to follow).
   during preflight and passes it as `requireDir` into Waffle's atomic mutation lock. Deleting,
   recreating, or retargeting an ancestor directory mid-operation fails closed with `FolderGoneError`
   instead of resurrecting deleted folders or redirecting writes.
+- Directory enumeration (`readdir`, and the descendant lists of `move` and `remove`) still uses
+  Waffle's absolute listing, because published Waffle has no rooted one. It is bracketed by rooted
+  `stat(follow: false)` calls and fails closed with `FolderGoneError` unless both name the same
+  directory node. Switch to the Waffle VFS `RootedFilesystem.readdir` when Sprockt moves onto it.
+- Project paths follow `isProjectPath` (`workspace/paths.ts`): `/` is the only separator and a
+  backslash is a literal name character. Paths crossing to other systems (uploads, share links,
+  ZIP export) follow `isPortablePath` (`lib/fs/path.ts`), which refuses backslashes.
 - `upload` and `writeMany` run a whole-batch read-only preflight before writing the first byte, so
   a disallowed destination in the batch rejects with zero writes.
 
