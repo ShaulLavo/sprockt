@@ -620,7 +620,7 @@ export function createSprocktEditor(
     return nextActive;
   }
 
-  function leaveUnsaved(): void {
+  function leaveUnsaved(mode?: "handoff"): void {
     const snapshots = getDirtyDocumentSnapshots(documents);
     const map = new Map<string, Draft>();
     const versions = new Map<string, number>();
@@ -628,7 +628,7 @@ export function createSprocktEditor(
       map.set(snapshot.documentId, { text: snapshot.text, baseText: snapshot.baseText });
       versions.set(snapshot.documentId, snapshot.bufferRevision);
     }
-    drafts.leave(map, versions);
+    drafts.leave(map, versions, mode);
   }
 
   function handlePromotion(fromId: DocumentId, toId: DocumentId): void {
@@ -698,7 +698,7 @@ export function createSprocktEditor(
   function handleWritableChange(): void {
     if (workspace.files.writable.getSnapshot()) return;
     revoked.resolve();
-    leaveUnsaved();
+    leaveUnsaved("handoff");
     drafts.release();
   }
   handleWritableChange();
@@ -1092,7 +1092,7 @@ export function createSprocktEditor(
   function dispose(): void {
     if (disposed) return;
     disposed = true;
-    leaveUnsaved();
+    leaveUnsaved("handoff");
     unsubDrafts();
     unsubRevision();
     unsubFiles();

@@ -27,7 +27,7 @@ import {
   type EditorWorkspace,
   type SprocktEditor,
 } from "./adapter";
-import { draftKey, leaveForRecovery } from "./recovery";
+import { draftKey, draftsLeftFor, leaveForRecovery } from "./recovery";
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -186,6 +186,34 @@ describe("tab and path helpers", () => {
 });
 
 describe("createSprocktEditor durable save, recovery, move lock, and close contracts", () => {
+  test("a revoked editor cannot leave a recovered draft again after the new owner discards it", async () => {
+    const ws = makeWorkspace({ "a.ts": "v1" });
+    const storage = memoryStorage();
+    const old = createSprocktEditor(ws, { storage, locks: undefined });
+    const next = createSprocktEditor(
+      { ...ws, files: { ...ws.files, writable: createSubscribable(true) } },
+      { storage, locks: undefined },
+    );
+    try {
+      old.setAutosave(false);
+      next.setAutosave(false);
+      await loadDocumentDraft(old.documents, "a.ts");
+      editDraft(old, "a.ts", "unsaved");
+      ws.writable.set(false);
+
+      await loadDocumentDraft(next.documents, "a.ts");
+      expect(next.hasUnsaved("a.ts")).toBe(true);
+      next.close("a.ts");
+      expect(draftsLeftFor(storage, ws.id, "a.ts")).toEqual([]);
+
+      old.dispose();
+      expect(draftsLeftFor(storage, ws.id, "a.ts")).toEqual([]);
+    } finally {
+      old.dispose();
+      next.dispose();
+    }
+  });
+
   test("checkpoint failure advances revision without self-conflict and preserves dirty recovery until durable retry", async () => {
     const ws = makeWorkspace({ "a.ts": "v1" });
     const storage = memoryStorage();

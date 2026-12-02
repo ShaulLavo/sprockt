@@ -108,6 +108,40 @@ test("leaving again replaces what the tab left before; other tabs' entries stay"
   );
 });
 
+test("a handoff replaces the recovered draft and preserves an independent edit", async () => {
+  const storage = memoryStorage();
+  const locks = memoryLocks();
+  leaveForRecovery(storage, "ws1", "other", drafts({ "a.txt": { text: "independent" } }), 1);
+  leaveForRecovery(storage, "ws1", "gone", drafts({ "a.txt": { text: "original" } }), 2);
+  const current = keeper(storage, locks, "current");
+  expect((await current.recover("a.txt"))?.text).toBe("original");
+
+  current.leave(drafts({ "a.txt": { text: "continued" } }), undefined, "handoff");
+  current.release();
+
+  const next = keeper(storage, locks, "next");
+  expect((await next.recover("a.txt"))?.text).toBe("continued");
+  next.settled("a.txt");
+  expect((await next.recover("a.txt"))?.text).toBe("independent");
+});
+
+test("a failed handoff preserves the recovered copy", async () => {
+  const storage = memoryStorage();
+  const locks = memoryLocks();
+  leaveForRecovery(storage, "ws1", "gone", drafts({ "a.txt": { text: "original" } }));
+  const current = keeper(storage, locks, "current");
+  expect((await current.recover("a.txt"))?.text).toBe("original");
+  storage.setItem = () => {
+    throw new DOMException("full", "QuotaExceededError");
+  };
+
+  current.leave(drafts({ "a.txt": { text: "continued" } }), undefined, "handoff");
+  current.release();
+
+  const next = keeper(storage, locks, "next");
+  expect((await next.recover("a.txt"))?.text).toBe("original");
+});
+
 test("settling a file removes this tab's entry and those it took, not a live tab's", async () => {
   const storage = memoryStorage();
   const locks = memoryLocks();

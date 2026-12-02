@@ -5,8 +5,8 @@
 //
 // Each tab leaves its own entries, one key per file, so two tabs never overwrite each other's
 // text. A tab holds a Web Lock while it can still save its own text; a draft whose tab holds that
-// lock is that tab's business and is not taken by another one. An entry stays until its text is
-// safely in storage or the person discards it; opening the file does not remove it.
+// lock is that tab's business and is not taken by another one. Opening a file leaves its entry
+// intact until save, discard, or a successful handoff replaces its recovery copy.
 
 /** Unsaved text of one file. */
 export interface Draft {
@@ -78,7 +78,8 @@ export function leaveForRecovery(
   tab: string,
   drafts: ReadonlyMap<string, Draft>,
   now = Date.now(),
-): void {
+): readonly string[] {
+  const written: string[] = [];
   const keep = new Set(Array.from(drafts.keys(), (path) => draftKey(workspace, path, tab)));
   const mine = keysStartingWith(storage, `${PREFIX}${workspace}:`).filter((key) => key.endsWith(`:${tab}`));
   for (const key of mine) if (!keep.has(key)) remove(storage, key);
@@ -86,10 +87,12 @@ export function leaveForRecovery(
     try {
       const value = { text: draft.text, baseText: draft.baseText, at: now };
       storage.setItem(draftKey(workspace, path, tab), JSON.stringify(value));
+      written.push(path);
     } catch {
       // Storage full or blocked: this text has no other copy than the page, as before.
     }
   }
+  return written;
 }
 
 /** Every draft any tab left for one file. */
@@ -132,8 +135,12 @@ export interface DraftKeeper {
   recover(path: string, version?: number): Promise<Draft | undefined>;
   /** Paths of drafts left by gone tabs that match `match` (for discovering detached drafts). */
   recoverablePaths(match: (path: string) => boolean): Promise<string[]>;
-  /** Leaves this tab's unsaved text, replacing what it left before (page hidden, workspace lost). */
-  leave(drafts: ReadonlyMap<string, Draft>, versions?: ReadonlyMap<string, number>): void;
+  /** A final handoff replaces the recovered entries covered by a successful snapshot write. */
+  leave(
+    drafts: ReadonlyMap<string, Draft>,
+    versions?: ReadonlyMap<string, number>,
+    mode?: "snapshot" | "handoff",
+  ): void;
   /**
    * Removes recovery entries for `path`. Without `version`, removes unconditionally (close,
    * reload from disk). With `version`, removes only entries covered by that durable write.
@@ -177,6 +184,7 @@ function parseRecoveryKey(
 export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   const { storage, workspace, tab } = options;
   const releaseLease = holdTabLease(tab, options.locks);
+  let released = false;
   /** Entries other tabs left that this tab showed, by the path they are open at here. */
   const taken = new Map<string, { readonly keys: readonly string[]; readonly version: number }>();
   /** The monotonic version of each entry this tab last wrote via `leave`, by path. */
@@ -255,10 +263,18 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       }
       return Array.from(paths);
     },
-    leave(drafts, versions) {
-      leaveForRecovery(storage, workspace, tab, drafts, options.now?.());
-      ownVersions.clear();
-      for (const path of drafts.keys()) ownVersions.set(path, versions?.get(path) ?? 0);
+    leave(drafts, versions, mode) {
+      if (released) return;
+      const written = leaveForRecovery(storage, workspace, tab, drafts, options.now?.());
+      for (const path of ownVersions.keys()) if (!drafts.has(path)) ownVersions.delete(path);
+      for (const path of written) {
+        const version = versions?.get(path) ?? 0;
+        ownVersions.set(path, version);
+        const predecessor = taken.get(path);
+        if (mode !== "handoff" || !predecessor || predecessor.version > version) continue;
+        discardRecovered(storage, predecessor.keys);
+        taken.delete(path);
+      }
     },
     settled(path, version) {
       const takenEntry = taken.get(path);
@@ -296,7 +312,10 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         // Storage blocked: nothing of this tab's is stored to move.
       }
     },
-    release: releaseLease,
+    release() {
+      released = true;
+      releaseLease();
+    },
   };
 }
 
