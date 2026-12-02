@@ -95,38 +95,46 @@ export function leaveForRecovery(
   return written;
 }
 
-/** Every draft any tab left for one file. */
-export function draftsLeftFor(storage: TextStore, workspace: string, path: string): LeftDraft[] {
+function keysForFile(storage: TextStore, workspace: string, path: string): string[] {
   try {
-    return keysStartingWith(storage, fileKey(workspace, path)).flatMap((key) => read(storage, key) ?? []);
+    return keysStartingWith(storage, fileKey(workspace, path));
   } catch {
     return [];
   }
 }
 
+/** Every draft any tab left for one file. */
+export function draftsLeftFor(storage: TextStore, workspace: string, path: string): LeftDraft[] {
+  return keysForFile(storage, workspace, path).flatMap((key) => read(storage, key) ?? []);
+}
+
 /**
  * The draft to show for a file: the newest one whose tab can no longer save it (`held` says a
- * live tab still holds it). `keys` are that entry and every other such entry with the same text,
+ * live tab still holds it). `entries` are that entry and every other such entry with the same text,
  * to be removed together once the text is durable. A different text from another gone tab stays
  * stored, and is offered when the file is opened again after this one was settled.
  */
 export function pickRecovered(
   drafts: readonly LeftDraft[],
   held: (tab: string) => boolean,
-): { readonly draft: Draft; readonly keys: readonly string[] } | undefined {
+): { readonly draft: Draft; readonly entries: readonly LeftDraft[] } | undefined {
   const free = drafts.filter((draft) => !held(draft.tab)).toSorted((a, b) => b.at - a.at);
   const newest = free[0];
   if (!newest) return undefined;
   const same = free.filter((draft) => draft.text === newest.text && draft.baseText === newest.baseText);
   return {
     draft: { text: newest.text, baseText: newest.baseText },
-    keys: same.map((draft) => draft.key),
+    entries: same,
   };
 }
 
-/** Call once the file's text is safely in storage, or the person chose to drop it. */
-export function discardRecovered(storage: TextStore, keys: readonly string[]): void {
-  for (const key of keys) remove(storage, key);
+function discardRecovered(storage: TextStore, entries: readonly LeftDraft[]): void {
+  for (const entry of entries) {
+    const current = read(storage, entry.key);
+    if (current?.at !== entry.at || current.text !== entry.text || current.baseText !== entry.baseText)
+      continue;
+    remove(storage, entry.key);
+  }
 }
 
 /** One tab's side of recovery: what it leaves, what it took from gone tabs, and when they go. */
@@ -186,7 +194,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   const releaseLease = holdTabLease(tab, options.locks);
   let released = false;
   /** Entries other tabs left that this tab showed, by the path they are open at here. */
-  const taken = new Map<string, { readonly keys: readonly string[]; readonly version: number }>();
+  const taken = new Map<string, { readonly entries: readonly LeftDraft[]; readonly version: number }>();
   /** The monotonic version of each entry this tab last wrote via `leave`, by path. */
   const ownVersions = new Map<string, number>();
 
@@ -236,19 +244,19 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
 
   return {
     async recover(path, version = 0) {
-      const left = draftsLeftFor(storage, workspace, path);
-      if (left.length === 0) return undefined;
+      const keys = keysForFile(storage, workspace, path);
+      if (keys.length === 0) return undefined;
       const live = await liveTabs(options.locks);
+      const left = keys.flatMap((key) => read(storage, key) ?? []);
       const picked = pickRecovered(left, (owner) => owner !== tab && live.has(owner));
       if (!picked) return undefined;
       // This tab's own key is managed by `ownVersions` (and rewritten by every `leave`); only
       // other tabs' keys are taken, so settling a taken draft never deletes this tab's newer copy.
-      const own = draftKey(workspace, path, tab);
-      const others = picked.keys.filter((key) => key !== own);
-      if (others.length < picked.keys.length && !ownVersions.has(path)) ownVersions.set(path, version);
+      const others = picked.entries.filter((entry) => entry.tab !== tab);
+      if (others.length < picked.entries.length && !ownVersions.has(path)) ownVersions.set(path, version);
       // What an earlier load took here is not what is shown now: forget it, or settling this
       // draft would delete drafts the person never saw.
-      if (others.length > 0) taken.set(path, { keys: others, version });
+      if (others.length > 0) taken.set(path, { entries: others, version });
       else taken.delete(path);
       return picked.draft;
     },
@@ -272,29 +280,21 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         ownVersions.set(path, version);
         const predecessor = taken.get(path);
         if (mode !== "handoff" || !predecessor || predecessor.version > version) continue;
-        discardRecovered(storage, predecessor.keys);
+        discardRecovered(storage, predecessor.entries);
         taken.delete(path);
       }
     },
     settled(path, version) {
       const takenEntry = taken.get(path);
       const ownVersion = ownVersions.get(path);
-      if (version === undefined) {
-        discardRecovered(storage, (takenEntry?.keys ?? []).concat([draftKey(workspace, path, tab)]));
-        taken.delete(path);
-        ownVersions.delete(path);
-        return;
-      }
-      const keys: string[] = [];
-      if (takenEntry && takenEntry.version <= version) {
-        keys.push(...takenEntry.keys);
+      if (takenEntry && (version === undefined || takenEntry.version <= version)) {
+        discardRecovered(storage, takenEntry.entries);
         taken.delete(path);
       }
-      if (ownVersion !== undefined && ownVersion <= version) {
-        keys.push(draftKey(workspace, path, tab));
+      if (version === undefined || (ownVersion !== undefined && ownVersion <= version)) {
+        remove(storage, draftKey(workspace, path, tab));
         ownVersions.delete(path);
       }
-      if (keys.length > 0) discardRecovered(storage, keys);
     },
     handedOver(from, to, version) {
       const entry = taken.get(from);

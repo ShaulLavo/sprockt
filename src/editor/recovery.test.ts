@@ -142,6 +142,37 @@ test("a failed handoff preserves the recovered copy", async () => {
   expect((await next.recover("a.txt"))?.text).toBe("original");
 });
 
+test("recovery reads the latest snapshot after the previous keeper releases its lease", async () => {
+  const storage = memoryStorage();
+  const locks = memoryLocks();
+  const original = keeper(storage, locks, "first");
+  const next = keeper(storage, locks, "next");
+  original.leave(drafts({ "a.txt": { text: "older" } }));
+
+  const recovering = next.recover("a.txt");
+  original.leave(drafts({ "a.txt": { text: "newer" } }), undefined, "handoff");
+  original.release();
+
+  expect((await recovering)?.text).toBe("newer");
+});
+
+test("a handoff only removes the snapshot it recovered", async () => {
+  const storage = memoryStorage();
+  const locks = memoryLocks();
+  const next = keeper(storage, locks, "next");
+  leaveForRecovery(storage, "ws1", "previous", drafts({ "a.txt": { text: "older" } }), 1);
+  expect((await next.recover("a.txt"))?.text).toBe("older");
+
+  leaveForRecovery(storage, "ws1", "previous", drafts({ "a.txt": { text: "newer" } }), 2);
+  next.leave(drafts({ "a.txt": { text: "continued" } }), undefined, "handoff");
+
+  expect(
+    draftsLeftFor(storage, "ws1", "a.txt")
+      .map((entry) => entry.text)
+      .toSorted(),
+  ).toEqual(["continued", "newer"]);
+});
+
 test("settling a file removes this tab's entry and those it took, not a live tab's", async () => {
   const storage = memoryStorage();
   const locks = memoryLocks();
@@ -182,10 +213,10 @@ test("pickRecovered takes every free entry with the same text, and skips held on
     { key: "k2", tab: "t2", at: 3, text: "same", baseText: "A" },
     { key: "k3", tab: "t3", at: 2, text: "different", baseText: "A" },
     { key: "k4", tab: "t4", at: 9, text: "held", baseText: "A" },
-  ];
+  ] as const;
   expect(pickRecovered(left, (tab) => tab === "t4")).toEqual({
     draft: { text: "same", baseText: "A" },
-    keys: ["k2", "k1"],
+    entries: [left[1], left[0]],
   });
   expect(pickRecovered(left, () => true)).toBeUndefined();
 });
