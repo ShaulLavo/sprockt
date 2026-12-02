@@ -270,12 +270,16 @@ test("a rate limit says when to retry, and Try again imports once GitHub answers
 test("a share link opens the workspace's files in a new workspace", async ({ page, context }) => {
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: archive({ "README.md": "Original project\n" }) },
   });
   await page.goto("/github/acme/demo");
   const first = await expectWorkspace(page);
+  // Add the manifest after import so this share test does not start a package install.
   await page.evaluate(() =>
-    globalThis.sprockt?.workspace?.files.write("notes/shared.txt", "from the first tab\n"),
+    globalThis.sprockt?.workspace?.files.writeMany({
+      "package.json": '{"name":"demo"}',
+      "notes/shared.txt": "from the first tab\n",
+    }),
   );
   await expect(page.getByTestId("file-tree")).toContainText("notes");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
@@ -291,6 +295,7 @@ test("a share link opens the workspace's files in a new workspace", async ({ pag
   await expect(second.getByTestId("workspace-name")).toHaveText("demo");
   await expect(second.getByTestId("explorer-workspace-name")).toHaveText("demo");
   await expect(second.getByTestId("file-tree")).toContainText("package.json");
+  await expect(second.getByTestId("file-tree")).toContainText("README.md");
   expect(await second.evaluate(() => globalThis.sprockt?.workspace?.files.read("notes/shared.txt"))).toBe(
     "from the first tab\n",
   );
@@ -579,6 +584,7 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   context,
 }) => {
   await leaveUnfinishedImport(page, "retryrace", { "stale.txt": "old" });
+  await page.close();
 
   const tabA = await context.newPage();
   const tabB = await context.newPage();
@@ -657,6 +663,17 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
   const renameTab = await context.newPage();
   await renameTab.goto("/");
   await expect(renameTab.getByTestId("workspace-row-deletedren")).toBeVisible();
+  // Keep this document's list stale through the rename attempts, even if the browser shifts focus.
+  await renameTab.evaluate(() => {
+    window.addEventListener(
+      "focus",
+      (event) => {
+        if (event.target === window) event.stopImmediatePropagation();
+      },
+      true,
+    );
+    document.addEventListener("visibilitychange", (event) => event.stopImmediatePropagation(), true);
+  });
   await renameTab.getByTestId("workspace-row-deletedren").hover();
   await renameTab.getByTestId("workspace-rename-deletedren").click();
   const input = renameTab.getByTestId("workspace-rename-input-deletedren");
@@ -710,6 +727,7 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
       (button as HTMLButtonElement).form?.requestSubmit();
     });
     await expect(renameTab.getByTestId("workspace-rename-input-deletedren")).toHaveCount(0);
+    await expect(renameTab.getByTestId("workspace-notice")).toContainText("before renaming");
 
     // Keep a shared maintenance holder alive so a stale discovery probe sees the name as busy.
     const releaseDiscoveryLock = await renameTab.evaluateHandle((name) => {

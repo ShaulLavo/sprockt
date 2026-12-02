@@ -34,6 +34,40 @@ test("leaving a workspace while it boots does not block the next one", async ({ 
   expect(await page.evaluate(() => "sprockt" in globalThis)).toBe(false);
 });
 
+test("returning Home preserves an unsaved workspace edit", async ({ page }) => {
+  async function homeAndBack() {
+    await page.getByRole("button", { name: "Sprockt" }).click();
+    await expect(page.getByTestId("new-workspace")).toBeVisible();
+    await page.goBack();
+    await openFile(page, "draft.txt");
+  }
+
+  await withoutAutosave(page);
+  await page.goto("/w/home-draft");
+  await writeFile(page, "draft.txt", "saved text\n");
+  await expect(page.getByTestId("save-state")).toHaveText("saved");
+  await openFile(page, "draft.txt");
+  await typeInEditor(page, "unsaved edit");
+  await expect(page.getByTestId("editor-dirty")).toBeVisible();
+
+  await homeAndBack();
+  await expect.poll(() => editorText(page)).toBe("saved text\nunsaved edit");
+  await expect(page.getByTestId("editor-dirty")).toBeVisible();
+
+  await typeInEditor(page, " continued");
+  await homeAndBack();
+  const latest = "saved text\nunsaved edit continued";
+  await expect.poll(() => editorText(page)).toBe(latest);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByTestId("save-state")).toHaveText("saved");
+  await expect(page.getByTestId("editor-dirty")).toBeHidden();
+
+  await homeAndBack();
+  await expect.poll(() => editorText(page)).toBe(latest);
+  await expect(page.getByTestId("editor-dirty")).toBeHidden();
+  await expect.poll(() => recoveryKeys(page)).toEqual([]);
+});
+
 test("a second tab asks before it takes a workspace over, and unsaved text moves with it", async ({
   page,
   context,
@@ -75,7 +109,6 @@ test("a second tab asks before it takes a workspace over, and unsaved text moves
   await expect(second.getByTestId("editor-dirty")).toBeVisible();
 
   // Opening the file did not use the recovered text up: a reload before saving still has it.
-  await page.close();
   await second.reload();
   await openFile(second, "draft.txt");
   await expect.poll(() => editorText(second)).toBe("saved text\nnot saved yet");
@@ -85,6 +118,10 @@ test("a second tab asks before it takes a workspace over, and unsaved text moves
   await second.keyboard.press("ControlOrMeta+s");
   await expect(second.getByTestId("editor-dirty")).toBeHidden();
   await expect(second.getByTestId("save-state")).toHaveText("saved");
+  await expect.poll(() => recoveryKeys(second)).toEqual([]);
+
+  await page.goBack();
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
   await expect.poll(() => recoveryKeys(second)).toEqual([]);
 });
 

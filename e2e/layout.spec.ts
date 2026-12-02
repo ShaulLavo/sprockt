@@ -73,10 +73,8 @@ test("the theme toggle sticks across a reload", async ({ page }) => {
   await option(other === "light" ? "Light" : "Dark").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", other);
 
-  // The saved theme applies before the app's code runs. The entry bundle is a module script, so
-  // it runs only after the document is parsed and the render-blocking stylesheet has loaded.
-  // Snapshot the page at those two moments on the next load, with no network interception:
-  // holding the bundle back by route raced with the browser's own caching.
+  // Check the saved choice at parse time and the computed colors before the app mounts.
+  // The build can load several stylesheets in either order. Record each load.
   await page.addInitScript(() => {
     const snapshots: Snapshot[] = [];
     Object.assign(window, { sprocktBeforeApp: snapshots });
@@ -95,9 +93,7 @@ test("the theme toggle sticks across a reload", async ({ page }) => {
     document.addEventListener(
       "load",
       (event) => {
-        // Only the first: the app adds its own stylesheets once it runs.
-        const first = snapshots.every((snap) => snap.when !== "stylesheet");
-        if (!first || !(event.target instanceof HTMLLinkElement) || event.target.rel !== "stylesheet") return;
+        if (!(event.target instanceof HTMLLinkElement) || event.target.rel !== "stylesheet") return;
         take("stylesheet");
       },
       true,
@@ -108,11 +104,8 @@ test("the theme toggle sticks across a reload", async ({ page }) => {
   const before = await page.evaluate(
     () => (window as unknown as { sprocktBeforeApp: Snapshot[] }).sprocktBeforeApp,
   );
-  expect(before.map((snap) => snap.when).toSorted()).toEqual(["parsed", "stylesheet"]);
-  expect(before.find((snap) => snap.when === "stylesheet")?.colorScheme).toBe(other);
-  for (const snap of before) {
-    expect(snap).toMatchObject({ theme: other, mounted: false });
-  }
+  expect(before.find((snap) => snap.when === "parsed")).toMatchObject({ theme: other, mounted: false });
+  expect(before).toContainEqual({ when: "stylesheet", theme: other, colorScheme: other, mounted: false });
   await expect(page.locator("html")).toHaveAttribute("data-theme", other);
 
   // Picking the system's own theme goes back to following the system.
