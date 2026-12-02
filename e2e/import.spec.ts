@@ -584,6 +584,7 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   context,
 }) => {
   await leaveUnfinishedImport(page, "retryrace", { "stale.txt": "old" });
+  await page.close();
 
   const tabA = await context.newPage();
   const tabB = await context.newPage();
@@ -662,6 +663,17 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
   const renameTab = await context.newPage();
   await renameTab.goto("/");
   await expect(renameTab.getByTestId("workspace-row-deletedren")).toBeVisible();
+  // Keep this document's list stale through the rename attempts, even if the browser shifts focus.
+  await renameTab.evaluate(() => {
+    window.addEventListener(
+      "focus",
+      (event) => {
+        if (event.target === window) event.stopImmediatePropagation();
+      },
+      true,
+    );
+    document.addEventListener("visibilitychange", (event) => event.stopImmediatePropagation(), true);
+  });
   await renameTab.getByTestId("workspace-row-deletedren").hover();
   await renameTab.getByTestId("workspace-rename-deletedren").click();
   const input = renameTab.getByTestId("workspace-rename-input-deletedren");
@@ -715,6 +727,7 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
       (button as HTMLButtonElement).form?.requestSubmit();
     });
     await expect(renameTab.getByTestId("workspace-rename-input-deletedren")).toHaveCount(0);
+    await expect(renameTab.getByTestId("workspace-notice")).toContainText("before renaming");
 
     // Keep a shared maintenance holder alive so a stale discovery probe sees the name as busy.
     const releaseDiscoveryLock = await renameTab.evaluateHandle((name) => {
