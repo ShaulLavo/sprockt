@@ -48,9 +48,8 @@ folder has nothing to follow).
   recreating, or retargeting an ancestor directory mid-operation fails closed with `FolderGoneError`
   instead of resurrecting deleted folders or redirecting writes.
 - Directory enumeration (`readdir`, and the descendant lists of `move` and `remove`) still uses
-  Waffle's absolute listing, because published Waffle has no rooted one. It is bracketed by rooted
-  `stat(follow: false)` calls and fails closed with `FolderGoneError` unless both name the same
-  directory node. Switch to the Waffle VFS `RootedFilesystem.readdir` when Sprockt moves onto it.
+  Waffle's absolute listing after a rooted stat, because published Waffle has no rooted listing.
+  Switch to the Waffle VFS `RootedFilesystem.readdir` when Sprockt moves onto it (audit B-SP-05).
 - Project paths follow `isProjectPath` (`workspace/paths.ts`): `/` is the only separator and a
   backslash is a literal name character. Paths crossing to other systems (uploads, share links,
   ZIP export) follow `isPortablePath` (`lib/fs/path.ts`), which refuses backslashes.

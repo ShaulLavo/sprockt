@@ -1,5 +1,4 @@
 // Explorer strings, synced with copy/ui.json.
-import type { NameProblem } from "../files/paths";
 
 export const copy = {
   title: "Explorer",
@@ -38,13 +37,6 @@ export const copy = {
     menu: "File actions",
   },
   unsaved: "Unsaved changes",
-  problems: {
-    empty: "Enter a name.",
-    separator: "Names cannot include slashes or backslashes.",
-    reserved: "The names . and .. are reserved.",
-    "too-long": "Names must be 255 bytes or fewer.",
-    exists: "A file or folder with this name already exists here.",
-  } satisfies Record<NameProblem, string>,
   notices: {
     moveExists: "{name} already exists in that folder.",
     folderGone: "The folder for {path} was moved or deleted.",

@@ -1,8 +1,5 @@
 // Pure helpers for project-relative paths ("src/main.ts"; the project root is ""). No DOM, no Solid.
 
-const MAX_NAME_BYTES = 255;
-const encoder = new TextEncoder();
-
 export function joinPath(directory: string, name: string): string {
   return directory === "" ? name : `${directory}/${name}`;
 }
@@ -36,19 +33,4 @@ export function rebase(path: string, from: string, to: string): string {
 export function ancestorsOf(path: string): string[] {
   const parts = path.split("/").slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
-}
-
-export type NameProblem = "empty" | "separator" | "reserved" | "too-long" | "exists";
-
-/**
- * Why `name` cannot be used for a new entry or a rename, or undefined when it can. `siblings`
- * are the names already in the directory, without the entry being renamed.
- */
-export function checkName(name: string, siblings: Iterable<string>): NameProblem | undefined {
-  if (name === "") return "empty";
-  if (name === "." || name === "..") return "reserved";
-  if (/[/\\\0]/.test(name)) return "separator";
-  if (encoder.encode(name).byteLength > MAX_NAME_BYTES) return "too-long";
-  for (const sibling of siblings) if (sibling === name) return "exists";
-  return undefined;
 }

@@ -301,6 +301,7 @@ export function Explorer(props: { readonly store: SprocktEditor }) {
 
   const handleDownloadZip = useCallback(async () => {
     setBusy("zip");
+    setNotice(undefined);
     try {
       const { blob, skipped } = await files.exportZip();
       downloadBlob(blob, zipFilename(workspaceName(workspace.id)));

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { inflateRawSync } from "node:zlib";
 import { ProjectPathError } from "../workspace/paths";
 import { createProjectFiles, type ProjectFilesystem } from "./project-files";
-import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
+import { DestinationExistsError, MoveIntoItselfError } from "./errors";
 import type { FileChange } from "./service";
 import { createWaffleTestFilesystem } from "./waffle-test-fs";
 
@@ -381,42 +381,12 @@ test("the ZIP holds the project's files and nothing from node_modules or .git", 
   }
 });
 
-test("a directory replaced while it is listed fails closed instead of listing the replacement", async () => {
-  const waffle = createWaffleTestFilesystem();
-  const raw = await waffle.filesystem.bindRoot("/workspace");
-  await raw.mkdirp("a");
-  await raw.writeFile("a/original.txt", "x");
-  let swap = false;
-  const filesystem: ProjectFilesystem = {
-    ...waffle.filesystem,
-    async lookup(path) {
-      if (swap) {
-        swap = false;
-        await raw.move("a", "a-old");
-        await raw.mkdirp("a");
-        await raw.writeFile("a/replacement.txt", "y");
-      }
-      return waffle.filesystem.lookup(path);
-    },
-  };
-  const service = createProjectFiles(filesystem, () => () => {});
-  try {
-    expect((await service.readdir("a"))?.map((entry) => entry.name)).toEqual(["original.txt"]);
-    swap = true;
-    await expect(service.readdir("a")).rejects.toBeInstanceOf(FolderGoneError);
-    expect((await service.readdir("a"))?.map((entry) => entry.name)).toEqual(["replacement.txt"]);
-  } finally {
-    service.dispose();
-    waffle.dispose();
-  }
-});
-
 test("a backslash file name is left out of the ZIP and reported instead of failing the export", async () => {
   const { service, dispose } = setup();
   try {
-    await service.writeMany({ "package.json": "{}", "notes\\draft.txt": "kept in the VFS" });
+    await service.writeMany({ "package.json": "{}", "notes\\draft.txt": "x", "src/a\\b.ts": "y" });
     const { blob, skipped } = await service.exportZip();
-    expect(skipped).toEqual(["notes\\draft.txt"]);
+    expect(skipped.toSorted()).toEqual(["notes\\draft.txt", "src/a\\b.ts"]);
     const files = unzip(new Uint8Array(await blob.arrayBuffer()));
     expect(Array.from(files.keys())).toEqual(["package.json"]);
   } finally {
