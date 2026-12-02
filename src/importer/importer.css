@@ -90,29 +90,6 @@
   color: var(--accent-fg, #08101f);
 }
 
-.importer-button.danger {
-  border-color: transparent;
-  background: var(--danger);
-  color: var(--danger-fg, light-dark(#ffffff, #0a0d14));
-}
-
-a.importer-button {
-  color: inherit;
-  text-decoration: none;
-}
-
-.incomplete-import,
-.incomplete-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.incomplete-label {
-  color: var(--warn);
-}
-
 .importer-button:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 2px;

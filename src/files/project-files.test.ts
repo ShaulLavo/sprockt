@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { DurableWriteError, type RootedFilesystem } from "@waffle-os/runtime";
 import { ProjectPathError } from "../workspace/paths";
 import { FolderGoneError } from "./errors";
-import { createProjectFiles, type ProjectFilesystem } from "./project-files";
+import { createProjectFiles, type ProjectFiles, type ProjectFilesystem } from "./project-files";
+import type { DurableWriteResult } from "./service";
 import { createWaffleTestFilesystem, type WaffleTestSetup } from "./waffle-test-fs";
 
 const noWatch = () => () => {};
@@ -394,11 +395,8 @@ test("of two overlapping moves to one free name, the second fails and keeps its 
 });
 
 async function runSaveRace(
-  secondAction: (second: ReturnType<typeof createProjectFiles>) => Promise<unknown>,
-  verify: (
-    waffle: ReturnType<typeof createWaffleTestFilesystem>,
-    save: Awaited<ReturnType<ReturnType<typeof createProjectFiles>["writeDurable"]>>,
-  ) => void,
+  secondAction: (second: ProjectFiles) => Promise<unknown>,
+  verify: (waffle: ReturnType<typeof createWaffleTestFilesystem>, save: DurableWriteResult) => void,
 ): Promise<void> {
   const waffle = createWaffleTestFilesystem({
     directories: ["/workspace/src"],

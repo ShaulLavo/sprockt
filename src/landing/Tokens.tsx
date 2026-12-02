@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 
-export type ShowcaseToken = readonly [cls: string, text: string];
+type ShowcaseToken = readonly [cls: string, text: string];
 export type ShowcaseLine = readonly [n: number, tokens: readonly ShowcaseToken[]];
 
 export function ShowcaseTokens(props: { readonly tokens: readonly ShowcaseToken[] }) {
