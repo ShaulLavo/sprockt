@@ -313,19 +313,35 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await assertHomeKeepsPaneOpen("preview", "data-preview");
   await assertHomeKeepsPaneOpen("terminal", "data-terminal");
 
+  // The split layout sizes panes as percentages of a ResizeObserver-measured width and re-renders
+  // after each resize or key press, so read the preview only once its width holds across frames.
+  // Reading right after a key press caught the pre-render width on WebKit in CI.
+  const previewWidth = async () => (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
+  const settledPreviewWidth = async () => {
+    let settled = 0;
+    await expect
+      .poll(async () => {
+        const before = await previewWidth();
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+        );
+        settled = await previewWidth();
+        return settled === before;
+      })
+      .toBe(true);
+    return settled;
+  };
   await page.setViewportSize({ width: 2560, height: 900 });
-  // Let the split layout rescale to the new width first; otherwise its resize pass can land after
-  // Home and grow the just-minimized preview proportionally (seen on WebKit in CI).
-  await page.evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-  );
+  await settledPreviewWidth();
   await page.locator('[data-wb-splitter="preview"]').focus();
   await page.keyboard.press("Home");
-  const previewAtHome = (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
+  const previewAtHome = await settledPreviewWidth();
   expect(previewAtHome).toBeGreaterThanOrEqual(220);
   await page.keyboard.press("ArrowRight");
-  const previewAfterShrink = (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
-  expect(previewAfterShrink).toBeLessThanOrEqual(previewAtHome);
+  expect(await settledPreviewWidth()).toBeLessThanOrEqual(previewAtHome);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   // State 1 -> 3: sidebar terminal button completely hides terminal, tab bar included (0px).
