@@ -36,6 +36,8 @@ import { EDITOR_COPY, fill } from "./copy";
 import { loadTabs, saveTabs } from "./persist";
 import { createDraftKeeper, type Draft } from "./recovery";
 
+const READ_ONLY_MESSAGE = "This workspace is open in another tab, so this tab can no longer change files.";
+
 export const SPROCKT_EDITOR_GROUP_ID: GroupId = "main";
 
 const EMPTY_CONFLICT: Subscribable<DocumentConflict | undefined> = createSubscribable(undefined);
@@ -694,10 +696,10 @@ export function createSprocktEditor(
     autosave.edited();
   }
 
-  const revoked = Promise.withResolvers<void>();
+  const revocation = new AbortController();
   function handleWritableChange(): void {
     if (workspace.files.writable.getSnapshot()) return;
-    revoked.resolve();
+    revocation.abort(new Error(READ_ONLY_MESSAGE));
     leaveUnsaved("handoff");
     drafts.release();
   }
@@ -740,16 +742,10 @@ export function createSprocktEditor(
   }
 
   async function moveWithLock(from: string, to: string, executeMove: () => Promise<void>): Promise<void> {
-    if (!workspace.files.writable.getSnapshot()) {
-      throw new Error("This workspace is open in another tab, so this tab can no longer change files.");
-    }
-    const handle = await Promise.race([
-      lockDocumentPaths(documents, [from, to]),
-      revoked.promise.then((): never => {
-        throw new Error("This workspace is open in another tab, so this tab can no longer change files.");
-      }),
-    ]);
+    // Revocation abandons a lock still being acquired; once the handle is ours, finally releases it.
+    const handle = await lockDocumentPaths(documents, [from, to], { signal: revocation.signal });
     try {
+      revocation.signal.throwIfAborted();
       await executeMove();
       handledMoves.push({ from, to });
       const reconciled = await reconcileMovedDrafts(documents, workspace.files, from, to);

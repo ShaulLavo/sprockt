@@ -16,6 +16,16 @@ function decodeAll(chunks: readonly Uint8Array[]): string {
 }
 
 describe("TerminalReplayRing", () => {
+  it("clear drops a sequence that began before it, even when the terminator arrives afterwards", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("secret output\x1b]0;secret-ti"));
+    ring.clear();
+    ring.feed(enc.encode("tle\x07after"));
+    expect(decodeAll(ring.snapshot())).toBe("after");
+    ring.feed(enc.encode("\x1b]0;next\x07"));
+    expect(decodeAll(ring.snapshot())).toBe("after\x1b]0;next\x07");
+  });
+
   it("buffers split CSI mode changes and emits complete sequence plus post-boundary text on Ground", () => {
     const ring = new TerminalReplayRing();
     const first = ring.feed(enc.encode("prefix\x1b[?2004"));

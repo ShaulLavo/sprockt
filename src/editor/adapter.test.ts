@@ -4,6 +4,7 @@ import {
   getDocumentDraft,
   isDraftEntryDirty,
   loadDocumentDraft,
+  lockDocumentPaths,
   persistDocumentDraft,
   resolveDocumentConflict,
   subscribeDocumentDraft,
@@ -384,6 +385,40 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
       expect(retry).toEqual({ status: "saved" });
       expect(ws.disk.has("b (draft 3).ts")).toBe(false);
       expect(editor.hasUnsaved("b (draft 2).ts")).toBe(false);
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  test("revocation while a move waits for an in-flight save leaves no lock behind", async () => {
+    const ws = makeWorkspace({ "a.ts": "v1" });
+    const editor = createSprocktEditor(ws, { storage: memoryStorage(), locks: undefined });
+    try {
+      editor.setAutosave(false);
+      await loadDocumentDraft(editor.documents, "a.ts");
+      editDraft(editor, "a.ts", "v2");
+      const gate = Promise.withResolvers<void>();
+      ws.setHoldWrite(gate.promise);
+      const saving = persistDocumentDraft(editor.documents, "a.ts");
+      await Promise.resolve();
+      let moved = false;
+      const move = editor.moveWithLock("a.ts", "b.ts", async () => {
+        moved = true;
+      });
+      await Promise.resolve();
+      ws.writable.set(false);
+      await expect(move).rejects.toThrow("open in another tab");
+      gate.resolve();
+      ws.setHoldWrite(undefined);
+      await saving;
+      expect(moved).toBe(false);
+      // The abandoned acquisition reserved nothing: an overlapping lock is granted right away.
+      const next = await Promise.race([
+        lockDocumentPaths(editor.documents, ["a.ts"]),
+        new Promise<"stuck">((resolve) => setTimeout(() => resolve("stuck"), 5_000)),
+      ]);
+      expect(next).not.toBe("stuck");
+      if (next !== "stuck") next.release();
     } finally {
       editor.dispose();
     }

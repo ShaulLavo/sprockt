@@ -233,10 +233,18 @@ export class TerminalReplayRing {
     return this.records.slice(this.recordHead) as Uint8Array[];
   }
 
+  /**
+   * Drops everything retained so far, including a sequence still in progress: its start was
+   * output before the clear, so it must not become a replay record when its terminator arrives.
+   */
   clear(): void {
     this.records.length = 0;
     this.recordHead = 0;
     this.totalReplayBytes = 0;
+    if (this.state === "ground") return;
+    this.overflowed = true;
+    this.sequenceParts.length = 0;
+    this.sequenceBytes = 0;
   }
 
   feed(chunk: Uint8Array): ReplayRingFeedResult {

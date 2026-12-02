@@ -86,6 +86,48 @@ describe("createSprocktHotkeys", () => {
     hotkeys.dispose();
   });
 
+  const shellKeys = [
+    { label: "Ctrl+P", key: "p", code: "KeyP", modifiers: { ctrl: true } },
+    { label: "Ctrl+S", key: "s", code: "KeyS", modifiers: { ctrl: true } },
+    { label: "Ctrl+1", key: "1", code: "Digit1", modifiers: { ctrl: true } },
+    { label: "Ctrl+2", key: "2", code: "Digit2", modifiers: { ctrl: true } },
+    { label: "Ctrl+3", key: "3", code: "Digit3", modifiers: { ctrl: true } },
+    { label: "Alt+W", key: "w", code: "KeyW", modifiers: { alt: true } },
+  ] as const;
+
+  for (const platform of ["linux", "windows", "mac"] as const) {
+    test(`leaves readline keys to a focused terminal on ${platform}`, () => {
+      const hotkeys = createSprocktHotkeys(platform, createFakeDocument());
+      const fired: string[] = [];
+      for (const command of Object.values(SPROCKT_HOTKEY)) {
+        hotkeys.onRoot(command, () => void fired.push(command));
+      }
+      const terminalNode = hotkeys.dispatcher.createNode({ parent: hotkeys.rootNode, context: "Terminal" });
+      const press = (stroke: (typeof shellKeys)[number]) =>
+        hotkeys.dispatcher.handleKey(
+          createKeyInput({ key: stroke.key, code: stroke.code, modifiers: stroke.modifiers }),
+          createFakeEvent(),
+        );
+
+      hotkeys.dispatcher.focus(terminalNode);
+      for (const stroke of shellKeys) expect([stroke.label, press(stroke)]).toEqual([stroke.label, false]);
+      expect(fired).toEqual([]);
+
+      // Outside the terminal the same keys keep their IDE meaning where they are bound.
+      hotkeys.dispatcher.focus(hotkeys.editorPaneNode);
+      expect(press(shellKeys[5])).toBe(true);
+      expect(fired).toEqual([SPROCKT_HOTKEY.closeTab]);
+      if (platform !== "mac") {
+        expect(press(shellKeys[0])).toBe(true);
+        expect(press(shellKeys[1])).toBe(true);
+        expect(fired.slice(1)).toEqual([SPROCKT_HOTKEY.quickOpen, SPROCKT_HOTKEY.save]);
+      }
+
+      terminalNode.remove();
+      hotkeys.dispose();
+    });
+  }
+
   test("scopes Mod+F to EditorPane and formats effective keymap hints dynamically", () => {
     const hotkeys = createSprocktHotkeys("mac", createFakeDocument());
     let findCalls = 0;

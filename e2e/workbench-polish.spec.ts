@@ -426,6 +426,59 @@ const editorHasFocus = (page: Page) =>
     return active instanceof HTMLElement && active.closest('[data-testid="editor"]') !== null;
   });
 
+/** Attaches a second view to the focused terminal through the store and returns the text it replays. */
+const replayForNewView = (page: Page) =>
+  page.evaluate(async () => {
+    const terminals = globalThis.sprockt!.workspace!.terminals;
+    const id = terminals.tabs.getSnapshot().focused!;
+    const decoder = new TextDecoder();
+    let text = "";
+    const abort = new AbortController();
+    const attachment = await terminals.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: abort.signal,
+      onEvent: (event) => {
+        if (event.type !== "replay") return;
+        text += typeof event.data === "string" ? event.data : decoder.decode(event.data, { stream: true });
+      },
+    });
+    attachment.detach();
+    abort.abort();
+    return text;
+  });
+
+const usesMacKeymap = (page: Page) =>
+  // Same rule as the app's hotkeys: WebKit on Linux reports a Mac user agent and gets the Mac keymap.
+  page.evaluate(() => /mac/i.test(`${navigator.platform} ${navigator.userAgent}`));
+
+test("the terminal clear key also clears the replay a reattached view would show", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  await runInTerminal(page, "echo SECRET-$((40 + 2))");
+  await expect.poll(() => terminalText(page)).toContain("SECRET-42");
+  expect(await replayForNewView(page)).toContain("SECRET-42");
+
+  const mac = await usesMacKeymap(page);
+  await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.press(mac ? "Meta+K" : "Control+Shift+K");
+  await expect.poll(() => replayForNewView(page)).not.toContain("SECRET-42");
+});
+
+test("off macOS, Ctrl+P in a focused terminal is readline history, not Quick Open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  test.skip(await usesMacKeymap(page), "Ctrl+P belongs to the shell only off macOS");
+  await runInTerminal(page, "echo history-entry");
+  await expect.poll(() => terminalText(page)).toContain("history-entry");
+  await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.press("Control+P");
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await terminalText(page)).split("history-entry").length - 1)
+    .toBeGreaterThanOrEqual(3);
+});
+
 test("terminal updates its theme live across light and dark toggles, even when hidden or mid-boot", async ({
   page,
 }) => {
