@@ -32,7 +32,10 @@ describe("TerminalReplayRing", () => {
     ring.feed(key.subarray(0, 3));
     ring.clear();
     const completion = ring.feed(Uint8Array.from([key[3]!, 0x61]));
+    // Views attached before the clear still get the code point; the generation tells them apart.
     expect(dec.decode(completion.groundTransition!.completedSequence!)).toBe("🔑");
+    expect(completion.groundTransition!.generation).toBe(0);
+    expect(ring.clearGeneration).toBe(1);
     expect(decodeAll(ring.snapshot())).toBe("a");
   });
 
@@ -45,6 +48,15 @@ describe("TerminalReplayRing", () => {
     ring.feed(enc.encode("\x1b]0;x\x1b"));
     ring.feed(enc.encode("[1mbold"));
     expect(decodeAll(ring.snapshot())).toBe("red\x1b]0;x\x1b\\\x1b[1mbold");
+  });
+
+  it("clear keeps a replacement sequence whose ESC arrives after it", () => {
+    const ring = new TerminalReplayRing();
+    ring.feed(enc.encode("\x1b]0;secret"));
+    ring.clear();
+    ring.feed(enc.encode("\x1b"));
+    ring.feed(enc.encode("[31mred"));
+    expect(decodeAll(ring.snapshot())).toBe("\x1b[31mred");
   });
 
   it("buffers split CSI mode changes and emits complete sequence plus post-boundary text on Ground", () => {

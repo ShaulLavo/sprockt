@@ -347,6 +347,39 @@ describe("createTerminalStore", () => {
     abort.abort();
   });
 
+  test("a sequence pending at clear completes only for views attached before the clear", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+    harness.drivers[0]!.emitOutput("\x1b]0;secret");
+
+    const attach = async () => {
+      const events: TerminalStreamEvent[] = [];
+      await store.attachView(id, {
+        initialSize: { cols: 80, rows: 24 },
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
+      });
+      return events;
+    };
+    const before = await attach();
+    store.clearHistory(id);
+    const after = await attach();
+    harness.drivers[0]!.emitOutput("\x07next");
+
+    expect(before.slice(2)).toEqual([
+      { type: "output", data: encoder.encode("\x1b]0;secret\x07"), sendReply: null },
+      { type: "output", data: encoder.encode("next") },
+    ]);
+    expect(after.slice(2)).toEqual([{ type: "output", data: encoder.encode("next") }]);
+  });
+
   test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
     const harness = createFakeSessionHarness();
     const store = createTerminalStore({

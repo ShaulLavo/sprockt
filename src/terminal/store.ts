@@ -118,6 +118,8 @@ export interface TerminalStore {
 interface AttachedViewSink {
   readonly onEvent: (event: TerminalStreamEvent) => void;
   readonly attachedAtOffset: number;
+  /** Replay ring `clearGeneration` at attach; completions of units begun earlier are withheld. */
+  readonly clearGeneration: number;
   awaitingSequenceGround: boolean;
 }
 
@@ -201,7 +203,7 @@ function emitReplaySnapshot(ring: TerminalReplayRing, onEvent: (event: TerminalS
 
 function applyGroundTransition(view: AttachedViewSink, transition: ReplayGroundTransition): void {
   view.awaitingSequenceGround = false;
-  if (transition.completedSequence) {
+  if (transition.completedSequence && transition.generation === view.clearGeneration) {
     view.onEvent({ type: "output", data: transition.completedSequence, sendReply: null });
   }
   if (transition.postBoundary.byteLength > 0) {
@@ -220,7 +222,7 @@ function deliverOutputToView(
   }
   const split = feedResult.preAttachEscSplit;
   if (split) {
-    if (split.closedPrefix) {
+    if (split.closedPrefix && split.closedPrefixGeneration === view.clearGeneration) {
       view.onEvent({ type: "output", data: split.closedPrefix, sendReply: null });
     }
     if (view.attachedAtOffset <= split.escOffset) {
@@ -467,6 +469,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     const sink: AttachedViewSink = {
       onEvent,
       attachedAtOffset: entry.replayRing.bytesFed,
+      clearGeneration: entry.replayRing.clearGeneration,
       awaitingSequenceGround: !entry.replayRing.inGround,
     };
     entry.views.add(sink);
