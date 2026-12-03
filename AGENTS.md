@@ -2,6 +2,32 @@
 
 Read `ARCHITECTURE.md` first: module map, seams, deploy, testing and known gaps.
 
+## Fix platform gaps in the package that owns them
+
+Sprockt is a thin app. Its filesystem, processes, terminal, runtime, editor and UI shell come
+from our packages, so when one of them is missing something or has a bug, fix it in the package.
+Do not add a check, retry, timeout, copy or fallback to Sprockt to cover for it.
+
+| Gap in                                                                          | Owning repo                                                                    |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Files, paths, locks, watch, persistence, storage, processes, PTY, sockets       | `ShaulLavo/waffle` (`@waffle-os/runtime`, `@waffle-os/base`, `@waffle-os/git`) |
+| JavaScript runtime, package installs, dev servers, serving ports to the browser | `ShaulLavo/bun-wasm`                                                           |
+| Shell behavior                                                                  | `ShaulLavo/bash-web`                                                           |
+| Terminal rendering, VT state, scrollback, clear                                 | `ShaulLavo/ghostty-webgpu`                                                     |
+| Editor core, highlighting, find, LSP client                                     | `ShaulLavo/singapore`                                                          |
+| Workbench layout, panels, explorer tree                                         | `ShaulLavo/workbench`                                                          |
+| Keyboard shortcuts                                                              | `ShaulLavo/hotkeys`                                                            |
+| Grammars                                                                        | `ShaulLavo/tree-sitter-x`, `ShaulLavo/tree-sitter-md`                          |
+| TypeScript language server                                                      | `ShaulLavo/tsrs`                                                               |
+
+The fix lands in the owning repo with a conformance test that fails without it. Sprockt then
+bumps its pin and deletes any local copy. If Sprockt is blocked meanwhile, mark the affected
+test as skipped with a link to the owning-repo PR rather than writing a workaround.
+
+Code stays in Sprockt only when it is Sprockt's own product behavior: which workspace opens,
+landing and import flows, templates, copy, the sprockt.dev deploy, and the glue that wires
+packages together.
+
 ## Hard invariant: previews and cookies
 
 Public previews are served on `<id>-<port>-pv.sprockt.dev`, under the same registrable domain
