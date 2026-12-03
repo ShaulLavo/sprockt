@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createSubscribable } from "@shaulavo/workbench/core";
+import { createSubscribable, isDetachedDocumentId } from "@shaulavo/workbench/core";
 import {
   getDocumentDraft,
   isDraftEntryDirty,
@@ -10,7 +10,7 @@ import {
 import { createAnchorSelection, createSelectionSet } from "@singapore-editor/core";
 import type { FilesystemVersion } from "@waffle-os/runtime";
 import type { DurableWriteResult, FileChange } from "../files/service";
-import { createSprocktEditor, isDetached, type EditorWorkspace, type SprocktEditor } from "./adapter";
+import { createSprocktEditor, type EditorWorkspace, type SprocktEditor } from "./adapter";
 import {
   AUTOSAVE_SETTING_KEY,
   loadAutosaveSetting,
@@ -282,7 +282,7 @@ test("a draft moved aside is not given a file by autosave", async () => {
       ws.setDisk("b.txt", "A");
       ws.deleteDisk("a.txt");
     });
-    const detachedTab = editor.tabs.getSnapshot().find((tab) => isDetached(tab.path));
+    const detachedTab = editor.tabs.getSnapshot().find((tab) => isDetachedDocumentId(tab.path));
     expect(detachedTab).toBeDefined();
     await editor.flushAutosave();
     expect(ws.writes).toEqual([]);

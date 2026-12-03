@@ -9,6 +9,8 @@ import {
   topLevelPaths,
   type FileTreeViewHandle,
   type TreeEntryRow,
+  uploadItemsFromDrop,
+  uploadItemsFromFiles,
 } from "@shaulavo/workbench/tree";
 import type { SprocktEditor } from "../editor/adapter";
 import { DestinationExistsError, FolderGoneError } from "../files/errors";
@@ -21,7 +23,6 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu, type MenuItem } from "../ui/ContextMenu";
 import { copy, fill } from "./copy";
 import { downloadBlob } from "./download";
-import { itemsFromDrop, itemsFromPicker } from "./upload";
 import { createWaffleFileSystemAdapter, rebaseExpandedPaths } from "./waffle-adapter";
 import "./explorer.css";
 
@@ -292,7 +293,7 @@ export function Explorer(props: { readonly store: SprocktEditor }) {
 
   const handlePickerChange = useCallback(
     (input: HTMLInputElement) => {
-      const items = itemsFromPicker(input.files);
+      const items = uploadItemsFromFiles(input.files);
       input.value = "";
       void upload(items, uploadDirRef.current);
     },
@@ -316,7 +317,7 @@ export function Explorer(props: { readonly store: SprocktEditor }) {
   const handleExternalDrop = useCallback(
     (dirPath: string, dataTransfer: DataTransfer) => {
       // Must extract DataTransfer items synchronously before awaiting.
-      const itemsPromise = itemsFromDrop(dataTransfer);
+      const itemsPromise = uploadItemsFromDrop(dataTransfer);
       void itemsPromise.then((items) => upload(items, dirPath));
     },
     [upload],

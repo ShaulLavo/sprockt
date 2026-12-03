@@ -38,60 +38,6 @@ const FONT_FAMILY =
   '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 const FALLBACK_BLACK: RgbColor = { r: 0, g: 0, b: 0 };
 
-function combineSubscribables<TLeft, TRight, TOut>(
-  left: Subscribable<TLeft>,
-  right: Subscribable<TRight>,
-  project: (a: TLeft, b: TRight) => TOut,
-  equals: (a: TOut, b: TOut) => boolean = Object.is,
-): Subscribable<TOut> {
-  let lastLeft = left.getSnapshot();
-  let lastRight = right.getSnapshot();
-  let snapshot = project(lastLeft, lastRight);
-  let lastNotified = snapshot;
-  const listeners = new Set<() => void>();
-  let stopLeft: (() => void) | undefined;
-  let stopRight: (() => void) | undefined;
-
-  const recompute = (): TOut => {
-    const nextLeft = left.getSnapshot();
-    const nextRight = right.getSnapshot();
-    if (Object.is(nextLeft, lastLeft) && Object.is(nextRight, lastRight)) return snapshot;
-    lastLeft = nextLeft;
-    lastRight = nextRight;
-    const candidate = project(nextLeft, nextRight);
-    if (!equals(snapshot, candidate)) snapshot = candidate;
-    return snapshot;
-  };
-
-  const notify = (): void => {
-    const next = recompute();
-    if (equals(lastNotified, next)) return;
-    lastNotified = next;
-    for (const listener of Array.from(listeners)) {
-      if (listeners.has(listener)) listener();
-    }
-  };
-
-  return {
-    getSnapshot: recompute,
-    subscribe(listener) {
-      listeners.add(listener);
-      if (listeners.size === 1) {
-        lastNotified = recompute();
-        stopLeft = left.subscribe(notify);
-        stopRight = Object.is(right, left) ? undefined : right.subscribe(notify);
-      }
-      return () => {
-        if (!listeners.delete(listener) || listeners.size > 0) return;
-        stopLeft?.();
-        stopRight?.();
-        stopLeft = undefined;
-        stopRight = undefined;
-      };
-    },
-  };
-}
-
 function sameSplitPair(
   a: readonly [string, string] | undefined,
   b: readonly [string, string] | undefined,
@@ -182,9 +128,8 @@ export function createWaffleTerminalBridge(
 ): WaffleTerminalBridge {
   const { terminals } = workspace;
 
-  const sessions = combineSubscribables(
-    terminals.tabs,
-    terminals.states,
+  const sessions = createDerivedSubscribable(
+    [terminals.tabs, terminals.states],
     ({ tabs }, stateMap): readonly TerminalSessionInfo[] =>
       tabs.map((tab) => ({
         id: tab.id,

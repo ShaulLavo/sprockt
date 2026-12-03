@@ -57,10 +57,9 @@
     background: var(--term-bg);
   }
 
-  /* Desktop 3-state terminal: collapsed keeps the tab strip visible at --tab-h while hidden is 0px. */
-  .workbench[data-wb-shell="desktop"][data-terminal="collapsed"] .wb-pane-terminal[data-open="false"] {
-    display: flex;
-    height: var(--tab-h) !important;
+  /* A collapsed terminal keeps only its tab strip. */
+  .workbench {
+    --wb-terminal-collapsed-height: var(--tab-h);
   }
 
   .wb-boot,
