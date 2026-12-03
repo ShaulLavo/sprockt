@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { e2eServerLog } from "./e2e/server-log.ts";
 import { isolatedPreviewHosts, previewScripts } from "./src/preview/vite-plugin";
 import { createGitHubProxyMiddleware } from "./worker/github-proxy-middleware.ts";
 
@@ -60,6 +61,7 @@ function copyWorkbenchNotices(): Plugin {
 
 export default defineConfig({
   plugins: [
+    e2eServerLog(),
     isolatedPreviewHosts(),
     react(),
     crossOriginIsolation(),
