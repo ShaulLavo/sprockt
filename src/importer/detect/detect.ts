@@ -1,3 +1,4 @@
+import { LOCKS } from "package-manager-detector/constants";
 import { joinPath, normalizePath } from "../../lib/fs/path.ts";
 import type { ProjectReader } from "../../lib/fs/types.ts";
 import { decodeUtf8 } from "../../lib/bytes.ts";
@@ -9,6 +10,7 @@ import {
 } from "./workspaces.ts";
 
 export type PackageManager = "bun" | "npm" | "pnpm" | "yarn";
+const PACKAGE_MANAGERS: ReadonlySet<string> = new Set<PackageManager>(["bun", "npm", "pnpm", "yarn"]);
 
 export type FrameworkId =
   | "next"
@@ -31,6 +33,7 @@ export interface ProjectDetection {
   readonly hasPackageJson: boolean;
   /** The package manager the lockfile belongs to, `undefined` without a lockfile. */
   readonly packageManager: PackageManager | undefined;
+  /** The root file that named the package manager (a lockfile, or `pnpm-workspace.yaml`). */
   readonly lockfile: string | undefined;
   readonly framework: FrameworkId | undefined;
   /** Always `bun install` when there is a `package.json`: Sprockt runs Bun, which reads the other lockfiles. */
@@ -50,14 +53,10 @@ export interface ProjectFiles {
   read(path: string): string | undefined;
 }
 
-const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
-  ["bun.lock", "bun"],
-  ["bun.lockb", "bun"],
-  ["pnpm-lock.yaml", "pnpm"],
-  ["yarn.lock", "yarn"],
-  ["package-lock.json", "npm"],
-  ["npm-shrinkwrap.json", "npm"],
-];
+/** package-manager-detector's lockfile table, in its precedence order, narrowed to the managers Bun can install for. */
+const LOCKFILES = Object.entries(LOCKS).filter((entry): entry is [string, PackageManager] =>
+  PACKAGE_MANAGERS.has(entry[1]),
+);
 
 const DEV_SCRIPTS = ["dev", "start", "serve"] as const;
 

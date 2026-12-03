@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildTar, chunkedStream, paxBody, type TarFixtureEntry } from "./tar-writer.ts";
+import { packTar, type TarEntry } from "modern-tar";
+import { FIXTURE_COMMIT, paxGlobalHeader, tarDir, tarFile, tarGz } from "./archive-fixture.ts";
 import { GitHubImportError, type GitHubErrorCode } from "./errors.ts";
 import { importGitHubRepo, type ImportProgress } from "./import.ts";
 import { parseGitHubSource, type GitHubSource } from "./source.ts";
@@ -13,20 +14,35 @@ function source(input: string): GitHubSource {
   return result.source;
 }
 
-const SHA = "0123456789abcdef0123456789abcdef01234567";
+const SHA = FIXTURE_COMMIT;
 
-function repoArchive(extra: readonly TarFixtureEntry[] = []): Uint8Array {
-  const base: TarFixtureEntry[] = [
-    { path: "pax_global_header", type: "g", bytes: paxBody({ comment: SHA }) },
-    { path: "demo-0123456/", type: "5", mode: 0o775 },
-    { path: "demo-0123456/package.json", bytes: '{"name":"demo"}', mode: 0o664 },
-    { path: "demo-0123456/bin/run", bytes: "#!/bin/sh", mode: 0o775 },
-    { path: "demo-0123456/apps/web/index.html", bytes: "<h1>web</h1>", mode: 0o664 },
-    { path: "demo-0123456/apps/web/src/main.ts", bytes: "console.log(1)", mode: 0o664 },
-    { path: "demo-0123456/apps/webby/x.ts", bytes: "no", mode: 0o664 },
-    { path: "demo-0123456/link", type: "2", linkTarget: "package.json" },
+function repoArchive(extra: readonly TarEntry[] = []): Promise<Uint8Array> {
+  const base: TarEntry[] = [
+    paxGlobalHeader({ comment: SHA }),
+    tarDir("demo-0123456/"),
+    tarFile("demo-0123456/package.json", '{"name":"demo"}'),
+    tarFile("demo-0123456/bin/run", "#!/bin/sh", 0o775),
+    tarFile("demo-0123456/apps/web/index.html", "<h1>web</h1>"),
+    tarFile("demo-0123456/apps/web/src/main.ts", "console.log(1)"),
+    tarFile("demo-0123456/apps/webby/x.ts", "no"),
+    { header: { name: "demo-0123456/link", type: "symlink", size: 0, linkname: "package.json" } },
   ];
-  return Bun.gzipSync(buildTar(base.concat(extra)));
+  return tarGz(base.concat(extra));
+}
+
+/** A stream that delivers `bytes` in chunks of `chunkSize`, to exercise reads across chunk boundaries. */
+function chunkedStream(bytes: Uint8Array, chunkSize: number): ReadableStream<Uint8Array> {
+  let offset = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunkSize));
+      offset += chunkSize;
+    },
+  });
 }
 
 interface Route {
@@ -67,7 +83,7 @@ async function importError(promise: Promise<unknown>): Promise<GitHubImportError
 
 describe("importGitHubRepo", () => {
   test("reports progress: resolving first, then growing download totals", async () => {
-    const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: repoArchive() } });
+    const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: await repoArchive() } });
     const stages: ImportProgress[] = [];
     await importGitHubRepo(source("/github/acme/demo/tree/main"), {
       fetch,
@@ -77,7 +93,7 @@ describe("importGitHubRepo", () => {
     const downloads = stages.flatMap((p) => (p.stage === "downloading" ? [p.bytes] : []));
     expect(downloads.length).toBeGreaterThan(0);
     expect(downloads).toEqual(downloads.toSorted((a, b) => a - b));
-    expect(downloads.at(-1)).toBe(repoArchive().byteLength);
+    expect(downloads.at(-1)).toBe((await repoArchive()).byteLength);
   });
 
   test("resolves the default branch and unpacks the whole repository", async () => {
@@ -87,7 +103,7 @@ describe("importGitHubRepo", () => {
         "/api/github/repo/acme/demo": {
           body: { owner: "acme", repo: "demo", defaultBranch: "trunk", sizeKiB: 1 },
         },
-        "/api/github/archive/acme/demo/trunk": { body: repoArchive() },
+        "/api/github/archive/acme/demo/trunk": { body: await repoArchive() },
       },
       calls,
     );
@@ -109,7 +125,7 @@ describe("importGitHubRepo", () => {
   test("keeps only the requested subdirectory, relative to it", async () => {
     const fetch = mockFetch({
       "/api/github/refs/acme/demo/main": { body: { branches: ["main"], tags: [] } },
-      "/api/github/archive/acme/demo/refs/heads/main": { body: repoArchive() },
+      "/api/github/archive/acme/demo/refs/heads/main": { body: await repoArchive() },
     });
     const result = await importGitHubRepo(source("/github/acme/demo/tree/main/apps/web"), { fetch });
     expect(result.subdir).toBe("apps/web");
@@ -121,7 +137,7 @@ describe("importGitHubRepo", () => {
     const fetch = mockFetch(
       {
         "/api/github/refs/acme/demo/feature": { body: { branches: ["feature/x", "feature-y"], tags: [] } },
-        "/api/github/archive/acme/demo/refs/heads/feature/x": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/feature/x": { body: await repoArchive() },
       },
       calls,
     );
@@ -142,8 +158,8 @@ describe("importGitHubRepo", () => {
     const fetch = mockFetch(
       {
         "/api/github/refs/acme/demo/feature": { body: { branches: ["feature/x"], tags: ["feature"] } },
-        "/api/github/archive/acme/demo/refs/heads/feature/x": { body: repoArchive() },
-        "/api/github/archive/acme/demo/refs/tags/feature": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/feature/x": { body: await repoArchive() },
+        "/api/github/archive/acme/demo/refs/tags/feature": { body: await repoArchive() },
       },
       calls,
     );
@@ -159,9 +175,11 @@ describe("importGitHubRepo", () => {
         "/api/github/refs/acme/demo/teams": {
           body: { branches: ["teams/frontend/release/stable/v1"], tags: [] },
         },
-        "/api/github/archive/acme/demo/refs/heads/teams/frontend/release/stable/v1": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/teams/frontend/release/stable/v1": {
+          body: await repoArchive(),
+        },
         "/api/github/refs/acme/demo/caf%C3%A9": { body: { branches: ["café/menu"], tags: [] } },
-        "/api/github/archive/acme/demo/refs/heads/caf%C3%A9/menu": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/caf%C3%A9/menu": { body: await repoArchive() },
       },
       calls,
     );
@@ -186,9 +204,9 @@ describe("importGitHubRepo", () => {
     const fetch = mockFetch(
       {
         "/api/github/refs/acme/demo/release.": { body: { branches: ["release./stable"], tags: [] } },
-        "/api/github/archive/acme/demo/refs/heads/release./stable": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/release./stable": { body: await repoArchive() },
         "/api/github/refs/acme/demo/%40": { body: { branches: ["@/stable"], tags: [] } },
-        "/api/github/archive/acme/demo/refs/heads/%40/stable": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/%40/stable": { body: await repoArchive() },
       },
       calls,
     );
@@ -210,10 +228,10 @@ describe("importGitHubRepo", () => {
     const fetch = mockFetch(
       {
         "/api/github/refs/acme/demo/main": { body: { branches: ["main"], tags: ["main"] } },
-        "/api/github/archive/acme/demo/refs/heads/main": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/heads/main": { body: await repoArchive() },
         "/api/github/refs/acme/demo/v1": { body: { branches: ["v1"], tags: ["v1"] } },
-        "/api/github/archive/acme/demo/refs/tags/v1": { body: repoArchive() },
-        "/api/github/archive/acme/demo/refs/tags/v2": { body: repoArchive() },
+        "/api/github/archive/acme/demo/refs/tags/v1": { body: await repoArchive() },
+        "/api/github/archive/acme/demo/refs/tags/v2": { body: await repoArchive() },
       },
       calls,
     );
@@ -247,7 +265,7 @@ describe("importGitHubRepo", () => {
     const fetch = mockFetch(
       {
         "/api/github/refs/acme/demo/5e329a286aeb": { body: { branches: [], tags: [] } },
-        "/api/github/archive/acme/demo/5e329a286aeb": { body: repoArchive() },
+        "/api/github/archive/acme/demo/5e329a286aeb": { body: await repoArchive() },
       },
       calls,
     );
@@ -272,8 +290,8 @@ describe("importGitHubRepo", () => {
     const calls: string[] = [];
     const fetch = mockFetch(
       {
-        "/api/github/archive/acme/demo/v1.2.0": { body: repoArchive() },
-        [`/api/github/archive/acme/demo/${SHA}`]: { body: repoArchive() },
+        "/api/github/archive/acme/demo/v1.2.0": { body: await repoArchive() },
+        [`/api/github/archive/acme/demo/${SHA}`]: { body: await repoArchive() },
       },
       calls,
     );
@@ -285,7 +303,7 @@ describe("importGitHubRepo", () => {
   test("reports a missing subdirectory", async () => {
     const fetch = mockFetch({
       "/api/github/refs/acme/demo/main": { body: { branches: ["main"], tags: [] } },
-      "/api/github/archive/acme/demo/refs/heads/main": { body: repoArchive() },
+      "/api/github/archive/acme/demo/refs/heads/main": { body: await repoArchive() },
     });
     const error = await importError(importGitHubRepo(source("/github/acme/demo/tree/main/nope"), { fetch }));
     expect(error.code).toBe("subdir-not-found");
@@ -322,7 +340,7 @@ describe("importGitHubRepo", () => {
   });
 
   test("enforces the archive, unpacked size and file count limits", async () => {
-    const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: repoArchive() } });
+    const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: await repoArchive() } });
     const src = source("/github/acme/demo/tree/main");
     expect((await importError(importGitHubRepo(src, { fetch, limits: { maxArchiveBytes: 50 } }))).code).toBe(
       "too-large",
@@ -338,7 +356,7 @@ describe("importGitHubRepo", () => {
   test("refuses a declared archive size over the limit before reading", async () => {
     const fetch = mockFetch({
       "/api/github/archive/acme/demo/main": {
-        body: repoArchive(),
+        body: await repoArchive(),
         headers: { "content-length": "999999999" },
       },
     });
@@ -351,25 +369,39 @@ describe("importGitHubRepo", () => {
     expect(
       (await importError(importGitHubRepo(source("/github/a/b/tree/main"), { fetch: notGzip }))).code,
     ).toBe("bad-archive");
-    const truncated = Bun.gzipSync(buildTar([{ path: "r/a", bytes: "a".repeat(2000) }]).subarray(0, 900));
+    const truncated = Bun.gzipSync((await packTar([tarFile("r/a", "a".repeat(2000))])).subarray(0, 900));
     const fetch = mockFetch({ "/api/github/archive/a/b/main": { body: truncated } });
     expect((await importError(importGitHubRepo(source("/github/a/b/tree/main"), { fetch }))).code).toBe(
       "bad-archive",
     );
   });
 
+  test("a bad header checksum or a missing end-of-archive marker is a damaged archive", async () => {
+    const tar = await packTar([tarFile("demo-0123456/a.txt", "a")]);
+    const badChecksum = tar.slice();
+    badChecksum[0] = 0x58;
+    const noEndMarker = tar.slice(0, 1024);
+    const errors = await Promise.all(
+      [badChecksum, noEndMarker].map((bytes) => {
+        const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: Bun.gzipSync(bytes) } });
+        return importError(importGitHubRepo(source("/github/acme/demo/tree/main"), { fetch }));
+      }),
+    );
+    expect(errors.map((error) => error.code)).toEqual(["bad-archive", "bad-archive"]);
+  });
+
   test("drops entries that would escape the workspace", async () => {
-    const archive = repoArchive([{ path: "demo-0123456/../../etc/passwd", bytes: "x" }]);
+    const archive = await repoArchive([tarFile("demo-0123456/../../etc/passwd", "x")]);
     const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: archive } });
     const result = await importGitHubRepo(source("/github/acme/demo/tree/main"), { fetch });
     expect(result.files.some((file) => file.path.includes("passwd"))).toBe(false);
   });
 
   test("rejects absolute archive paths and anything outside the archive's top-level folder", async () => {
-    const archive = repoArchive([
-      { path: "/demo-0123456/absolute.txt", bytes: "x" },
-      { path: "/etc/passwd", bytes: "x" },
-      { path: "other-root/stray.txt", bytes: "x" },
+    const archive = await repoArchive([
+      tarFile("/demo-0123456/absolute.txt", "x"),
+      tarFile("/etc/passwd", "x"),
+      tarFile("other-root/stray.txt", "x"),
     ]);
     const fetch = mockFetch({ "/api/github/archive/acme/demo/main": { body: archive } });
     const result = await importGitHubRepo(source("/github/acme/demo/tree/main"), { fetch });
@@ -381,7 +413,7 @@ describe("importGitHubRepo", () => {
 
   test("counts skipped files against the scanned-bytes budget", async () => {
     const outside = new Uint8Array(300_000).map((_, index) => (index * 7919) % 256);
-    const archive = repoArchive([{ path: "demo-0123456/assets/huge.bin", bytes: outside }]);
+    const archive = await repoArchive([tarFile("demo-0123456/assets/huge.bin", outside)]);
     const fetch = mockFetch({
       "/api/github/refs/acme/demo/main": { body: { branches: ["main"], tags: [] } },
       "/api/github/archive/acme/demo/refs/heads/main": { body: archive },
@@ -395,7 +427,7 @@ describe("importGitHubRepo", () => {
   });
 
   test("fails when the gzip trailer is missing or wrong, even after the tar end marker", async () => {
-    const good = repoArchive();
+    const good = await repoArchive();
     const truncated = good.slice(0, good.byteLength - 4);
     const badCrc = good.slice();
     badCrc[badCrc.byteLength - 8] = (badCrc[badCrc.byteLength - 8] ?? 0) ^ 0xff;
@@ -406,6 +438,24 @@ describe("importGitHubRepo", () => {
       }),
     );
     expect(errors.map((error) => error.code)).toEqual(["bad-archive", "bad-archive"]);
+  });
+});
+
+describe("importGitHubRepo with a real codeload archive", () => {
+  test("reads the commit id from the pax global header GitHub writes", async () => {
+    // Saved from https://codeload.github.com/octocat/Hello-World/tar.gz/refs/heads/master
+    const archive = await Bun.file(
+      new URL("./fixtures/octocat-hello-world-master.tar.gz", import.meta.url),
+    ).bytes();
+    const fetch = mockFetch({
+      "/api/github/refs/octocat/Hello-World/master": { body: { branches: ["master"], tags: [] } },
+      "/api/github/archive/octocat/Hello-World/master": { body: archive },
+    });
+    const result = await importGitHubRepo(source("/github/octocat/Hello-World/tree/master"), { fetch });
+    expect(result.commit).toBe("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
+    expect(result.files.map((file) => [file.path, new TextDecoder().decode(file.bytes)])).toEqual([
+      ["README", "Hello World!\n"],
+    ]);
   });
 });
 

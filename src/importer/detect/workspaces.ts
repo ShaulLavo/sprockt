@@ -1,40 +1,11 @@
-// Monorepo workspace pattern parsing, Bun-compatible glob matching, and prefix-guided
-// directory discovery for `package.json` `workspaces` and `pnpm-workspace.yaml`.
+// Monorepo workspace patterns from `package.json` `workspaces` and `pnpm-workspace.yaml`, matched
+// against directories with picomatch, plus prefix-guided directory discovery.
+import picomatch from "picomatch/posix";
+import { parse as parseYaml } from "yaml";
 import { joinPath, normalizePath } from "../../lib/fs/path.ts";
 import type { ProjectReader } from "../../lib/fs/types.ts";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", ".sprockt", "dist", "build", ".next", ".nuxt"]);
-const MAX_BRACE_EXPANSIONS = 256;
-
-function stripInlineComment(line: string): string {
-  let quote: "'" | '"' | undefined;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (quote) {
-      if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      continue;
-    }
-    if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? ""))) {
-      return line.slice(0, index);
-    }
-  }
-  return line;
-}
-
-function unquote(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
 
 function normalizePattern(raw: string): string | undefined {
   const trimmed = raw.trim();
@@ -54,372 +25,125 @@ function rawWorkspaceList(workspaces: unknown): readonly unknown[] {
 
 /** Extracts workspace patterns from `package.json`'s `workspaces` field (array or `{ packages }`). */
 export function parsePackageWorkspaces(workspaces: unknown): string[] {
-  const patterns: string[] = [];
-  for (const item of rawWorkspaceList(workspaces)) {
-    if (typeof item !== "string") continue;
-    const normalized = normalizePattern(item);
-    if (normalized) patterns.push(normalized);
-  }
-  return patterns;
-}
-
-function splitInlineYamlList(content: string): string[] {
-  const items: string[] = [];
-  let quote: "'" | '"' | undefined;
-  let start = 0;
-  for (let i = 0; i < content.length; i += 1) {
-    const ch = content[i];
-    if (quote === '"' && ch === "\\") {
-      i += 1;
-      continue;
-    }
-    if (quote) {
-      if (quote === "'" && ch === "'" && content[i + 1] === "'") {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = undefined;
-      continue;
-    }
-    if (ch === "'" || ch === '"') quote = ch;
-    else if (ch === ",") {
-      items.push(content.slice(start, i));
-      start = i + 1;
-    }
-  }
-  items.push(content.slice(start));
-  return items;
-}
-
-function parseInlineYamlList(inline: string): string[] {
-  const patterns: string[] = [];
-  for (const entry of splitInlineYamlList(inline.slice(1, -1))) {
-    const normalized = normalizePattern(unquote(entry));
-    if (normalized) patterns.push(normalized);
-  }
-  return patterns;
+  return rawWorkspaceList(workspaces).flatMap((item) => {
+    const normalized = typeof item === "string" ? normalizePattern(item) : undefined;
+    return normalized ? [normalized] : [];
+  });
 }
 
 /** Extracts `packages:` glob patterns from a `pnpm-workspace.yaml` file. */
 export function parsePnpmWorkspaceYaml(text: string | undefined): string[] {
   if (!text) return [];
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
-  const patterns: string[] = [];
-  let inPackages = false;
-  let packagesIndent = -1;
-
-  for (const rawLine of lines) {
-    const cleaned = stripInlineComment(rawLine);
-    const trimmed = cleaned.trim();
-    if (!trimmed) continue;
-    const indent = cleaned.length - cleaned.trimStart().length;
-
-    if (!inPackages) {
-      if (!/^packages\s*:/.test(trimmed)) continue;
-      const inline = trimmed.slice(trimmed.indexOf(":") + 1).trim();
-      if (inline.startsWith("[") && inline.endsWith("]")) {
-        patterns.push(...parseInlineYamlList(inline));
-        continue;
-      }
-      inPackages = true;
-      packagesIndent = indent;
-      continue;
-    }
-
-    if (indent <= packagesIndent && !trimmed.startsWith("-")) {
-      inPackages = false;
-      continue;
-    }
-    if (!trimmed.startsWith("-")) continue;
-    const normalized = normalizePattern(unquote(trimmed.slice(1)));
-    if (normalized) patterns.push(normalized);
-  }
-  return patterns;
-}
-
-/** Splits a top-level brace body (`a,b,{c,d}`) on unescaped commas outside nested braces/brackets. */
-function splitBraceOptions(body: string): string[] {
-  const options: string[] = [];
-  let braceDepth = 0;
-  let inClass = false;
-  let start = 0;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch === "\\") {
-      i += 1;
-      continue;
-    }
-    if (ch === "[" && !inClass) inClass = true;
-    else if (ch === "]" && inClass) inClass = false;
-    else if (!inClass && ch === "{") braceDepth += 1;
-    else if (!inClass && ch === "}" && braceDepth > 0) braceDepth -= 1;
-    else if (!inClass && braceDepth === 0 && ch === ",") {
-      options.push(body.slice(start, i));
-      start = i + 1;
-    }
-  }
-  options.push(body.slice(start));
-  return options;
-}
-
-/** Finds the first balanced `{...}` group containing at least one top-level comma. */
-function findBraceGroup(pattern: string): { readonly open: number; readonly close: number } | undefined {
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "\\") {
-      i += 1;
-      continue;
-    }
-    if (ch === "[" && !inClass) {
-      inClass = true;
-      continue;
-    }
-    if (ch === "]" && inClass) {
-      inClass = false;
-      continue;
-    }
-    if (inClass || ch !== "{") continue;
-    const close = findMatchingBrace(pattern, i);
-    if (close !== undefined && splitBraceOptions(pattern.slice(i + 1, close)).length > 1) {
-      return { open: i, close };
-    }
-  }
-  return undefined;
-}
-
-function findMatchingBrace(pattern: string, openIndex: number): number | undefined {
-  let depth = 0;
-  let inClass = false;
-  for (let i = openIndex; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "\\") {
-      i += 1;
-      continue;
-    }
-    if (ch === "[" && !inClass) inClass = true;
-    else if (ch === "]" && inClass) inClass = false;
-    else if (!inClass && ch === "{") depth += 1;
-    else if (!inClass && ch === "}") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return undefined;
-}
-
-/** Expands Bun-style brace alternatives (`{apps,packages}/*`, nested braces) up to a safe cap. */
-function expandBraces(pattern: string): string[] {
-  const queue = [pattern];
-  const expanded: string[] = [];
-  while (queue.length > 0 && expanded.length < MAX_BRACE_EXPANSIONS) {
-    const current = queue.shift() ?? "";
-    const group = findBraceGroup(current);
-    if (!group) {
-      expanded.push(current);
-      continue;
-    }
-    const prefix = current.slice(0, group.open);
-    const suffix = current.slice(group.close + 1);
-    const options = splitBraceOptions(current.slice(group.open + 1, group.close));
-    for (const option of options) {
-      if (expanded.length + queue.length >= MAX_BRACE_EXPANSIONS) break;
-      queue.push(`${prefix}${option}${suffix}`);
-    }
-  }
-  return expanded;
-}
-
-function escapeRegexChar(ch: string): string {
-  return /[.*+?^${}()|[\]\\]/.test(ch) ? `\\${ch}` : ch;
-}
-
-/** Reads a glob character class `[abc]`, `[!a-z]`, or `[^a-z]` starting at `startIndex`. */
-function readCharClass(
-  segment: string,
-  startIndex: number,
-): { readonly regex: string; readonly end: number } {
-  let index = startIndex + 1;
-  let content = "";
-  if (segment[index] === "!" || segment[index] === "^") {
-    content += "^";
-    index += 1;
-  }
-  if (segment[index] === "]") {
-    content += "\\]";
-    index += 1;
-  }
-  while (index < segment.length) {
-    const ch = segment[index] ?? "";
-    if (ch === "\\") {
-      const next = segment[index + 1];
-      if (next !== undefined) content += `\\${next}`;
-      index += 2;
-      continue;
-    }
-    if (ch === "]") return { regex: `[${content}]`, end: index };
-    content += ch === "/" ? "" : escapeRegexChar(ch);
-    index += 1;
-  }
-  return { regex: "\\[", end: startIndex };
-}
-
-/** Compiles one non-`**` glob path segment (supporting `*`, `?`, and `[...]` classes). */
-function compileSegment(segment: string): RegExp | undefined {
-  let source = "^";
-  for (let i = 0; i < segment.length; i += 1) {
-    const ch = segment[i] ?? "";
-    if (ch === "\\") {
-      const next = segment[i + 1];
-      if (next !== undefined) source += escapeRegexChar(next);
-      i += 1;
-      continue;
-    }
-    if (ch === "*") source += "[^/]*";
-    else if (ch === "?") source += "[^/]";
-    else if (ch === "[") {
-      const parsed = readCharClass(segment, i);
-      source += parsed.regex;
-      i = parsed.end;
-    } else source += escapeRegexChar(ch);
-  }
   try {
-    return new RegExp(`${source}$`);
+    return parsePackageWorkspaces(parseYaml(text));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One `/`-separated part of a pattern. A brace group may hold slashes (`{apps/web,libs}`), so a
+ * part can cover up to `span` directory segments.
+ */
+interface PatternPart {
+  readonly globstar: boolean;
+  readonly span: number;
+  readonly test: (path: string) => boolean;
+}
+
+/**
+ * Parts are matched one directory segment at a time instead of handing the whole path to one
+ * regular expression: picomatch's regex for several `**` backtracks exponentially in V8 on a deep
+ * path that almost matches, and an imported repository chooses both the patterns and the paths.
+ */
+interface CompiledPattern {
+  readonly parts: readonly PatternPart[];
+  readonly maxDepth: number;
+}
+
+const GLOBSTAR: PatternPart = { globstar: true, span: Number.POSITIVE_INFINITY, test: () => true };
+
+function compilePart(part: string, dot: boolean): PatternPart {
+  if (part === "**") return GLOBSTAR;
+  const span = part.includes("**") ? Number.POSITIVE_INFINITY : part.split("/").length;
+  return { globstar: false, span, test: picomatch(part, { dot }) };
+}
+
+/** `undefined` for a pattern picomatch refuses. `dot` lets wildcards match hidden segments. */
+function compilePattern(pattern: string, dot: boolean): CompiledPattern | undefined {
+  try {
+    const raw = (picomatch.scan(pattern, { parts: true }).parts ?? []).filter((part) => part !== "");
+    const parts = raw
+      .filter((part, index) => part !== "**" || raw[index - 1] !== "**")
+      .map((part) => compilePart(part, dot));
+    if (parts.length === 0) return undefined;
+    const maxDepth = parts.reduce((sum, part) => sum + part.span, 0);
+    return { parts, maxDepth };
   } catch {
     return undefined;
   }
 }
 
-interface CompiledSegment {
-  readonly globstar: boolean;
-  readonly raw: string;
-  readonly allowHidden: boolean;
-  readonly regex: RegExp | undefined;
+/**
+ * `reach[p][i]` is 1 when the first `p` parts match the first `i` segments. Each step only looks
+ * at a bounded window, so the work is linear in the path depth.
+ */
+function reachable(segments: readonly string[], pattern: CompiledPattern, dot: boolean): Uint8Array[] {
+  const { parts } = pattern;
+  const reach = Array.from({ length: parts.length + 1 }, () => new Uint8Array(segments.length + 1));
+  reach[0]![0] = 1;
+  parts.forEach((part, p) => advance(segments, part, reach[p]!, reach[p + 1]!, dot));
+  return reach;
 }
 
-interface CompiledPattern {
-  readonly segments: readonly CompiledSegment[];
-  readonly hasGlobstar: boolean;
-  readonly maxDepth: number;
-}
-
-function hasGlobSyntax(pattern: string): boolean {
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "\\") {
-      i += 1;
+function advance(
+  segments: readonly string[],
+  part: PatternPart,
+  from: Uint8Array,
+  to: Uint8Array,
+  dot: boolean,
+): void {
+  for (let i = 0; i <= segments.length; i += 1) {
+    if (part.globstar) {
+      const absorbs = i > 0 && to[i - 1] === 1 && (dot || !segments[i - 1]!.startsWith("."));
+      if (from[i] === 1 || absorbs) to[i] = 1;
       continue;
     }
-    if (ch === "*" || ch === "?" || ch === "[" || ch === "{") return true;
-  }
-  return false;
-}
-
-function unescapeLiteralPath(pattern: string): string {
-  return pattern.replace(/\\(.)/g, "$1");
-}
-
-function compilePattern(pattern: string): CompiledPattern | undefined {
-  const parts = pattern.split("/").filter((part) => part !== "");
-  const segments: CompiledSegment[] = [];
-  for (const raw of parts) {
-    const globstar = raw === "**";
-    if (globstar && segments[segments.length - 1]?.globstar) continue;
-    const regex = globstar ? undefined : compileSegment(raw);
-    if (!globstar && !regex) return undefined;
-    segments.push({
-      globstar,
-      raw,
-      allowHidden: raw.startsWith(".") || raw.startsWith("\\."),
-      regex,
-    });
-  }
-  const hasGlobstar = segments.some((segment) => segment.globstar);
-  const maxDepth = hasGlobstar ? Number.POSITIVE_INFINITY : segments.length;
-  return { segments, hasGlobstar, maxDepth };
-}
-
-function matchesSegment(dirSegment: string, patSegment: CompiledSegment, matchHidden: boolean): boolean {
-  if (!matchHidden && dirSegment.startsWith(".") && !patSegment.allowHidden) return false;
-  return patSegment.regex?.test(dirSegment) ?? false;
-}
-
-function expandGlobstars(states: Uint8Array, patternSegments: readonly CompiledSegment[]): void {
-  for (let p = 0; p < patternSegments.length; p += 1) {
-    if (states[p] && patternSegments[p]?.globstar) states[p + 1] = 1;
+    if (from[i] === 1) advancePart(segments, part, i, to);
   }
 }
 
-function stepPatternStates(
-  current: Uint8Array,
-  segment: string,
-  patternSegments: readonly CompiledSegment[],
-  matchHidden: boolean,
-): Uint8Array {
-  const next = new Uint8Array(patternSegments.length + 1);
-  for (let p = 0; p < patternSegments.length; p += 1) {
-    if (!current[p]) continue;
-    const pat = patternSegments[p];
-    if (!pat) continue;
-    if (pat.globstar) {
-      if (matchHidden || !segment.startsWith(".")) next[p] = 1;
-      continue;
-    }
-    if (matchesSegment(segment, pat, matchHidden)) next[p + 1] = 1;
+function advancePart(segments: readonly string[], part: PatternPart, start: number, to: Uint8Array): void {
+  const longest = Math.min(part.span, segments.length - start);
+  for (let length = 1; length <= longest; length += 1) {
+    if (part.test(segments.slice(start, start + length).join("/"))) to[start + length] = 1;
   }
-  return next;
 }
 
-function runPatternNfa(
-  dirSegments: readonly string[],
-  patternSegments: readonly CompiledSegment[],
-  matchHidden: boolean,
-): Uint8Array {
-  let states: Uint8Array = new Uint8Array(patternSegments.length + 1);
-  states[0] = 1;
-  expandGlobstars(states, patternSegments);
-  for (const segment of dirSegments) {
-    states = stepPatternStates(states, segment, patternSegments, matchHidden);
-    expandGlobstars(states, patternSegments);
-    if (!states.some((flag) => flag !== 0)) return states;
-  }
-  return states;
+function matchesPattern(segments: readonly string[], pattern: CompiledPattern, dot: boolean): boolean {
+  if (segments.length > pattern.maxDepth) return false;
+  return reachable(segments, pattern, dot)[pattern.parts.length]![segments.length] === 1;
 }
 
-function matchSegments(
-  dirSegments: readonly string[],
-  patternSegments: readonly CompiledSegment[],
-  matchHidden: boolean,
-): boolean {
-  const states = runPatternNfa(dirSegments, patternSegments, matchHidden);
-  return states[patternSegments.length] === 1;
+/** True when some path below `prefix` could still match `pattern`. */
+function canMatchDescendant(prefix: readonly string[], pattern: CompiledPattern): boolean {
+  if (prefix.length >= pattern.maxDepth) return false;
+  const reach = reachable(prefix, pattern, false);
+  return pattern.parts.some((part, p) =>
+    reach[p]!.some((hit, i) => hit === 1 && (i === prefix.length || spansPast(part, prefix.length - i))),
+  );
 }
 
-/** True when `prefixSegments` can match a strict ancestor of some path accepted by `pattern`. */
-function canMatchDescendant(
-  prefixSegments: readonly string[],
-  patternSegments: readonly CompiledSegment[],
-): boolean {
-  const states = runPatternNfa(prefixSegments, patternSegments, false);
-  for (let p = 0; p < patternSegments.length; p += 1) {
-    if (states[p] === 1) return true;
-  }
-  return false;
+/** A brace part reached `consumed` segments before the end may still be partway through. */
+function spansPast(part: PatternPart, consumed: number): boolean {
+  return !part.globstar && part.span > consumed;
 }
 
 interface CompiledWorkspacePatterns {
+  /** Explicit paths, which exclusions do not remove. */
   readonly literals: ReadonlySet<string>;
   readonly positives: readonly CompiledPattern[];
   readonly negatives: readonly CompiledPattern[];
-}
-
-function addLiteralPattern(body: string, literals: Set<string>, positives: CompiledPattern[]): void {
-  const normalized = normalizePattern(body);
-  if (!normalized || normalized.startsWith("!")) return;
-  const compiled = compilePattern(normalized);
-  if (!compiled || compiled.segments.length === 0) return;
-  literals.add(unescapeLiteralPath(normalized));
-  positives.push(compiled);
 }
 
 function compileWorkspacePatterns(patterns: readonly string[]): CompiledWorkspacePatterns {
@@ -428,35 +152,23 @@ function compileWorkspacePatterns(patterns: readonly string[]): CompiledWorkspac
   const negatives: CompiledPattern[] = [];
   for (const raw of patterns) {
     const negated = raw.startsWith("!");
-    const body = negated ? raw.slice(1) : raw;
-    if (!negated && !hasGlobSyntax(body)) {
-      addLiteralPattern(body, literals, positives);
-      continue;
-    }
-    for (const expanded of expandBraces(body)) {
-      const normalized = normalizePattern(expanded);
-      if (!normalized || normalized.startsWith("!")) continue;
-      const compiled = compilePattern(normalized);
-      if (!compiled || compiled.segments.length === 0) continue;
-      if (negated) negatives.push(compiled);
-      else positives.push(compiled);
-    }
+    const body = normalizePattern(negated ? raw.slice(1) : raw);
+    if (!body || body.startsWith("!")) continue;
+    const compiled = compilePattern(body, negated);
+    if (!compiled) continue;
+    if (negated) negatives.push(compiled);
+    else positives.push(compiled);
+    if (!negated && !picomatch.scan(body).isGlob) literals.add(body.replace(/\\(.)/g, "$1"));
   }
   return { literals, positives, negatives };
-}
-
-function matchesPositivePattern(dirSegments: readonly string[], pattern: CompiledPattern): boolean {
-  if (dirSegments.length > pattern.maxDepth) return false;
-  return matchSegments(dirSegments, pattern.segments, false);
 }
 
 function matchesCompiled(dirSegments: readonly string[], compiled: CompiledWorkspacePatterns): boolean {
   if (dirSegments.length === 0) return false;
   if (compiled.literals.has(dirSegments.join("/"))) return true;
-  const included = compiled.positives.some((pattern) => matchesPositivePattern(dirSegments, pattern));
+  const included = compiled.positives.some((pattern) => matchesPattern(dirSegments, pattern, false));
   if (!included) return false;
-  const excluded = compiled.negatives.some((pattern) => matchSegments(dirSegments, pattern.segments, true));
-  return !excluded;
+  return !compiled.negatives.some((pattern) => matchesPattern(dirSegments, pattern, true));
 }
 
 function isIgnoredPath(dir: string): boolean {
@@ -479,14 +191,6 @@ export function matchWorkspaceDirs(paths: Iterable<string>, patterns: readonly s
   return Array.from(dirs).sort();
 }
 
-function maxTraversalDepth(compiled: CompiledWorkspacePatterns): number {
-  let maxDepth = 0;
-  for (const pattern of compiled.positives) {
-    if (pattern.maxDepth > maxDepth) maxDepth = pattern.maxDepth;
-  }
-  return maxDepth;
-}
-
 /** Walks only directories reachable by positive workspace patterns (honoring explicit paths at any depth). */
 export async function findWorkspaceDirsInFs(
   fs: ProjectReader,
@@ -496,27 +200,21 @@ export async function findWorkspaceDirsInFs(
   if (patterns.length === 0) return [];
   const compiled = compileWorkspacePatterns(patterns);
   if (compiled.positives.length === 0) return [];
-  const maxDepth = maxTraversalDepth(compiled);
   const found = new Set<string>();
+  const worthVisiting = (child: readonly string[]) =>
+    compiled.positives.some(
+      (pattern) => matchesPattern(child, pattern, false) || canMatchDescendant(child, pattern),
+    );
 
   async function walk(segments: readonly string[]): Promise<void> {
     const relDir = segments.join("/");
     const entries = await fs.readdir(joinPath(root, relDir));
     const hasPkg = entries.some((entry) => entry.kind === "file" && entry.name === "package.json");
-    if (segments.length > 0 && hasPkg && matchesCompiled(segments, compiled)) {
-      found.add(relDir);
-    }
-    if (segments.length >= maxDepth) return;
+    if (segments.length > 0 && hasPkg && matchesCompiled(segments, compiled)) found.add(relDir);
     const nextDirs = entries
       .filter((entry) => entry.kind === "directory" && !IGNORED_DIRS.has(entry.name))
       .map((entry) => segments.concat(entry.name))
-      .filter((child) =>
-        compiled.positives.some(
-          (pattern) =>
-            matchesPositivePattern(child, pattern) ||
-            (child.length < pattern.maxDepth && canMatchDescendant(child, pattern.segments)),
-        ),
-      );
+      .filter(worthVisiting);
     await Promise.all(nextDirs.map((child) => walk(child)));
   }
 
