@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { withWorkspaceMetaLock } from "../hint";
+import type { RootedFilesystem } from "@waffle-os/runtime";
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { decorateRoot, rejectionOf } from "../../files/test-project";
 import {
   INCOMPLETE,
   readMetaFile,
-  serializeMeta,
-  writeMetaFile,
+  updateMetaFile,
+  writeMetaIf,
   type ImportPlan,
-  type MetaFilesystem,
   type WorkspaceMeta,
 } from "../metadata";
 import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
@@ -19,148 +20,150 @@ const PLAN: ImportPlan = {
   port: 5173,
 };
 
-function workspace(id: string, extra: Partial<WorkspaceMeta> = {}) {
-  let text = serializeMeta({
-    name: "demo",
-    created: CREATED,
-    lastOpened: CREATED,
-    pendingImport: PLAN,
-    ...extra,
-  });
-  const filesystem: MetaFilesystem = {
-    readFile: async () => new TextEncoder().encode(text),
-    writeFile: async (_path, value) => {
-      text = String(value);
-    },
-    mkdirp: async () => {},
-    flush: async () => {},
-  };
-  return { id, filesystem, signal: new AbortController().signal };
+/** A workspace volume on Waffle's test filesystem whose metadata carries the first-open plan. */
+async function workspace(extra: Partial<WorkspaceMeta> = {}) {
+  const volume = await createTestFilesystem({ storage: "disk" });
+  const filesystem = await volume.root("/");
+  const meta = { name: "demo", created: CREATED, lastOpened: CREATED, pendingImport: PLAN, ...extra } as WorkspaceMeta;
+  await writeMetaIf(filesystem, meta, undefined);
+  return { filesystem, signal: new AbortController().signal, dispose: () => volume.dispose() };
 }
 
-test("two sessions opening the same workspace hand over the plan once", async () => {
-  const opened = workspace("two-sessions");
-  const seen: ImportPlan[] = [];
-  const run = async (plan: ImportPlan) => {
+function accepting(seen: ImportPlan[]) {
+  return async (plan: ImportPlan): Promise<FirstOpenOutcome> => {
     seen.push(plan);
-    return "accepted" as const;
+    return "accepted";
   };
+}
 
-  await Promise.all([runFirstOpenPlan(opened, run), runFirstOpenPlan({ ...opened }, run)]);
-  await runFirstOpenPlan(opened, run);
-  expect(seen).toEqual([PLAN]);
-  expect(await readMetaFile(opened.filesystem)).toEqual({
-    name: "demo",
-    created: CREATED,
-    lastOpened: CREATED,
-  });
+test("an accepted plan runs once: the next session finds it gone and the rest of the metadata kept", async () => {
+  const opened = await workspace();
+  try {
+    const seen: ImportPlan[] = [];
+    await runFirstOpenPlan(opened, accepting(seen));
+    await runFirstOpenPlan(opened, accepting(seen));
+    expect(seen).toEqual([PLAN]);
+    expect(await readMetaFile(opened.filesystem)).toEqual({ name: "demo", created: CREATED, lastOpened: CREATED });
+  } finally {
+    await opened.dispose();
+  }
 });
 
-test("closing while waiting for metadata leaves the plan for the next session", async () => {
-  const opened = workspace("cancelled-session");
-  const gate = Promise.withResolvers<void>();
-  const lock = withWorkspaceMetaLock(opened.id, () => gate.promise);
-  const controller = new AbortController();
-  const seen: ImportPlan[] = [];
-  const run = async (plan: ImportPlan) => {
-    seen.push(plan);
-    return "accepted" as const;
-  };
-
-  const closing = runFirstOpenPlan({ ...opened, signal: controller.signal }, run);
-  controller.abort();
-  gate.resolve();
-  await expect(closing).rejects.toHaveProperty("name", "AbortError");
-  await lock;
-  expect(seen).toEqual([]);
-
-  await runFirstOpenPlan(opened, run);
-  expect(seen).toEqual([PLAN]);
+test("a session that is already closing does not run the plan", async () => {
+  const opened = await workspace();
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const seen: ImportPlan[] = [];
+    await runFirstOpenPlan({ ...opened, signal: controller.signal }, accepting(seen));
+    expect(seen).toEqual([]);
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  } finally {
+    await opened.dispose();
+  }
 });
 
 test("an incomplete workspace keeps its plan until the files are ready", async () => {
-  const opened = workspace("incomplete", { state: INCOMPLETE });
-  const seen: ImportPlan[] = [];
-  await runFirstOpenPlan(opened, async (plan) => {
-    seen.push(plan);
-    return "accepted";
-  });
-
-  expect(seen).toEqual([]);
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  const opened = await workspace({ state: INCOMPLETE });
+  try {
+    const seen: ImportPlan[] = [];
+    await runFirstOpenPlan(opened, accepting(seen));
+    expect(seen).toEqual([]);
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  } finally {
+    await opened.dispose();
+  }
 });
 
 test("a failed metadata write is reported and leaves the plan", async () => {
-  const opened = workspace("write-failed");
-  const failed = {
-    ...opened,
-    filesystem: {
-      ...opened.filesystem,
-      writeFile: async () => {
+  const opened = await workspace();
+  try {
+    const failing: RootedFilesystem = decorateRoot(opened.filesystem, {
+      replaceFile: (async () => {
         throw new Error("write failed");
-      },
-    },
-  };
-  await expect(runFirstOpenPlan(failed, async () => "accepted")).rejects.toThrow("write failed");
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+      }) as RootedFilesystem["replaceFile"],
+    });
+    const error = await rejectionOf(runFirstOpenPlan({ ...opened, filesystem: failing }, async () => "accepted"));
+    expect(String(error)).toContain("write failed");
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  } finally {
+    await opened.dispose();
+  }
 });
 
-test("a failed handoff leaves the plan and releases the lock before a later rename", async () => {
-  const opened = workspace("handoff-failed");
-  const handoff = Promise.withResolvers<FirstOpenOutcome>();
-  const entered = Promise.withResolvers<void>();
-  const attempt = runFirstOpenPlan(opened, () => {
-    entered.resolve();
-    return handoff.promise;
-  });
-  await entered.promise;
-  const rename = withWorkspaceMetaLock(opened.id, async () => {
-    const meta = await readMetaFile(opened.filesystem);
-    if (!meta) throw new Error("Missing workspace metadata");
-    await writeMetaFile(opened.filesystem, { ...meta, name: "renamed" });
-  });
-
-  await rename;
-  handoff.reject(new Error("startup failed"));
-  await expect(attempt).rejects.toThrow("startup failed");
-  expect(await readMetaFile(opened.filesystem)).toEqual({
-    name: "renamed",
-    created: CREATED,
-    lastOpened: CREATED,
-    pendingImport: PLAN,
-  });
+test("a rename made while the plan runs is kept, whether the handoff fails or is accepted", async () => {
+  for (const outcome of ["failed", "accepted"] as const) {
+    // Each outcome runs against its own workspace.
+    // oxlint-disable-next-line no-await-in-loop
+    const opened = await workspace();
+    const handoff = Promise.withResolvers<FirstOpenOutcome>();
+    const entered = Promise.withResolvers<void>();
+    const attempt = runFirstOpenPlan(opened, () => {
+      entered.resolve();
+      return handoff.promise;
+    });
+    try {
+      // oxlint-disable-next-line no-await-in-loop
+      await entered.promise;
+      // oxlint-disable-next-line no-await-in-loop
+      await updateMetaFile(opened.filesystem, (meta) => meta && { ...meta, name: "renamed" });
+      if (outcome === "failed") handoff.reject(new Error("startup failed"));
+      else handoff.resolve("accepted");
+      // oxlint-disable-next-line no-await-in-loop
+      const settled = await attempt.then(
+        () => "accepted",
+        (error: unknown) => String(error),
+      );
+      expect(settled).toContain(outcome === "failed" ? "startup failed" : "accepted");
+      // oxlint-disable-next-line no-await-in-loop
+      const meta = await readMetaFile(opened.filesystem);
+      expect(meta?.name).toBe("renamed");
+      expect(meta?.pendingImport).toEqual(outcome === "failed" ? PLAN : undefined);
+    } finally {
+      // oxlint-disable-next-line no-await-in-loop
+      await opened.dispose();
+    }
+  }
 });
 
 test("keeps intent through an unaccepted attempt and clears it after a later acceptance", async () => {
-  const opened = workspace("retry");
-  await runFirstOpenPlan(opened, async () => "retry");
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  const opened = await workspace();
+  try {
+    await runFirstOpenPlan(opened, async () => "retry");
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
 
-  const accepted = Promise.withResolvers<FirstOpenOutcome>();
-  const entered = Promise.withResolvers<void>();
-  const attempt = runFirstOpenPlan(opened, () => {
-    entered.resolve();
-    return accepted.promise;
-  });
-  await entered.promise;
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
-  accepted.resolve("accepted");
-  await attempt;
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toBeUndefined();
+    const accepted = Promise.withResolvers<FirstOpenOutcome>();
+    const entered = Promise.withResolvers<void>();
+    const attempt = runFirstOpenPlan(opened, () => {
+      entered.resolve();
+      return accepted.promise;
+    });
+    await entered.promise;
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+    accepted.resolve("accepted");
+    await attempt;
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toBeUndefined();
+  } finally {
+    await opened.dispose();
+  }
 });
 
 test("closing before acceptance leaves the plan available to the next session", async () => {
-  const opened = workspace("closed");
-  const controller = new AbortController();
-  const entered = Promise.withResolvers<void>();
-  const accepted = Promise.withResolvers<FirstOpenOutcome>();
-  const attempt = runFirstOpenPlan({ ...opened, signal: controller.signal }, () => {
-    entered.resolve();
-    return accepted.promise;
-  });
-  await entered.promise;
-  controller.abort();
-  accepted.resolve("accepted");
-  await attempt;
-  expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  const opened = await workspace();
+  try {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const accepted = Promise.withResolvers<FirstOpenOutcome>();
+    const attempt = runFirstOpenPlan({ ...opened, signal: controller.signal }, () => {
+      entered.resolve();
+      return accepted.promise;
+    });
+    await entered.promise;
+    controller.abort();
+    accepted.resolve("accepted");
+    await attempt;
+    expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
+  } finally {
+    await opened.dispose();
+  }
 });

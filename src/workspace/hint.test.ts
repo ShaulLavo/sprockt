@@ -14,7 +14,23 @@ import {
   WORKSPACE_HINT_PREFIX,
   workspaceHintsRevision,
   workspaceName,
+  type HydrateWorkspaceNameDeps,
 } from "./hint";
+
+interface UnversionedDeps extends Omit<HydrateWorkspaceNameDeps, "readMeta" | "writeMeta"> {
+  readMeta(): Promise<string | undefined>;
+  writeMeta?(json: string): Promise<unknown>;
+}
+
+/** A metadata file without versions: reads give its text, and every write that does not throw lands. */
+function unversioned(deps: UnversionedDeps): HydrateWorkspaceNameDeps {
+  const { readMeta, writeMeta, ...rest } = deps;
+  return {
+    ...rest,
+    readMeta: async () => ({ raw: await readMeta() }),
+    ...(writeMeta ? { writeMeta: async (json: string) => (await writeMeta(json), true) } : {}),
+  };
+}
 
 function memoryStorage(options: { readonly failWrites?: boolean } = {}): Storage {
   const map = new Map<string, string>();
@@ -64,7 +80,7 @@ describe("workspace name hydration and reactivity", () => {
     const { values: observed, dispose } = observeWorkspaceName(id);
     expect(observed).toEqual([id]);
 
-    const name = await hydrateWorkspaceName(id, {
+    const name = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () =>
         JSON.stringify({
           name: "bash-web",
@@ -72,7 +88,7 @@ describe("workspace name hydration and reactivity", () => {
           source: { kind: "github", owner: "ShaulLavo", repo: "bash-web", ref: "main", subdir: "" },
         }),
       readPackageJson: async () => JSON.stringify({ name: "other-name" }),
-    });
+    }));
 
     dispose();
     expect(name).toBe("bash-web");
@@ -85,11 +101,11 @@ describe("workspace name hydration and reactivity", () => {
     const id = "a0znor2ptn";
     let writtenMeta: string | undefined;
 
-    const name = await hydrateWorkspaceName(id, {
+    const name = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => undefined,
       writeMeta: async (json) => void (writtenMeta = json),
       readPackageJson: async () => JSON.stringify({ name: "fregat-demo" }),
-    });
+    }));
 
     expect(name).toBe("fregat-demo");
     expect(workspaceName(id)).toBe("fregat-demo");
@@ -107,11 +123,11 @@ describe("workspace name hydration and reactivity", () => {
     expect(localStorage.getItem(WORKSPACE_HINT_PREFIX + id)).not.toContain("pendingImport");
 
     let written: string | undefined;
-    await hydrateWorkspaceName(id, {
+    await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => undefined,
       readPackageJson: async () => undefined,
       writeMeta: async (json) => void (written = json),
-    });
+    }));
     expect(parseMeta(written)).toMatchObject({ name: "saved-name", template: "blank" });
     expect(parseMeta(written)?.pendingImport).toBeUndefined();
   });
@@ -121,11 +137,11 @@ describe("workspace name hydration and reactivity", () => {
     const legacyBlankMeta = serializeMeta(createWorkspaceMeta({ name: "workspace", template: "blank" }));
     let writes = 0;
 
-    const blankResult = await hydrateWorkspaceName(legacyBlankId, {
+    const blankResult = await hydrateWorkspaceName(legacyBlankId, unversioned({
       readMeta: async () => legacyBlankMeta,
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "should-not-overwrite" }),
-    });
+    }));
 
     expect(blankResult).toBe("workspace");
     expect(workspaceName(legacyBlankId)).toBe("workspace");
@@ -137,11 +153,11 @@ describe("workspace name hydration and reactivity", () => {
       created: "2026-11-25T00:00:00.000Z",
       source: { kind: "share", template: "blank" },
     });
-    const shareResult = await hydrateWorkspaceName(legacyShareId, {
+    const shareResult = await hydrateWorkspaceName(legacyShareId, unversioned({
       readMeta: async () => legacyShareMeta,
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "should-not-overwrite" }),
-    });
+    }));
 
     expect(shareResult).toBe("Shared workspace");
     expect(workspaceName(legacyShareId)).toBe("Shared workspace");
@@ -156,11 +172,11 @@ describe("workspace name hydration and reactivity", () => {
     const renamed = updateWorkspaceMetaName(parseMeta(seeded), "workspace");
     let writes = 0;
 
-    const name = await hydrateWorkspaceName(id, {
+    const name = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => serializeMeta(renamed),
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "pkg-name" }),
-    });
+    }));
 
     expect(name).toBe("workspace");
     expect(workspaceName(id)).toBe("workspace");
@@ -172,10 +188,10 @@ describe("workspace name hydration and reactivity", () => {
     const meta = updateWorkspaceMetaName(undefined, "Pinned Name");
     saveWorkspaceHint(id, meta);
 
-    const name = await hydrateWorkspaceName(id, {
+    const name = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => undefined,
       readPackageJson: async () => JSON.stringify({ name: "pkg-name" }),
-    });
+    }));
 
     expect(name).toBe("Pinned Name");
     expect(workspaceName(id)).toBe("Pinned Name");
@@ -227,11 +243,11 @@ describe("workspace name hydration and reactivity", () => {
       state: "importing",
     });
 
-    const name = await hydrateWorkspaceName(id, {
+    const name = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => serializeMeta(incomplete),
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "partial-pkg" }),
-    });
+    }));
 
     expect(name).toBe("partial-pkg");
     expect(writes).toBe(0);
@@ -250,11 +266,11 @@ describe("workspace name hydration and reactivity", () => {
         { path: "cool-folder/index.ts", data: new Blob(["export {}"]) },
         { path: "cool-folder/package.json", data: new Blob([JSON.stringify({ name: "ignored" })]) },
       ],
-      {
+      unversioned({
         readMeta: async () => blankMeta,
         writeMeta: async (json) => void (savedJson = json),
         readPackageJson: async () => undefined,
-      },
+      }),
     );
     expect(adopted).toBe("cool-folder");
     expect(workspaceName(blankId)).toBe("cool-folder");
@@ -265,10 +281,10 @@ describe("workspace name hydration and reactivity", () => {
     const second = await adoptUploadedWorkspaceName(
       blankId,
       [{ path: "second-folder/a.txt", data: new Blob(["hi"]) }],
-      {
+      unversioned({
         readMeta: async () => savedJson,
         readPackageJson: async () => undefined,
-      },
+      }),
     );
     expect(second).toBeUndefined();
     expect(workspaceName(blankId)).toBe("cool-folder");
@@ -281,10 +297,10 @@ describe("workspace name hydration and reactivity", () => {
         { path: "index.ts", data: new Blob(["1"]) },
         { path: "package.json", data: new Blob([JSON.stringify({ name: "uploaded-pkg" })]) },
       ],
-      {
+      unversioned({
         readMeta: async () => blankMeta,
         readPackageJson: async () => undefined,
-      },
+      }),
     );
     expect(fromPkg).toBe("uploaded-pkg");
     expect(workspaceName(looseId)).toBe("uploaded-pkg");
@@ -297,11 +313,11 @@ describe("workspace name hydration and reactivity", () => {
     const id = "readfail01";
     let writes = 0;
 
-    const hydrated = await hydrateWorkspaceName(id, {
+    const hydrated = await hydrateWorkspaceName(id, unversioned({
       readMeta: () => Promise.reject(new Error("transient IndexedDB error")),
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "should-not-write" }),
-    });
+    }));
     expect(hydrated).toBe(id);
     expect(writes).toBe(0);
     expect(readWorkspaceHint(id)).toBeUndefined();
@@ -309,11 +325,11 @@ describe("workspace name hydration and reactivity", () => {
     const adopted = await adoptUploadedWorkspaceName(
       id,
       [{ path: "uploaded-folder/index.ts", data: new Blob(["1"]) }],
-      {
+      unversioned({
         readMeta: () => Promise.reject(new Error("transient IndexedDB error")),
         writeMeta: async () => void (writes += 1),
         readPackageJson: async () => JSON.stringify({ name: "should-not-write" }),
-      },
+      }),
     );
     expect(adopted).toBeUndefined();
     expect(writes).toBe(0);
@@ -328,14 +344,14 @@ describe("workspace name hydration and reactivity", () => {
     const writes: string[] = [];
     const gate = Promise.withResolvers<void>();
 
-    const deps = {
+    const deps = unversioned({
       readMeta: async () => storedMeta,
       writeMeta: async (json: string) => {
         writes.push(json);
         storedMeta = json;
       },
       readPackageJson: async () => undefined,
-    };
+    });
 
     const slowBlob = {
       text: async () => {
@@ -370,11 +386,11 @@ describe("workspace name hydration and reactivity", () => {
     });
     let writes = 0;
 
-    const hydrated = await hydrateWorkspaceName(id, {
+    const hydrated = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => partialJson,
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => JSON.stringify({ name: "package-name" }),
-    });
+    }));
     expect(hydrated).toBe("My Custom Workspace");
     expect(workspaceName(id)).toBe("My Custom Workspace");
     expect(readWorkspaceHint(id)).toMatchObject({
@@ -388,11 +404,11 @@ describe("workspace name hydration and reactivity", () => {
     const adopted = await adoptUploadedWorkspaceName(
       id,
       [{ path: "uploaded-folder/index.ts", data: new Blob(["1"]) }],
-      {
+      unversioned({
         readMeta: async () => partialJson,
         writeMeta: async () => void (writes += 1),
         readPackageJson: async () => JSON.stringify({ name: "package-name" }),
-      },
+      }),
     );
     expect(adopted).toBeUndefined();
     expect(workspaceName(id)).toBe("My Custom Workspace");
@@ -405,14 +421,14 @@ describe("workspace name hydration and reactivity", () => {
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     let failWrites = true;
-    const deps = {
+    const deps = unversioned({
       readMeta: async () => storedMeta,
       writeMeta: async (json: string) => {
         if (failWrites) throw new Error("transient write failure");
         storedMeta = json;
       },
       readPackageJson: async () => undefined,
-    };
+    });
 
     const adopted = await adoptUploadedWorkspaceName(
       id,
@@ -449,22 +465,22 @@ describe("workspace name hydration and reactivity", () => {
   test("aborts a stalled lock wait cleanly when its signal cancels without mutating state", async () => {
     const id = "abortlock1";
     const gate = Promise.withResolvers<void>();
-    const holder = hydrateWorkspaceName(id, {
+    const holder = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => {
         await gate.promise;
         return undefined;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
 
     const controller = new AbortController();
     let secondWrites = 0;
-    const waiting = hydrateWorkspaceName(id, {
+    const waiting = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => undefined,
       writeMeta: async () => void (secondWrites += 1),
       readPackageJson: async () => JSON.stringify({ name: "cancelled-app" }),
       signal: controller.signal,
-    });
+    }));
     controller.abort();
 
     await expect(waiting).rejects.toThrow();
@@ -480,7 +496,7 @@ describe("workspace name hydration and reactivity", () => {
     const order: string[] = [];
     const firstGate = Promise.withResolvers<void>();
 
-    const first = hydrateWorkspaceName(id, {
+    const first = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => {
         order.push("first-start");
         await firstGate.promise;
@@ -488,25 +504,25 @@ describe("workspace name hydration and reactivity", () => {
         return undefined;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
 
     const cancelSecond = new AbortController();
-    const second = hydrateWorkspaceName(id, {
+    const second = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => {
         order.push("second");
         return undefined;
       },
       readPackageJson: async () => undefined,
       signal: cancelSecond.signal,
-    });
+    }));
 
-    const third = hydrateWorkspaceName(id, {
+    const third = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => {
         order.push("third-start");
         return undefined;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
 
     cancelSecond.abort();
     await expect(second).rejects.toThrow();
@@ -536,12 +552,12 @@ describe("workspace name hydration and reactivity", () => {
       },
     } as Blob;
 
-    const pendingUpload = adoptUploadedWorkspaceName(id, [{ path: "package.json", data: slowPkg }], {
+    const pendingUpload = adoptUploadedWorkspaceName(id, [{ path: "package.json", data: slowPkg }], unversioned({
       readMeta: async () => blankMeta,
       writeMeta: async () => void (writes += 1),
       readPackageJson: async () => undefined,
       signal: sessionController.signal,
-    });
+    }));
 
     await started.promise;
     // User leaves the workspace (aborting session) and renames it on the landing page.
@@ -562,20 +578,20 @@ describe("workspace name hydration and reactivity", () => {
     saveWorkspaceHint(id, createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }));
 
     const lockGate = Promise.withResolvers<void>();
-    const holder = hydrateWorkspaceName(id, {
+    const holder = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => {
         await lockGate.promise;
         return storedMeta;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
 
     const sessionController = new AbortController();
-    const deps = {
+    const deps = unversioned({
       readMeta: async () => storedMeta,
       writeMeta: async (json: string) => void (storedMeta = json),
       readPackageJson: async () => undefined,
-    };
+    });
 
     // Upload runs while another operation holds the naming lock, then user leaves immediately.
     const uploadAdoption = adoptUploadedWorkspaceName(
@@ -604,22 +620,22 @@ describe("workspace name hydration and reactivity", () => {
       createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true }),
     );
     const gate1 = Promise.withResolvers<void>();
-    const holder1 = hydrateWorkspaceName(renamedId, {
+    const holder1 = hydrateWorkspaceName(renamedId, unversioned({
       readMeta: async () => {
         await gate1.promise;
         return blankMeta;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
     const controller1 = new AbortController();
     const upload1 = adoptUploadedWorkspaceName(
       renamedId,
       [{ path: "named-folder/index.ts", data: new Blob(["1"]) }],
-      {
+      unversioned({
         readMeta: async () => blankMeta,
         readPackageJson: async () => undefined,
         signal: controller1.signal,
-      },
+      }),
     );
     controller1.abort();
     await expect(upload1).rejects.toThrow();
@@ -628,10 +644,10 @@ describe("workspace name hydration and reactivity", () => {
     gate1.resolve();
     await holder1;
 
-    const afterRename = await hydrateWorkspaceName(renamedId, {
+    const afterRename = await hydrateWorkspaceName(renamedId, unversioned({
       readMeta: async () => serializeMeta(explicit),
       readPackageJson: async () => undefined,
-    });
+    }));
     expect(afterRename).toBe("explicit-name");
     expect(workspaceName(renamedId)).toBe("explicit-name");
 
@@ -639,22 +655,22 @@ describe("workspace name hydration and reactivity", () => {
     const diskNamedId = "penddisk01";
     const diskNamedJson = serializeMeta(createWorkspaceMeta({ name: "existing-project", template: "blank" }));
     const gate2 = Promise.withResolvers<void>();
-    const holder2 = hydrateWorkspaceName(diskNamedId, {
+    const holder2 = hydrateWorkspaceName(diskNamedId, unversioned({
       readMeta: async () => {
         await gate2.promise;
         return diskNamedJson;
       },
       readPackageJson: async () => undefined,
-    });
+    }));
     const controller2 = new AbortController();
     const upload2 = adoptUploadedWorkspaceName(
       diskNamedId,
       [{ path: "named-folder/index.ts", data: new Blob(["1"]) }],
-      {
+      unversioned({
         readMeta: async () => diskNamedJson,
         readPackageJson: async () => undefined,
         signal: controller2.signal,
-      },
+      }),
     );
     controller2.abort();
     await expect(upload2).rejects.toThrow();
@@ -683,11 +699,11 @@ describe("workspace name hydration and reactivity", () => {
       const adopted = await adoptUploadedWorkspaceName(
         id,
         [{ path: "tight-quota-folder/index.ts", data: new Blob(["1"]) }],
-        {
+        unversioned({
           readMeta: async () => storedMeta,
           writeMeta: () => Promise.reject(new Error("transient write failure")),
           readPackageJson: async () => undefined,
-        },
+        }),
       );
       expect(adopted).toBe("tight-quota-folder");
       expect(workspaceName(id)).toBe("tight-quota-folder");
@@ -696,11 +712,11 @@ describe("workspace name hydration and reactivity", () => {
       const second = await adoptUploadedWorkspaceName(
         id,
         [{ path: "second-folder/other.ts", data: new Blob(["2"]) }],
-        {
+        unversioned({
           readMeta: async () => storedMeta,
           writeMeta: () => Promise.reject(new Error("transient write failure")),
           readPackageJson: async () => undefined,
-        },
+        }),
       );
       expect(second).toBeUndefined();
 
@@ -708,11 +724,11 @@ describe("workspace name hydration and reactivity", () => {
       handleHintStorageEvent(WORKSPACE_HINT_PREFIX + id);
       rejectLargeWrites = false;
 
-      const reopened = await hydrateWorkspaceName(id, {
+      const reopened = await hydrateWorkspaceName(id, unversioned({
         readMeta: async () => storedMeta,
         writeMeta: async (json: string) => void (storedMeta = json),
         readPackageJson: async () => undefined,
-      });
+      }));
       expect(reopened).toBe("tight-quota-folder");
       expect(workspaceName(id)).toBe("tight-quota-folder");
       expect(JSON.parse(storedMeta)).toMatchObject({ name: "tight-quota-folder" });
@@ -727,7 +743,7 @@ describe("workspace name hydration and reactivity", () => {
     const pkgStarted = Promise.withResolvers<void>();
     const pkgResume = Promise.withResolvers<void>();
 
-    const hydration = hydrateWorkspaceName(id, {
+    const hydration = hydrateWorkspaceName(id, unversioned({
       readMeta: async () => storedMeta,
       writeMeta: async (json: string) => void (storedMeta = json),
       readPackageJson: async () => {
@@ -735,7 +751,7 @@ describe("workspace name hydration and reactivity", () => {
         await pkgResume.promise;
         return JSON.stringify({ name: "pkg-derived-name" });
       },
-    });
+    }));
 
     await pkgStarted.promise;
     // Simulate a completed GitHub import landing while hydration was awaiting package.json.
@@ -767,12 +783,12 @@ describe("workspace name hydration and reactivity", () => {
     saveWorkspaceHint(id, ghHint);
 
     let persisted: string | undefined;
-    const hydrated = await hydrateWorkspaceName(id, {
+    const hydrated = await hydrateWorkspaceName(id, unversioned({
       readMeta: async () => undefined,
       writeMeta: async (json: string) => void (persisted = json),
       readPackageJson: async () => undefined,
       now: () => new Date("2026-04-01T00:00:00.000Z"),
-    });
+    }));
 
     expect(hydrated).toBe("demo-repo");
     expect(readWorkspaceHint(id)).toEqual({

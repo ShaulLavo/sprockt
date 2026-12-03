@@ -8,8 +8,7 @@ import {
   subscribeDocumentDraft,
 } from "@shaulavo/workbench/editor";
 import { createAnchorSelection, createSelectionSet } from "@singapore-editor/core";
-import type { FilesystemVersion } from "@waffle-os/runtime";
-import type { DurableWriteResult, FileChange } from "../files/service";
+import type { DurableWriteResult, FileChange, FileRevision } from "../files/service";
 import { createSprocktEditor, type EditorWorkspace, type SprocktEditor } from "./adapter";
 import {
   AUTOSAVE_SETTING_KEY,
@@ -33,8 +32,8 @@ function memoryStorage() {
 
 function memoryWorkspace(initial: Record<string, string>, writableInitial = true) {
   let versionSeq = 0;
-  const nextVersion = () => `1:${(versionSeq += 1)}` as FilesystemVersion;
-  const disk = new Map<string, { text: string; version: FilesystemVersion }>(
+  const nextVersion = () => `1:${(versionSeq += 1)}` as FileRevision;
+  const disk = new Map<string, { text: string; version: FileRevision }>(
     Object.entries(initial).map(([path, text]) => [path, { text, version: nextVersion() }]),
   );
   const writes: string[] = [];
@@ -76,7 +75,7 @@ function memoryWorkspace(initial: Record<string, string>, writableInitial = true
       if (hold.gate) await hold.gate;
       const version = nextVersion();
       disk.set(path, { text: content, version });
-      return { written: true, nextRevision: version, durable: true };
+      return { written: true, nextRevision: version };
     },
   };
 

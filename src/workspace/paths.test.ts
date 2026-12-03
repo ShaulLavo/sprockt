@@ -1,37 +1,13 @@
 import { expect, test } from "bun:test";
-import {
-  isInsideProject,
-  isWorkspaceId,
-  newWorkspaceId,
-  projectPath,
-  ProjectPathError,
-  projectRelative,
-  storageName,
-  workspaceIdOf,
-} from "./paths";
+import { isInsideProject, isWorkspaceId, projectPath, ProjectPathError, projectRelative } from "./paths";
 
-test("a workspace id maps to its storage name and back", () => {
-  expect(storageName("abc123")).toBe("sprockt-abc123");
-  expect(workspaceIdOf(storageName("abc123"))).toBe("abc123");
-});
-
-test("storage that is not a Sprockt workspace has no id", () => {
-  expect(workspaceIdOf("waffle-workspace")).toBeUndefined();
-  expect(workspaceIdOf("sprockt-")).toBeUndefined();
-  expect(workspaceIdOf("sprockt-Not_Valid")).toBeUndefined();
-});
-
-test("an invalid id is refused before it reaches storage", () => {
-  expect(() => storageName("../escape")).toThrow(TypeError);
+test("a Waffle-issued workspace id is a route id; anything that could leave a URL segment is not", () => {
+  expect(isWorkspaceId(crypto.randomUUID())).toBe(true);
   expect(isWorkspaceId("")).toBe(false);
+  expect(isWorkspaceId("../escape")).toBe(false);
   expect(isWorkspaceId("-leading-dash")).toBe(false);
+  expect(isWorkspaceId("Upper")).toBe(false);
   expect(isWorkspaceId("a".repeat(64))).toBe(false);
-});
-
-test("a new id is valid, and uses the random source it is given", () => {
-  expect(isWorkspaceId(newWorkspaceId())).toBe(true);
-  expect(newWorkspaceId(() => 0)).toBe("aaaaaaaaaa");
-  expect(newWorkspaceId(() => 0.999)).toBe("9999999999");
 });
 
 test("a plain relative path maps into the project; anything else is refused", () => {

@@ -1,251 +1,95 @@
 import { describe, expect, test } from "bun:test";
+import { rejectionOf } from "../files/test-project";
+import { catalog } from "../importer/test-catalog";
 import { INCOMPLETE, parseMeta, serializeMeta, WORKSPACE_META_PATH } from "../workspace/metadata";
-import type { NewWorkspaceDeps, WorkspaceWriter } from "../importer/new-workspace";
-import { PROJECT_ROOT, storageName } from "../workspace/paths";
-import {
-  renameWorkspace,
-  retrySeedWorkspace,
-  RetrySourceMismatchError,
-  seedWorkspace,
-  WorkspaceIdTakenError,
-  type OpenRenameOptions,
-  type RenameWorkspaceDeps,
-} from "./seed";
 import { createWorkspaceMeta } from "../workspace/workspace-meta";
+import { renameWorkspace, retrySeedWorkspace, RetrySourceMismatchError, seedWorkspace, type RenameWorkspaceDeps } from "./seed";
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+type Store = Awaited<ReturnType<typeof catalog>>;
 
-interface FakeEntry {
-  files: Map<string, string>;
-  locked: boolean;
+function renameDeps(store: Store): RenameWorkspaceDeps {
+  return { open: (id) => store.deps.openExisting(id) };
 }
 
-function createFakeEnv() {
-  const stores = new Map<string, FakeEntry>();
-  const openCalls: Array<{ readonly id: string; readonly requireExisting: boolean }> = [];
-  let onWriteFile: ((id: string, path: string, content: string) => void) | undefined;
-  let failWriteMany: Error | undefined;
-
-  function makeWriter(id: string, entry: FakeEntry): WorkspaceWriter {
-    return {
-      files: {
-        async writeMany(files) {
-          if (failWriteMany) throw failWriteMany;
-          for (const [rel, content] of Object.entries(files)) {
-            const text = typeof content === "string" ? content : decoder.decode(content);
-            const path = `${PROJECT_ROOT}/${rel}`;
-            onWriteFile?.(id, path, text);
-            entry.files.set(path, text);
-          }
-        },
-      },
-      runtime: {
-        filesystem: {
-          async mkdirp() {},
-          async readFile(path) {
-            const value = entry.files.get(path);
-            return value === undefined ? undefined : encoder.encode(value);
-          },
-          async writeFile(path, content) {
-            const text = typeof content === "string" ? content : decoder.decode(content);
-            onWriteFile?.(id, path, text);
-            entry.files.set(path, text);
-          },
-          async remove(path) {
-            const prefix = `${path}/`;
-            for (const key of Array.from(entry.files.keys())) {
-              if (key === path || key.startsWith(prefix)) entry.files.delete(key);
-            }
-          },
-          async flush() {},
-        },
-      },
-      async dispose() {
-        entry.locked = false;
-      },
-    };
-  }
-
-  function seedDeps(ids: readonly string[] = []): NewWorkspaceDeps {
-    let index = 0;
-    return {
-      newId: () => ids[index++] ?? ids[ids.length - 1] ?? `id${index}`,
-      createNew: async (id, signal) => {
-        signal?.throwIfAborted();
-        openCalls.push({ id, requireExisting: false });
-        const name = storageName(id);
-        if (stores.has(name)) return "taken";
-        const entry: FakeEntry = { files: new Map(), locked: true };
-        stores.set(name, entry);
-        return makeWriter(id, entry);
-      },
-      openExisting: async (id, signal) => {
-        signal?.throwIfAborted();
-        openCalls.push({ id, requireExisting: true });
-        const entry = stores.get(storageName(id));
-        if (!entry) return "missing";
-        if (entry.locked) return "busy";
-        entry.locked = true;
-        return makeWriter(id, entry);
-      },
-    };
-  }
-
-  function renameDeps(): RenameWorkspaceDeps {
-    return {
-      async open(id: string, options: OpenRenameOptions) {
-        openCalls.push({ id, requireExisting: options.requireExisting });
-        const entry = stores.get(storageName(id));
-        if (!entry) return "missing";
-        if (entry.locked) return "busy";
-        entry.locked = true;
-        return makeWriter(id, entry);
-      },
-    };
-  }
-
-  return {
-    stores,
-    openCalls,
-    seedDeps,
-    renameDeps,
-    setOnWriteFile(hook: ((id: string, path: string, content: string) => void) | undefined) {
-      onWriteFile = hook;
-    },
-    setFailWriteMany(error: Error | undefined) {
-      failWriteMany = error;
-    },
-  };
-}
+const metaOf = (files: Record<string, string>) => parseMeta(files[WORKSPACE_META_PATH]);
 
 describe("seedWorkspace (via shared createWorkspaceWithFiles)", () => {
-  test("picks a fresh unused id, writes incomplete marker first, then clears it on completion", async () => {
-    const env = createFakeEnv();
-    env.stores.set(storageName("taken11111"), {
-      files: new Map([[`${PROJECT_ROOT}/keep.txt`, "precious"]]),
-      locked: false,
-    });
+  test("writes the incomplete marker first, then clears it on completion", async () => {
+    const store = await catalog({ other: { "workspace/keep.txt": "precious" } });
+    const states: (string | undefined)[] = [];
+    store.hooks.afterMetaWrite = (_id, meta) => states.push(meta?.state);
 
-    const states: Array<string | undefined> = [];
-    env.setOnWriteFile((_id, path, content) => {
-      if (path === WORKSPACE_META_PATH) states.push(parseMeta(content)?.state);
-    });
-
-    const result = await seedWorkspace("bun-sqlite", {}, env.seedDeps(["taken11111", "fresh22222"]));
-    expect(result.id).toBe("fresh22222");
+    const result = await seedWorkspace("bun-sqlite", {}, store.deps);
     expect(states).toEqual([INCOMPLETE, undefined]);
-    expect(env.stores.get(storageName("taken11111"))?.files.get(`${PROJECT_ROOT}/keep.txt`)).toBe("precious");
-    expect(env.stores.get(storageName("fresh22222"))?.files.get(`${PROJECT_ROOT}/server.ts`)).toContain(
-      "bun:sqlite",
-    );
+    expect((await store.files("other"))["keep.txt"]).toBe("precious");
+    expect((await store.files(result.id))["server.ts"]).toContain("bun:sqlite");
   });
 
-  test("never overwrites a raced existing workspace and leaves the incomplete marker on failure without deleting", async () => {
-    const env = createFakeEnv();
-    env.stores.set(storageName("raced11111"), {
-      files: new Map(),
-      locked: false,
-    });
-    await expect(seedWorkspace("hono", {}, env.seedDeps(["raced11111"]))).rejects.toBeInstanceOf(
-      WorkspaceIdTakenError,
-    );
-    expect(env.stores.get(storageName("raced11111"))?.files.size).toBe(0);
-
-    env.setFailWriteMany(new Error("quota exceeded"));
-    await expect(seedWorkspace("hono", {}, env.seedDeps(["fresh99999"]))).rejects.toThrow("quota exceeded");
-    expect(env.stores.has(storageName("fresh99999"))).toBe(true);
-    expect(parseMeta(env.stores.get(storageName("fresh99999"))?.files.get(WORKSPACE_META_PATH))?.state).toBe(
-      INCOMPLETE,
-    );
-    expect(env.stores.get(storageName("fresh99999"))?.locked).toBe(false);
-    expect(env.stores.has(storageName("raced11111"))).toBe(true);
+  test("leaves the incomplete marker on failure without deleting the workspace", async () => {
+    const store = await catalog();
+    store.faults.write = new Error("quota exceeded");
+    expect(String(await rejectionOf(seedWorkspace("hono", {}, store.deps)))).toContain("quota exceeded");
+    expect(store.has("ws1")).toBe(true);
+    expect(metaOf(await store.files("ws1"))?.state).toBe(INCOMPLETE);
+    expect(store.isLocked("ws1")).toBe(false);
   });
 
   test("retrySeedWorkspace finishes a matching incomplete template and refuses finished, busy, missing, or mismatched ones", async () => {
-    const env = createFakeEnv();
     const partial = createWorkspaceMeta({ name: "my-hono", template: "hono", state: INCOMPLETE });
-    env.stores.set(storageName("part111111"), {
-      files: new Map([
-        [WORKSPACE_META_PATH, serializeMeta(partial)],
-        [`${PROJECT_ROOT}/stale.txt`, "old"],
-      ]),
-      locked: true,
+    const store = await catalog({
+      part: { [WORKSPACE_META_PATH]: serializeMeta(partial), "workspace/stale.txt": "old" },
     });
+    store.setLocked("part", true);
 
     // Busy while open in another tab: refuses without clearing stale files.
-    expect(await retrySeedWorkspace("part111111", "hono", "my-hono", env.seedDeps())).toEqual({
-      status: "busy",
-    });
-    expect(env.stores.get(storageName("part111111"))?.files.get(`${PROJECT_ROOT}/stale.txt`)).toBe("old");
+    expect(await retrySeedWorkspace("part", "hono", "my-hono", store.deps)).toEqual({ status: "busy" });
+    expect((await store.files("part"))["stale.txt"]).toBe("old");
 
     // Missing workspace: refuses without recreating it.
-    expect(await retrySeedWorkspace("gone111111", "hono", "my-hono", env.seedDeps())).toEqual({
-      status: "missing",
-    });
-    expect(env.stores.has(storageName("gone111111"))).toBe(false);
+    expect(await retrySeedWorkspace("gone", "hono", "my-hono", store.deps)).toEqual({ status: "missing" });
+    expect(store.has("gone")).toBe(false);
 
-    // Unlock and verify mismatched template / unknown template are refused.
-    env.stores.get(storageName("part111111"))!.locked = false;
-    await expect(
-      retrySeedWorkspace("part111111", "vite-react", "my-hono", env.seedDeps()),
-    ).rejects.toBeInstanceOf(RetrySourceMismatchError);
-    await expect(
-      retrySeedWorkspace("part111111", "unknown-template", "my-hono", env.seedDeps()),
-    ).rejects.toBeInstanceOf(RetrySourceMismatchError);
-    expect(env.stores.get(storageName("part111111"))?.files.get(`${PROJECT_ROOT}/stale.txt`)).toBe("old");
-    expect(env.stores.get(storageName("part111111"))?.locked).toBe(false);
+    // A mismatched or unknown template is refused.
+    store.setLocked("part", false);
+    expect(await rejectionOf(retrySeedWorkspace("part", "vite-react", "my-hono", store.deps))).toBeInstanceOf(
+      RetrySourceMismatchError,
+    );
+    expect(await rejectionOf(retrySeedWorkspace("part", "unknown-template", "my-hono", store.deps))).toBeInstanceOf(
+      RetrySourceMismatchError,
+    );
+    expect((await store.files("part"))["stale.txt"]).toBe("old");
+    expect(store.isLocked("part")).toBe(false);
 
-    // Matching template completes and clears stale files.
-    const retried = await retrySeedWorkspace("part111111", "hono", "my-hono", env.seedDeps());
+    // The matching template completes and clears stale files.
+    const retried = await retrySeedWorkspace("part", "hono", "my-hono", store.deps);
     expect(retried.status).toBe("seeded");
-    expect(env.stores.get(storageName("part111111"))?.files.get(`${PROJECT_ROOT}/stale.txt`)).toBeUndefined();
-    expect(env.stores.get(storageName("part111111"))?.files.get(`${PROJECT_ROOT}/server.ts`)).toContain(
-      "Hono",
-    );
-    expect(
-      parseMeta(env.stores.get(storageName("part111111"))?.files.get(WORKSPACE_META_PATH))?.state,
-    ).toBeUndefined();
+    const files = await store.files("part");
+    expect(files["stale.txt"]).toBeUndefined();
+    expect(files["server.ts"]).toContain("Hono");
+    expect(metaOf(files)?.state).toBeUndefined();
 
-    // Retrying a completed workspace refuses without overwriting user edits.
-    env.stores.get(storageName("part111111"))!.files.set(`${PROJECT_ROOT}/server.ts`, "user edit");
-    const second = await retrySeedWorkspace("part111111", "hono", "my-hono", env.seedDeps());
-    expect(second).toEqual({ status: "already-ready" });
-    expect(env.stores.get(storageName("part111111"))?.files.get(`${PROJECT_ROOT}/server.ts`)).toBe(
-      "user edit",
-    );
+    // Retrying a completed workspace refuses.
+    expect(await retrySeedWorkspace("part", "hono", "my-hono", store.deps)).toEqual({ status: "already-ready" });
   });
 
   test("seedWorkspace and retrySeedWorkspace preserve defaultName for unnamed blank workspaces", async () => {
-    const env = createFakeEnv();
-    const seeded = await seedWorkspace("blank", {}, env.seedDeps(["blank11111"]));
+    const partial = createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true, state: INCOMPLETE });
+    const store = await catalog({ blank: { [WORKSPACE_META_PATH]: serializeMeta(partial) } });
+    const seeded = await seedWorkspace("blank", {}, store.deps);
     expect(seeded.meta.defaultName).toBe(true);
 
-    const partial = createWorkspaceMeta({
-      name: "workspace",
-      template: "blank",
-      defaultName: true,
-      state: INCOMPLETE,
-    });
-    env.stores.set(storageName("blank22222"), {
-      files: new Map([[WORKSPACE_META_PATH, serializeMeta(partial)]]),
-      locked: false,
-    });
-    const retried = await retrySeedWorkspace("blank22222", "blank", undefined, env.seedDeps());
+    const retried = await retrySeedWorkspace("blank", "blank", undefined, store.deps);
     expect(retried.status).toBe("seeded");
     if (retried.status === "seeded") {
       expect(retried.meta.name).toBe("workspace");
       expect(retried.meta.defaultName).toBe(true);
     }
-    expect(
-      parseMeta(env.stores.get(storageName("blank22222"))?.files.get(WORKSPACE_META_PATH))?.defaultName,
-    ).toBe(true);
+    expect(metaOf(await store.files("blank"))?.defaultName).toBe(true);
   });
 });
 
 describe("renameWorkspace", () => {
-  test("holds one single exclusive lock across read and write and returns busy if another tab owns it", async () => {
-    const env = createFakeEnv();
+  test("renames under the workspace's exclusive writer and returns busy if another tab owns it", async () => {
     const meta = {
       ...createWorkspaceMeta({ name: "old-name", template: "vite-react" }),
       pendingImport: {
@@ -254,36 +98,26 @@ describe("renameWorkspace", () => {
         port: 5173,
       },
     };
-    const entry: FakeEntry = {
-      files: new Map([[WORKSPACE_META_PATH, serializeMeta(meta)]]),
-      locked: true,
-    };
-    env.stores.set(storageName("busy111111"), entry);
+    const store = await catalog({ app: { [WORKSPACE_META_PATH]: serializeMeta(meta) } });
+    store.setLocked("app", true);
+    expect(await renameWorkspace("app", "new-name", renameDeps(store))).toEqual({ status: "busy" });
+    expect(store.isLocked("app")).toBe(true);
+    expect(metaOf(await store.files("app"))?.name).toBe("old-name");
 
-    const busyResult = await renameWorkspace("busy111111", "new-name", env.renameDeps());
-    expect(busyResult).toEqual({ status: "busy" });
-    expect(entry.locked).toBe(true);
-    expect(parseMeta(entry.files.get(WORKSPACE_META_PATH))?.name).toBe("old-name");
-
-    entry.locked = false;
-    let lockHeldDuringWrite = false;
-    env.setOnWriteFile((_id, path) => {
-      if (path === WORKSPACE_META_PATH) lockHeldDuringWrite = entry.locked;
-    });
-
-    const renamed = await renameWorkspace("busy111111", "renamed-app", env.renameDeps());
+    store.setLocked("app", false);
+    const held: boolean[] = [];
+    store.hooks.afterMetaWrite = (_id, _meta, isHeld) => held.push(isHeld);
+    const renamed = await renameWorkspace("app", "renamed-app", renameDeps(store));
     expect(renamed.status).toBe("renamed");
-    expect(lockHeldDuringWrite).toBe(true);
-    expect(entry.locked).toBe(false);
-    expect(env.openCalls).toHaveLength(2);
-    expect(env.openCalls[1]?.requireExisting).toBe(true);
-    expect(parseMeta(entry.files.get(WORKSPACE_META_PATH))).toEqual({ ...meta, name: "renamed-app" });
+    expect(held).toEqual([true]);
+    expect(store.isLocked("app")).toBe(false);
+    expect(store.openCalls).toEqual(["app", "app"]);
+    expect(metaOf(await store.files("app"))).toEqual({ ...meta, name: "renamed-app" });
   });
 
   test("returns missing without recreating a deleted workspace", async () => {
-    const env = createFakeEnv();
-    const result = await renameWorkspace("gone111111", "ghost", env.renameDeps());
-    expect(result).toEqual({ status: "missing" });
-    expect(env.stores.has(storageName("gone111111"))).toBe(false);
+    const store = await catalog();
+    expect(await renameWorkspace("gone", "ghost", renameDeps(store))).toEqual({ status: "missing" });
+    expect(store.has("gone")).toBe(false);
   });
 });

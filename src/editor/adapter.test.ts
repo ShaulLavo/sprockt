@@ -10,8 +10,7 @@ import {
   subscribeDocumentDraft,
 } from "@shaulavo/workbench/editor";
 import { createAnchorSelection, createSelectionSet } from "@singapore-editor/core";
-import type { FilesystemVersion } from "@waffle-os/runtime";
-import type { DurableWriteResult, FileChange } from "../files/service";
+import type { DurableWriteResult, FileChange, FileRevision } from "../files/service";
 import {
   adjacentTab,
   closeTab,
@@ -53,14 +52,14 @@ function editDraft(editor: SprocktEditor, path: string, nextText: string): void 
 
 function makeWorkspace(initial: Record<string, string>) {
   let seq = 0;
-  const nextVersion = () => `1:${(seq += 1)}` as FilesystemVersion;
-  const disk = new Map<string, { text: string; version: FilesystemVersion }>(
+  const nextVersion = () => `1:${(seq += 1)}` as FileRevision;
+  const disk = new Map<string, { text: string; version: FileRevision }>(
     Object.entries(initial).map(([path, text]) => [path, { text, version: nextVersion() }]),
   );
   const revision = createSubscribable(0);
   const writable = createSubscribable(true);
   const listeners = new Set<(change: FileChange) => void>();
-  let nextWriteMode: "durable" | "checkpoint-fail" | "owner-lost" = "durable";
+  let nextWriteMode: "durable" | "owner-lost" = "durable";
   let failReadFor: string | undefined;
   let holdRead: (() => Promise<void>) | undefined;
   let holdWrite: Promise<void> | undefined;
@@ -112,16 +111,7 @@ function makeWorkspace(initial: Record<string, string>) {
       }
       const version = nextVersion();
       disk.set(path, { text: content, version });
-      if (nextWriteMode === "checkpoint-fail") {
-        nextWriteMode = "durable";
-        return {
-          written: true,
-          nextRevision: version,
-          durable: false,
-          durabilityError: "QuotaExceededError",
-        };
-      }
-      return { written: true, nextRevision: version, durable: true };
+      return { written: true, nextRevision: version };
     },
   };
 
@@ -131,7 +121,7 @@ function makeWorkspace(initial: Record<string, string>) {
     disk,
     writable,
     revision,
-    setWriteMode(mode: "durable" | "checkpoint-fail" | "owner-lost") {
+    setWriteMode(mode: "durable" | "owner-lost") {
       nextWriteMode = mode;
     },
     setFailReadFor(path: string | undefined) {
@@ -210,35 +200,6 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
     } finally {
       old.dispose();
       next.dispose();
-    }
-  });
-
-  test("checkpoint failure advances revision without self-conflict and preserves dirty recovery until durable retry", async () => {
-    const ws = makeWorkspace({ "a.ts": "v1" });
-    const storage = memoryStorage();
-    const editor = createSprocktEditor(ws, { storage, locks: undefined });
-    try {
-      editor.setAutosave(false);
-      editor.open("a.ts");
-      const entry = await loadDocumentDraft(editor.documents, "a.ts");
-      expect(entry).toBeDefined();
-      editDraft(editor, "a.ts", "v2");
-
-      ws.setWriteMode("checkpoint-fail");
-      const first = await persistDocumentDraft(editor.documents, "a.ts");
-      expect(first).toEqual({ status: "saved", durable: false });
-      expect(isDraftEntryDirty(entry!)).toBe(true);
-      expect(entry!.unconfirmed).toBe(true);
-      expect(entry!.revision).toBe(ws.disk.get("a.ts")!.version);
-      expect(entry!.error?.message).toBe("QuotaExceededError");
-
-      // Retry save succeeds via CAS against the applied revision with zero self-conflict.
-      const retry = await persistDocumentDraft(editor.documents, "a.ts");
-      expect(retry).toEqual({ status: "saved" });
-      expect(isDraftEntryDirty(entry!)).toBe(false);
-      expect(entry!.error).toBeUndefined();
-    } finally {
-      editor.dispose();
     }
   });
 
@@ -352,7 +313,7 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
     }
   });
 
-  test("detached draft promotes on save even on durable:false so Retry Save does not create a second sibling", async () => {
+  test("a detached draft is promoted to a free sibling name on save, and later saves go to that file", async () => {
     const ws = makeWorkspace({ "a.ts": "A", "b.ts": "B", "b (draft).ts": "occupied" });
     const storage = memoryStorage();
     const editor = createSprocktEditor(ws, { storage, locks: undefined });
@@ -371,16 +332,14 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
       const detached = editor.tabs.getSnapshot().find((t) => isDetachedDocumentId(t.path));
       expect(detached).toBeDefined();
 
-      // First save picks "b (draft 2).ts" (skipping occupied "b (draft).ts") and hits checkpoint failure.
-      ws.setWriteMode("checkpoint-fail");
+      // The first save picks "b (draft 2).ts", skipping the occupied "b (draft).ts".
       const first = await persistDocumentDraft(editor.documents, detached!.path);
-      expect(first).toEqual({ status: "saved", durable: false, documentId: "b (draft 2).ts" });
+      expect(first).toEqual({ status: "saved", documentId: "b (draft 2).ts" });
       expect(editor.tabs.getSnapshot().some((t) => t.path === "b (draft 2).ts")).toBe(true);
       expect(ws.disk.get("b (draft 2).ts")?.text).toBe("B-unsaved");
 
-      // Retry Save runs CAS against "b (draft 2).ts" — never creates "b (draft 3).ts".
-      const retry = await persistDocumentDraft(editor.documents, "b (draft 2).ts");
-      expect(retry).toEqual({ status: "saved" });
+      // Saving the promoted file again has nothing to write and never makes a "b (draft 3).ts".
+      expect(await persistDocumentDraft(editor.documents, "b (draft 2).ts")).toEqual({ status: "skipped" });
       expect(ws.disk.has("b (draft 3).ts")).toBe(false);
       expect(editor.hasUnsaved("b (draft 2).ts")).toBe(false);
     } finally {

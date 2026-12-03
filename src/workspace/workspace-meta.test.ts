@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { mkdirp, publishFile } from "../lib/fs/rooted";
 import {
   deriveGitHubWorkspaceName,
   normalizeWorkspaceName,
   parseMeta,
   readMetaFile,
   serializeMeta,
+  WORKSPACE_META_PATH,
   type WorkspaceMeta,
 } from "./metadata";
 import {
@@ -44,8 +47,15 @@ describe("workspace metadata", () => {
       pendingImport: { install: undefined, dev: { command: "bun", args: ["run", "dev"] }, port: undefined },
     } satisfies WorkspaceMeta;
     expect(parseMeta(raw)).toEqual(expected);
-    const bytes = new TextEncoder().encode(raw);
-    expect(await readMetaFile({ readFile: async () => bytes })).toEqual(expected);
+    const volume = await createTestFilesystem({ storage: "disk" });
+    try {
+      const root = await volume.root("/");
+      await mkdirp(root, ".sprockt");
+      await publishFile(root, WORKSPACE_META_PATH, raw, { durability: "visible" });
+      expect(await readMetaFile(root)).toEqual(expected);
+    } finally {
+      await volume.dispose();
+    }
   });
 
   test("keeps a valid startup plan and unfinished marker through a metadata name repair", () => {
