@@ -38,7 +38,7 @@
     "@singapore-editor/react": "0.2.20",
     "@waffle-os/relay": "0.0.168",
     "@waffle-os/runtime": "0.0.168",
-    "bash-web": "0.0.115",
+    "bash-web": "0.0.116",
     "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#30c899e1707183feb0b5cd8eecd0af18aea66834",
     "ghostty-webgpu": "0.3.38",
     "react": "19.3.1",

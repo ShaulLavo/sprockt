@@ -439,9 +439,10 @@ describe("createTerminalStore", () => {
       { type: "output", data: encoder.encode("!") },
     ]);
 
-    // Exited session emits null exitCode (bash-web does not report shell exit status on exited).
-    harness.drivers[0]!.emitState("exited");
-    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: null });
+    // An exited session reports the shell's exit status to live and later views.
+    Object.assign(harness.drivers[0]!.session, { exitStatus: 129 });
+    harness.drivers[0]!.emitState("exited", "exit status 129");
+    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: 129 });
     utf8Abort.abort();
 
     const reattachEvents: TerminalStreamEvent[] = [];
@@ -451,7 +452,7 @@ describe("createTerminalStore", () => {
       signal: reattachAbort.signal,
       onEvent: (event) => reattachEvents.push(event),
     });
-    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: null });
+    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
     reattachAbort.abort();
 
     // Oversized OSC cancelled by ESC [ ? 2004 h HELLO delivers the CSI + HELLO intact.

@@ -51,6 +51,8 @@ type TerminalProcessWaitResult =
 /** Minimal BrowserSession surface required by TerminalStore (allows fast fake sessions in tests). */
 export interface ManagedBrowserSession {
   readonly lastExit: number;
+  /** The shell's own exit status once it has exited: its code, or 128 + the signal that ended it. */
+  readonly exitStatus?: number;
   readonly running: boolean;
   submit(command: string): Promise<void>;
   input(data: string | Uint8Array): void;
@@ -133,6 +135,7 @@ interface SessionEntry {
   toldSize: TerminalSize;
   closed: boolean;
   failureMessage?: string;
+  exitCode?: number;
   browserSession?: ManagedBrowserSession;
   process?: TerminalProcess;
   viewBinding?: TerminalViewBinding;
@@ -311,11 +314,14 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (nextState === "exited") {
       entry.process = undefined;
+      entry.exitCode = entry.browserSession?.exitStatus;
+      // Kept in the page console, so a test trace shows why a shell ended.
+      console.warn(`Terminal ${entry.id} exited: ${detail ?? "no status"}`);
       updateEntryState(entry, "exited");
       resolveWaiters(entry.id, { ok: false, reason: "exited" });
       for (const view of Array.from(entry.views)) {
         view.awaitingSequenceGround = false;
-        view.onEvent({ type: "exit", exitCode: null });
+        view.onEvent({ type: "exit", exitCode: entry.exitCode ?? null });
       }
       return;
     }
@@ -376,6 +382,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
           browserSession.resize(cols, rows);
         };
         const proc = wrapBrowserSession(browserSession, resize, () => trackDisposal(entry));
+        entry.exitCode ??= browserSession.exitStatus;
         if (entry.state === "exited" || entry.state === "failed") return undefined;
         entry.process = proc;
         if (entry.state === "starting") updateEntryState(entry, "ready");
@@ -462,7 +469,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (entry.state === "exited" || !entry.process) {
       emitReplaySnapshot(entry.replayRing, onEvent);
-      onEvent({ type: "exit", exitCode: null });
+      onEvent({ type: "exit", exitCode: entry.exitCode ?? null });
       return NOOP_ATTACHMENT;
     }
 
