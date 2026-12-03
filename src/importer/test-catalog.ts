@@ -46,22 +46,24 @@ export async function catalog(existing: Record<string, Record<string, string>> =
   const openCalls: string[] = [];
   let created = 0;
 
-  async function addWorkspace(id: string, files: Record<string, string>): Promise<Workspace> {
+  async function addWorkspace(id: string, contents: Record<string, string>): Promise<Workspace> {
     const filesystem = await createTestFilesystem({ storage: "disk" });
     const root = await filesystem.root("/");
     await mkdirp(root, PROJECT);
-    for (const [path, text] of Object.entries(files)) {
-      const parent = path.slice(0, path.lastIndexOf("/"));
-      if (parent) await mkdirp(root, parent);
-      await publishFile(root, path, text, { durability: "visible" });
-    }
+    await Promise.all(
+      Object.entries(contents).map(async ([path, text]) => {
+        const parent = path.slice(0, path.lastIndexOf("/"));
+        if (parent) await mkdirp(root, parent);
+        await publishFile(root, path, text, { durability: "visible" });
+      }),
+    );
     await root.close();
     const workspace = { filesystem, locked: false };
     workspaces.set(id, workspace);
     return workspace;
   }
 
-  for (const [id, files] of Object.entries(existing)) await addWorkspace(id, files);
+  await Promise.all(Object.entries(existing).map(([id, contents]) => addWorkspace(id, contents)));
 
   /** The volume root, recording the steps a writer takes and failing where `faults` say. */
   function instrumented(id: string, workspace: Workspace, root: RootedFilesystem): RootedFilesystem {
@@ -139,11 +141,13 @@ export async function catalog(existing: Record<string, Record<string, string>> =
     if (!workspace) throw new Error(`No workspace ${id}`);
     const root = await workspace.filesystem.root("/");
     try {
+      const paths = await walkFiles(root, "", { prune: false });
+      const texts = await Promise.all(paths.map((path) => readText(root, path)));
       const listing: Record<string, string> = {};
-      for (const path of await walkFiles(root, "", { prune: false })) {
+      paths.forEach((path, index) => {
         const key = path.startsWith(`${PROJECT}/`) ? path.slice(PROJECT.length + 1) : path;
-        listing[key] = await readText(root, path);
-      }
+        listing[key] = texts[index] ?? "";
+      });
       return listing;
     } finally {
       await root.close();
@@ -157,12 +161,14 @@ export async function catalog(existing: Record<string, Record<string, string>> =
     const root = await workspace.filesystem.root("/");
     const found: string[] = [];
     const visit = async (path: string): Promise<void> => {
-      for (const entry of await readEntries(root, path)) {
-        if (entry.kind !== "directory") continue;
-        const child = `${path}/${decoder.decode(entry.name)}`;
-        found.push(child.slice(PROJECT.length + 1));
-        await visit(child);
-      }
+      const children = (await readEntries(root, path)).filter((entry) => entry.kind === "directory");
+      await Promise.all(
+        children.map((entry) => {
+          const child = `${path}/${decoder.decode(entry.name)}`;
+          found.push(child.slice(PROJECT.length + 1));
+          return visit(child);
+        }),
+      );
     };
     try {
       await visit(PROJECT);
@@ -194,4 +200,3 @@ async function readText(root: RootedFilesystem, path: string): Promise<string> {
   if (!stored) throw new Error(`No file at ${path}`);
   return decoder.decode(stored.bytes);
 }
-

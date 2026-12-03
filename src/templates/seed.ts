@@ -19,17 +19,13 @@ import { createWorkspaceMeta, updateWorkspaceMetaName } from "../workspace/works
 
 export { RetrySourceMismatchError };
 
-export interface OpenRenameOptions {
-  readonly requireExisting: boolean;
-  readonly signal?: AbortSignal;
-}
-
 export interface RenameWorkspaceDeps {
-  readonly open: (id: string, options: OpenRenameOptions) => Promise<WorkspaceWriter | "busy" | "missing">;
+  /** Opens an existing workspace for writing, never creating it or taking it from a tab. */
+  readonly open: (id: string) => Promise<WorkspaceWriter | "busy" | "missing">;
 }
 
 const DEFAULT_RENAME_DEPS: RenameWorkspaceDeps = {
-  open: (id, options) => openExistingBrowserWriter(id, options.signal, { notifyOnClose: false }),
+  open: (id) => openExistingBrowserWriter(id, undefined, { notifyOnClose: false }),
 };
 
 export interface SeedWorkspaceOptions {
@@ -117,7 +113,7 @@ export async function renameWorkspace(
   const normalized = normalizeWorkspaceName(nextName);
   if (!normalized) return { status: "invalid" };
 
-  const opened = await deps.open(id, { requireExisting: true });
+  const opened = await deps.open(id);
   if (opened === "busy" || opened === "missing") return { status: opened };
 
   try {

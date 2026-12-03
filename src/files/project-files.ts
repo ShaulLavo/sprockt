@@ -5,7 +5,13 @@
 // V2), preflights whole batches, uses conditional and no-replace operations, and tracks what
 // storage holds.
 import { createSubscribable } from "@shaulavo/workbench/core";
-import { Errno, type VfsPathStat, type DurableReceipt, type EntryVersion, type RootedFilesystem } from "@waffle-os/runtime";
+import {
+  Errno,
+  type VfsPathStat,
+  type DurableReceipt,
+  type EntryVersion,
+  type RootedFilesystem,
+} from "@waffle-os/runtime";
 import { isPortablePath } from "../lib/fs/path";
 import {
   commit,

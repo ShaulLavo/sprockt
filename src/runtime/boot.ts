@@ -3,7 +3,13 @@
 // about UI.
 import { installShellCommands } from "bash-web";
 import { installBunAdapters, installBunSharedObjects, type BunNetworkOptions } from "bun-wasm";
-import { Errno, createRuntime, type MountSpec, type RootedFilesystem, type Runtime } from "@waffle-os/runtime";
+import {
+  Errno,
+  createRuntime,
+  type MountSpec,
+  type RootedFilesystem,
+  type Runtime,
+} from "@waffle-os/runtime";
 import type { GuestLauncher } from "@waffle-os/runtime/programs";
 import { workspaces } from "@waffle-os/runtime/workspaces";
 import { installBase } from "waffle-base";

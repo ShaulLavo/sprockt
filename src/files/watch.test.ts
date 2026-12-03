@@ -103,7 +103,10 @@ test("a terminal gap acquires the root again, registers the watch on it, and onl
   for (const reason of ["reopened", "replaced"] as const) {
     // The script's changes after the gap belong to a dead watch and are never read.
     // oxlint-disable-next-line no-await-in-loop
-    const log = await run([[gap(reason), changes(1n, change("modify", "lost.ts"))], [changes(2n, change("modify", "new.ts"))]]);
+    const log = await run([
+      [gap(reason), changes(1n, change("modify", "lost.ts"))],
+      [changes(2n, change("modify", "new.ts"))],
+    ]);
     expect(log).toEqual([
       "acquire 1",
       "watching:true",
@@ -128,7 +131,10 @@ test("a real watch reports changes made through another binding of the project",
   const project = await createTestProject();
   const updates: string[] = [];
   const binding = project.bindProject();
-  const stop = watchRoot({ acquire: () => binding.current(), onUpdate: (update) => updates.push(describe(update)) });
+  const stop = watchRoot({
+    acquire: () => binding.current(),
+    onUpdate: (update) => updates.push(describe(update)),
+  });
   const seen = (name: string) => updates.some((update) => update.includes(name));
   try {
     // The watch registers asynchronously: write probes until one is reported, so the watch is live.

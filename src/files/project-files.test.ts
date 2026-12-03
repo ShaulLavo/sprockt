@@ -39,10 +39,12 @@ function slowed(project: ProjectRoot, writeMs = 0): ProjectRoot {
       rename: async (from, to, options) => (await later(), root.rename(from, to, options)),
       mkdir: async (path, options) => (await later(writeMs), root.mkdir(path, options)),
       replaceFile: (async (path, stage, options) => (
-        await later(writeMs), root.replaceFile(path, stage, options)
+        await later(writeMs),
+        root.replaceFile(path, stage, options)
       )) as RootedFilesystem["replaceFile"],
       replaceContent: (async (path, stage, options) => (
-        await later(writeMs), root.replaceContent(path, stage, options)
+        await later(writeMs),
+        root.replaceContent(path, stage, options)
       )) as RootedFilesystem["replaceContent"],
     }),
   );
@@ -167,7 +169,9 @@ test("a link whose target only looks inside the project when read as text is ref
     expect(await rejectionOf(ctx.service.write("l2/escaped.txt", "x"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.write("l2/existing.txt", "x"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.read("l2/existing.txt"))).toBeInstanceOf(ProjectPathError);
-    expect(await rejectionOf(ctx.service.move("l2/existing.txt", "stolen.txt"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.move("l2/existing.txt", "stolen.txt"))).toBeInstanceOf(
+      ProjectPathError,
+    );
     expect(await ctx.allFiles()).toEqual(["/home/guest/existing.txt"]);
     expect(await ctx.text("/home/guest/existing.txt")).toBe("private");
   } finally {
@@ -199,11 +203,15 @@ test("a link is never the entry read or written, and direct or nested creation u
     expect(await rejectionOf(ctx.service.read("link.txt"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.write("link.txt", "x"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.write("alias/new.ts", "x"))).toBeInstanceOf(ProjectPathError);
-    expect(await rejectionOf(ctx.service.write("alias/newdir/file.ts", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("alias/newdir/file.ts", "x"))).toBeInstanceOf(
+      ProjectPathError,
+    );
     expect(await rejectionOf(ctx.service.mkdir("alias/deeper"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.mkdir("alias/a/b"))).toBeInstanceOf(ProjectPathError);
     expect(await rejectionOf(ctx.service.move("old.ts", "alias/new.ts"))).toBeInstanceOf(ProjectPathError);
-    expect(await rejectionOf(ctx.service.move("old.ts", "alias/newdir/new.ts"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.move("old.ts", "alias/newdir/new.ts"))).toBeInstanceOf(
+      ProjectPathError,
+    );
     expect(await ctx.text("/workspace/real.txt")).toBe("real");
     expect(await ctx.text("/workspace/old.ts")).toBe("old");
     expect(await ctx.allFiles()).toEqual(["/workspace/old.ts", "/workspace/real.txt"]);
@@ -218,23 +226,27 @@ test("whole-batch preflight rejects writeMany and upload with zero writes when a
     directories: ["/workspace/src"],
   });
   try {
-    expect(await rejectionOf(
-      ctx.service.writeMany({
-        "ok-first.ts": "should not write",
-        "alias/new.ts": "disallowed",
-      }),
-    )).toBeInstanceOf(ProjectPathError);
+    expect(
+      await rejectionOf(
+        ctx.service.writeMany({
+          "ok-first.ts": "should not write",
+          "alias/new.ts": "disallowed",
+        }),
+      ),
+    ).toBeInstanceOf(ProjectPathError);
     expect(await ctx.hasFile("/workspace/ok-first.ts")).toBe(false);
 
-    expect(await rejectionOf(
-      ctx.service.upload(
-        [
-          { path: "ok-upload.ts", data: new Blob(["should not write"]) },
-          { path: "alias/newdir/file.ts", data: new Blob(["disallowed"]) },
-        ],
-        "",
+    expect(
+      await rejectionOf(
+        ctx.service.upload(
+          [
+            { path: "ok-upload.ts", data: new Blob(["should not write"]) },
+            { path: "alias/newdir/file.ts", data: new Blob(["disallowed"]) },
+          ],
+          "",
+        ),
       ),
-    )).toBeInstanceOf(ProjectPathError);
+    ).toBeInstanceOf(ProjectPathError);
     expect(await ctx.hasFile("/workspace/ok-upload.ts")).toBe(false);
     expect(await fileCount(ctx)).toBe(0);
   } finally {
@@ -605,9 +617,11 @@ test("nested upload whose deeper parent (container/deep) is deleted before commi
     (project) => project.removeRaw("/workspace/container/deep"),
   );
   try {
-    expect(await rejectionOf(
-      ctx.service.upload([{ path: "deep/file.txt", data: new Blob(["payload"]) }], "container"),
-    )).toBeInstanceOf(FolderGoneError);
+    expect(
+      await rejectionOf(
+        ctx.service.upload([{ path: "deep/file.txt", data: new Blob(["payload"]) }], "container"),
+      ),
+    ).toBeInstanceOf(FolderGoneError);
     expect(await ctx.project.exists("/workspace/container/deep")).toBe(false);
   } finally {
     await ctx.cleanup();
@@ -683,7 +697,9 @@ test("a bulk write succeeds on a 40-hop symlink chain and fails closed on a 41-h
 
   const fortyOne = await createSetup(symlinkChainSetup(41));
   try {
-    expect(await rejectionOf(fortyOne.service.writeMany({ "chain/l1/notes.txt": "too deep" }))).toBeInstanceOf(Error);
+    expect(
+      await rejectionOf(fortyOne.service.writeMany({ "chain/l1/notes.txt": "too deep" })),
+    ).toBeInstanceOf(Error);
     expect(await fortyOne.text("/workspace/target/notes.txt")).toBe("before");
   } finally {
     await fortyOne.cleanup();
@@ -757,14 +773,18 @@ test("writeDurable reports its receipt, reconciles a lost reply, and fails only 
 
     // A save the volume never committed fails, and nothing is left unaccounted for.
     state.fault = "not-committed";
-    expect(await rejectionOf(service.writeDurable("a.txt", "v4", reconciled.nextRevision))).toBeInstanceOf(Error);
+    expect(await rejectionOf(service.writeDurable("a.txt", "v4", reconciled.nextRevision))).toBeInstanceOf(
+      Error,
+    );
     expect(await project.text("/workspace/a.txt")).toBe("v3");
     expect(service.saveState.getSnapshot()).toBe("saved");
 
     // When even `reconcile` cannot tell, the outcome is unknown and the state says failed.
     state.fault = "lost-reply";
     state.reconcileFails = true;
-    expect(await rejectionOf(service.writeDurable("a.txt", "v5", reconciled.nextRevision))).toBeInstanceOf(Error);
+    expect(await rejectionOf(service.writeDurable("a.txt", "v5", reconciled.nextRevision))).toBeInstanceOf(
+      Error,
+    );
     expect(service.saveState.getSnapshot()).toBe("failed");
 
     // A later durable save that lands clears it.

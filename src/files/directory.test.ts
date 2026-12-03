@@ -27,9 +27,8 @@ async function setup(decorate?: (project: ProjectRoot) => ProjectRoot) {
     const dirs: string[] = [];
     const visit = async (path: string): Promise<void> => {
       dirs.push(path);
-      for (const entry of await readEntries(project.host, path)) {
-        if (entry.kind === "directory") await visit(`${path}/${new TextDecoder().decode(entry.name)}`);
-      }
+      const children = (await readEntries(project.host, path)).filter((entry) => entry.kind === "directory");
+      await Promise.all(children.map((entry) => visit(`${path}/${new TextDecoder().decode(entry.name)}`)));
     };
     await visit("workspace");
     return dirs.toSorted();
@@ -156,9 +155,9 @@ test("an upload leaves out unsafe paths and anything inside node_modules or .git
 test("an upload into a directory outside the project is refused and writes nothing", async () => {
   const { service, allFiles, dispose } = await setup();
   try {
-    expect(await rejectionOf(
-      service.upload([{ path: "a.txt", data: new Blob(["x"]) }], "../outside"),
-    )).toBeInstanceOf(ProjectPathError);
+    expect(
+      await rejectionOf(service.upload([{ path: "a.txt", data: new Blob(["x"]) }], "../outside")),
+    ).toBeInstanceOf(ProjectPathError);
     expect(await allFiles()).toEqual([]);
   } finally {
     await dispose();
@@ -271,7 +270,9 @@ test("moving something that does not exist is refused before any directory is ma
   const { service, listDirs, dispose } = await setup();
   try {
     const before = await listDirs();
-    expect(String(await rejectionOf(service.move("ghost.txt", "new/place/ghost.txt")))).toContain("does not exist");
+    expect(String(await rejectionOf(service.move("ghost.txt", "new/place/ghost.txt")))).toContain(
+      "does not exist",
+    );
     expect(await listDirs()).toEqual(before);
   } finally {
     await dispose();
@@ -327,7 +328,7 @@ test("edit subscribers hear what was changed through the service, and never what
 });
 
 test("a watcher that lost events, or cannot name a change, makes subscribers list everything again", async () => {
-  const { service, emit, next, dispose } = await setup();
+  const { emit, next, dispose } = await setup();
   try {
     const change = next();
     emit("a.ts");
@@ -406,7 +407,7 @@ test("a create that loses a race is refused once and does not fail the next save
   try {
     await writeRaw("/workspace/race.txt", "theirs");
     expect(await rejectionOf(service.create("race.txt"))).toBeInstanceOf(DestinationExistsError);
-    expect(await await text("/workspace/race.txt")).toBe("theirs");
+    expect(await text("/workspace/race.txt")).toBe("theirs");
     await service.write("next.txt", "fine");
     await commit();
     expect(await service.saved()).toBeUndefined();

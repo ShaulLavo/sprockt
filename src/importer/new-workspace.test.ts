@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { rejectionOf } from "../files/test-project";
 import { parseRoute } from "../routing/routes";
-import { INCOMPLETE, parseMeta, serializeMeta, WORKSPACE_META_PATH, type WorkspaceMeta } from "../workspace/metadata";
+import {
+  INCOMPLETE,
+  parseMeta,
+  serializeMeta,
+  WORKSPACE_META_PATH,
+  type WorkspaceMeta,
+} from "../workspace/metadata";
 import { readIncomplete, retryPath, type ReadStoredMeta } from "./incomplete";
 import { catalog } from "./test-catalog";
 import {
@@ -95,7 +101,9 @@ describe("createWorkspaceWithFiles", () => {
       },
     };
     expect(
-      await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, META, deps, { signal: controller.signal })),
+      await rejectionOf(
+        createWorkspaceWithFiles({ "a.txt": "a" }, META, deps, { signal: controller.signal }),
+      ),
     ).toBeDefined();
     const files = await store.files("ws1");
     expect(metaOf(files)?.state).toBe(INCOMPLETE);
@@ -116,10 +124,20 @@ describe("Retry into an unfinished workspace", () => {
   const incomplete = serializeMeta({ ...META, state: INCOMPLETE });
 
   test("rewrites it in place when source matches, even if commit changed", async () => {
-    const source = { kind: "github", owner: "acme", repo: "demo", ref: "feature/x", subdir: "apps/web" } as const;
+    const source = {
+      kind: "github",
+      owner: "acme",
+      repo: "demo",
+      ref: "feature/x",
+      subdir: "apps/web",
+    } as const;
     const store = await catalog({
       cut: {
-        [WORKSPACE_META_PATH]: serializeMeta({ ...META, source: { ...source, commit: "aaa" }, state: INCOMPLETE }),
+        [WORKSPACE_META_PATH]: serializeMeta({
+          ...META,
+          source: { ...source, commit: "aaa" },
+          state: INCOMPLETE,
+        }),
         "workspace/stale.txt": "old",
         "workspace/a.txt": "half",
       },
@@ -145,8 +163,13 @@ describe("Retry into an unfinished workspace", () => {
       },
     });
     const nextMeta: WorkspaceMeta = { ...META, template: "github" };
-    expect(await createWorkspaceWithFiles({ "a.txt": "full" }, nextMeta, store.deps, { into: "cut" })).toBe("cut");
-    expect(await store.files("cut")).toEqual({ [WORKSPACE_META_PATH]: serializeMeta(nextMeta), "a.txt": "full" });
+    expect(await createWorkspaceWithFiles({ "a.txt": "full" }, nextMeta, store.deps, { into: "cut" })).toBe(
+      "cut",
+    );
+    expect(await store.files("cut")).toEqual({
+      [WORKSPACE_META_PATH]: serializeMeta(nextMeta),
+      "a.txt": "full",
+    });
   });
 
   test("clears stale directories so a directory can become a file on a newer commit while preserving metadata", async () => {
@@ -158,9 +181,9 @@ describe("Retry into an unfinished workspace", () => {
       },
     });
     expect(await store.dirs("cut")).toEqual(["assets", "old", "old/nested"]);
-    expect(await createWorkspaceWithFiles({ assets: "plain file now" }, META, store.deps, { into: "cut" })).toBe(
-      "cut",
-    );
+    expect(
+      await createWorkspaceWithFiles({ assets: "plain file now" }, META, store.deps, { into: "cut" }),
+    ).toBe("cut");
     expect(await store.files("cut")).toEqual({
       [WORKSPACE_META_PATH]: serializeMeta(META),
       assets: "plain file now",
@@ -171,14 +194,18 @@ describe("Retry into an unfinished workspace", () => {
   test("a failed retry keeps the workspace, its marker, and closes the writer", async () => {
     const store = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete } });
     store.faults.write = new Error("disk full");
-    const error = await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, { into: "cut" }));
+    const error = await rejectionOf(
+      createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, { into: "cut" }),
+    );
     expect(String(error)).toContain("disk full");
     expect(metaOf(await store.files("cut"))?.state).toBe(INCOMPLETE);
     expect(store.isLocked("cut")).toBe(false);
   });
 
   test("refuses a workspace that is not an unfinished import, changes nothing, and closes", async () => {
-    const store = await catalog({ done: { [WORKSPACE_META_PATH]: serializeMeta(META), "workspace/mine.txt": "x" } });
+    const store = await catalog({
+      done: { [WORKSPACE_META_PATH]: serializeMeta(META), "workspace/mine.txt": "x" },
+    });
     expect(
       await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, { into: "done" })),
     ).toBeInstanceOf(NotIncompleteError);
@@ -195,7 +222,9 @@ describe("Retry into an unfinished workspace", () => {
   });
 
   test("refuses a busy workspace held by another tab without touching its files", async () => {
-    const store = await catalog({ busy: { [WORKSPACE_META_PATH]: incomplete, "workspace/keep.txt": "live" } });
+    const store = await catalog({
+      busy: { [WORKSPACE_META_PATH]: incomplete, "workspace/keep.txt": "live" },
+    });
     store.setLocked("busy", true);
     expect(
       await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, { into: "busy" })),
@@ -205,7 +234,9 @@ describe("Retry into an unfinished workspace", () => {
   });
 
   test("two concurrent retries are exclusive, so the loser cannot clear files the winner wrote", async () => {
-    const store = await catalog({ race: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "old" } });
+    const store = await catalog({
+      race: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "old" },
+    });
     const [first, second] = await Promise.allSettled([
       createWorkspaceWithFiles({ "winner.txt": "ok" }, META, store.deps, { into: "race" }),
       createWorkspaceWithFiles({ "loser.txt": "no" }, META, store.deps, { into: "race" }),
@@ -219,8 +250,16 @@ describe("Retry into an unfinished workspace", () => {
   });
 
   test("refuses a retry for a different GitHub owner, repo, ref, or subdir without clearing files", async () => {
-    const store = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "keep" } });
-    const github = { kind: "github", owner: "acme", repo: "demo", ref: "feature/x", subdir: "apps/web" } as const;
+    const store = await catalog({
+      cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "keep" },
+    });
+    const github = {
+      kind: "github",
+      owner: "acme",
+      repo: "demo",
+      ref: "feature/x",
+      subdir: "apps/web",
+    } as const;
     const mismatches: WorkspaceMeta[] = [
       { ...META, source: { ...github, owner: "other" } },
       { ...META, source: { ...github, repo: "other" } },
@@ -231,7 +270,9 @@ describe("Retry into an unfinished workspace", () => {
     for (const wrong of mismatches) {
       // Each mismatch is checked on its own, against the same untouched workspace.
       // oxlint-disable-next-line no-await-in-loop
-      const error = await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, wrong, store.deps, { into: "cut" }));
+      const error = await rejectionOf(
+        createWorkspaceWithFiles({ "a.txt": "a" }, wrong, store.deps, { into: "cut" }),
+      );
       expect(error).toBeInstanceOf(RetrySourceMismatchError);
       // oxlint-disable-next-line no-await-in-loop
       expect((await store.files("cut"))["stale.txt"]).toBe("keep");
@@ -246,16 +287,23 @@ describe("Retry into an unfinished workspace", () => {
       source: { kind: "share", template: "blank" },
     };
     const store = await catalog({
-      shared: { [WORKSPACE_META_PATH]: serializeMeta({ ...shareMeta, state: INCOMPLETE }), "workspace/a.txt": "keep" },
+      shared: {
+        [WORKSPACE_META_PATH]: serializeMeta({ ...shareMeta, state: INCOMPLETE }),
+        "workspace/a.txt": "keep",
+      },
     });
     expect(
-      await rejectionOf(createWorkspaceWithFiles({ "a.txt": "new" }, shareMeta, store.deps, { into: "shared" })),
+      await rejectionOf(
+        createWorkspaceWithFiles({ "a.txt": "new" }, shareMeta, store.deps, { into: "shared" }),
+      ),
     ).toBeInstanceOf(RetrySourceMismatchError);
     expect((await store.files("shared"))["a.txt"]).toBe("keep");
   });
 
   test("checks cancellation before clearing the project and closes the writer", async () => {
-    const store = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/assets/logo.svg": "<svg/>" } });
+    const store = await catalog({
+      cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/assets/logo.svg": "<svg/>" },
+    });
     const controller = new AbortController();
     store.hooks.afterReadMeta = () => controller.abort();
     const attempt = createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, {
@@ -269,7 +317,9 @@ describe("Retry into an unfinished workspace", () => {
   });
 
   test("checks cancellation after clearing, before writing new files, and closes the writer", async () => {
-    const store = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "keep" } });
+    const store = await catalog({
+      cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/stale.txt": "keep" },
+    });
     const controller = new AbortController();
     store.hooks.beforeRemove = () => controller.abort();
     const attempt = createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps, {
@@ -284,11 +334,15 @@ describe("Retry into an unfinished workspace", () => {
   test("closes the writer when reading the metadata or clearing the project fails", async () => {
     const readStore = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete } });
     readStore.faults.readMeta = new Error("read boom");
-    const readError = await rejectionOf(createWorkspaceWithFiles({ "a.txt": "a" }, META, readStore.deps, { into: "cut" }));
+    const readError = await rejectionOf(
+      createWorkspaceWithFiles({ "a.txt": "a" }, META, readStore.deps, { into: "cut" }),
+    );
     expect(String(readError)).toContain("read boom");
     expect(readStore.isLocked("cut")).toBe(false);
 
-    const removeStore = await catalog({ cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/assets/logo.svg": "<svg/>" } });
+    const removeStore = await catalog({
+      cut: { [WORKSPACE_META_PATH]: incomplete, "workspace/assets/logo.svg": "<svg/>" },
+    });
     removeStore.faults.remove = new Error("remove boom");
     const removeError = await rejectionOf(
       createWorkspaceWithFiles({ "c.txt": "3" }, META, removeStore.deps, { into: "cut" }),
@@ -301,14 +355,26 @@ describe("Retry into an unfinished workspace", () => {
     const source = { kind: "github", owner: "acme", repo: "demo", ref: "main", subdir: "apps/web" } as const;
     const retryMeta: WorkspaceMeta = { ...META, source };
     const nameless = JSON.stringify({ state: INCOMPLETE, created: "2026-04-01T00:00:00.000Z", source });
-    const nullName = JSON.stringify({ name: null, state: INCOMPLETE, created: "2026-04-01T00:00:00.000Z", source });
+    const nullName = JSON.stringify({
+      name: null,
+      state: INCOMPLETE,
+      created: "2026-04-01T00:00:00.000Z",
+      source,
+    });
     expect(parseMeta(nameless)).toMatchObject({ name: "web", state: INCOMPLETE });
     expect(parseMeta(nullName)).toMatchObject({ name: "web", state: INCOMPLETE });
 
-    const store = await catalog({ nameless1: { [WORKSPACE_META_PATH]: nullName, "workspace/stale.txt": "old" } });
-    const id = await createWorkspaceWithFiles({ "index.ts": "export const ok = 1;\n" }, retryMeta, store.deps, {
-      into: "nameless1",
+    const store = await catalog({
+      nameless1: { [WORKSPACE_META_PATH]: nullName, "workspace/stale.txt": "old" },
     });
+    const id = await createWorkspaceWithFiles(
+      { "index.ts": "export const ok = 1;\n" },
+      retryMeta,
+      store.deps,
+      {
+        into: "nameless1",
+      },
+    );
     expect(id).toBe("nameless1");
     const files = await store.files("nameless1");
     expect(files["stale.txt"]).toBeUndefined();
@@ -336,7 +402,9 @@ describe("bulk imports over 1,024 files", () => {
   }, 60_000);
 
   test("Retry clears 1,500 stale files and writes 1,500 new ones", async () => {
-    const stale: Record<string, string> = { [WORKSPACE_META_PATH]: serializeMeta({ ...META, state: INCOMPLETE }) };
+    const stale: Record<string, string> = {
+      [WORKSPACE_META_PATH]: serializeMeta({ ...META, state: INCOMPLETE }),
+    };
     for (let index = 0; index < 1500; index += 1) {
       stale[`workspace/old-${Math.floor(index / 25)}/stale-${index}.ts`] = "old";
     }
@@ -344,7 +412,9 @@ describe("bulk imports over 1,024 files", () => {
     const fresh = numberedFiles(1500, "fresh");
     expect(await createWorkspaceWithFiles(fresh, META, store.deps, { into: "cut" })).toBe("cut");
     const files = await store.files("cut");
-    expect(Object.keys(files).toSorted()).toEqual([WORKSPACE_META_PATH].concat(Object.keys(fresh)).toSorted());
+    expect(Object.keys(files).toSorted()).toEqual(
+      [WORKSPACE_META_PATH].concat(Object.keys(fresh)).toSorted(),
+    );
     expect(metaOf(files)).toEqual(META);
   }, 60_000);
 });

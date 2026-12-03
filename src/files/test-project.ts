@@ -48,7 +48,7 @@ function parentOf(path: string): string {
 }
 
 /** Binds `path` on first use; `reacquire` drops the binding so the next use binds again. */
-export function bindRoot(filesystem: TestFilesystem, path = "/workspace"): ProjectRoot {
+function bindRoot(filesystem: TestFilesystem, path = "/workspace"): ProjectRoot {
   let bound: Promise<RootedFilesystem> | undefined;
   return {
     current: () => (bound ??= filesystem.root(path, { absoluteSymlinks: "reject" })),
@@ -79,9 +79,9 @@ export async function createTestProject(setup: TestProjectSetup = {}): Promise<T
   }
 
   await mkdirp(host, "workspace");
-  for (const directory of setup.directories ?? []) await mkdirp(host, relative(directory));
-  for (const [path, content] of Object.entries(setup.files ?? {})) await writeRaw(path, content);
-  for (const [path, target] of Object.entries(setup.links ?? {})) await addSymlink(path, target);
+  await Promise.all((setup.directories ?? []).map((directory) => mkdirp(host, relative(directory))));
+  await Promise.all(Object.entries(setup.files ?? {}).map(([path, content]) => writeRaw(path, content)));
+  await Promise.all(Object.entries(setup.links ?? {}).map(([path, target]) => addSymlink(path, target)));
 
   const roots: ProjectRoot[] = [];
   return {

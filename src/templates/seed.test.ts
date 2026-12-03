@@ -3,7 +3,13 @@ import { rejectionOf } from "../files/test-project";
 import { catalog } from "../importer/test-catalog";
 import { INCOMPLETE, parseMeta, serializeMeta, WORKSPACE_META_PATH } from "../workspace/metadata";
 import { createWorkspaceMeta } from "../workspace/workspace-meta";
-import { renameWorkspace, retrySeedWorkspace, RetrySourceMismatchError, seedWorkspace, type RenameWorkspaceDeps } from "./seed";
+import {
+  renameWorkspace,
+  retrySeedWorkspace,
+  RetrySourceMismatchError,
+  seedWorkspace,
+  type RenameWorkspaceDeps,
+} from "./seed";
 
 type Store = Awaited<ReturnType<typeof catalog>>;
 
@@ -54,9 +60,9 @@ describe("seedWorkspace (via shared createWorkspaceWithFiles)", () => {
     expect(await rejectionOf(retrySeedWorkspace("part", "vite-react", "my-hono", store.deps))).toBeInstanceOf(
       RetrySourceMismatchError,
     );
-    expect(await rejectionOf(retrySeedWorkspace("part", "unknown-template", "my-hono", store.deps))).toBeInstanceOf(
-      RetrySourceMismatchError,
-    );
+    expect(
+      await rejectionOf(retrySeedWorkspace("part", "unknown-template", "my-hono", store.deps)),
+    ).toBeInstanceOf(RetrySourceMismatchError);
     expect((await store.files("part"))["stale.txt"]).toBe("old");
     expect(store.isLocked("part")).toBe(false);
 
@@ -69,11 +75,18 @@ describe("seedWorkspace (via shared createWorkspaceWithFiles)", () => {
     expect(metaOf(files)?.state).toBeUndefined();
 
     // Retrying a completed workspace refuses.
-    expect(await retrySeedWorkspace("part", "hono", "my-hono", store.deps)).toEqual({ status: "already-ready" });
+    expect(await retrySeedWorkspace("part", "hono", "my-hono", store.deps)).toEqual({
+      status: "already-ready",
+    });
   });
 
   test("seedWorkspace and retrySeedWorkspace preserve defaultName for unnamed blank workspaces", async () => {
-    const partial = createWorkspaceMeta({ name: "workspace", template: "blank", defaultName: true, state: INCOMPLETE });
+    const partial = createWorkspaceMeta({
+      name: "workspace",
+      template: "blank",
+      defaultName: true,
+      state: INCOMPLETE,
+    });
     const store = await catalog({ blank: { [WORKSPACE_META_PATH]: serializeMeta(partial) } });
     const seeded = await seedWorkspace("blank", {}, store.deps);
     expect(seeded.meta.defaultName).toBe(true);

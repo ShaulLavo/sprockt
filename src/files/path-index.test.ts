@@ -6,7 +6,11 @@ import { createProjectFiles, type ProjectWatchCallbacks } from "./project-files"
 import { createTestProject, decorateRoot, rejectionOf } from "./test-project";
 
 /** The project root, with every directory it is asked to list recorded. */
-function recordingListings(root: RootedFilesystem, listed: string[], before?: (path: string) => Promise<void>) {
+function recordingListings(
+  root: RootedFilesystem,
+  listed: string[],
+  before?: (path: string) => Promise<void>,
+) {
   return decorateRoot(root, {
     readdir(path, options) {
       const name = typeof path === "string" ? path : new TextDecoder().decode(path);
@@ -33,7 +37,11 @@ describe("walkFiles over the rooted project", () => {
         "/workspace/node_modules/pkg/index.js": "ignored",
         "/workspace/.git/HEAD": "ref: refs/heads/main",
       },
-      links: { "/workspace/alias": "../outside", "/workspace/abs": "/outside", "/workspace/file-link.ts": "README.md" },
+      links: {
+        "/workspace/alias": "../outside",
+        "/workspace/abs": "/outside",
+        "/workspace/file-link.ts": "README.md",
+      },
     });
     try {
       const listed: string[] = [];
@@ -85,7 +93,11 @@ describe("walkFiles over the rooted project", () => {
       },
     });
     const binding = project.bindProject();
-    const files = createProjectFiles(binding, () => () => {}, createRootedPathCrawler(() => binding.current()));
+    const files = createProjectFiles(
+      binding,
+      () => () => {},
+      createRootedPathCrawler(() => binding.current()),
+    );
     try {
       await project.host.chmod("workspace/write-only.ts", 0o200);
       expect(await files.list()).toEqual([`${deep}/leaf.ts`, "root.ts", "write-only.ts"]);

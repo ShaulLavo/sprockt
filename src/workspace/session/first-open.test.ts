@@ -24,7 +24,13 @@ const PLAN: ImportPlan = {
 async function workspace(extra: Partial<WorkspaceMeta> = {}) {
   const volume = await createTestFilesystem({ storage: "disk" });
   const filesystem = await volume.root("/");
-  const meta = { name: "demo", created: CREATED, lastOpened: CREATED, pendingImport: PLAN, ...extra } as WorkspaceMeta;
+  const meta = {
+    name: "demo",
+    created: CREATED,
+    lastOpened: CREATED,
+    pendingImport: PLAN,
+    ...extra,
+  } as WorkspaceMeta;
   await writeMetaIf(filesystem, meta, undefined);
   return { filesystem, signal: new AbortController().signal, dispose: () => volume.dispose() };
 }
@@ -43,7 +49,11 @@ test("an accepted plan runs once: the next session finds it gone and the rest of
     await runFirstOpenPlan(opened, accepting(seen));
     await runFirstOpenPlan(opened, accepting(seen));
     expect(seen).toEqual([PLAN]);
-    expect(await readMetaFile(opened.filesystem)).toEqual({ name: "demo", created: CREATED, lastOpened: CREATED });
+    expect(await readMetaFile(opened.filesystem)).toEqual({
+      name: "demo",
+      created: CREATED,
+      lastOpened: CREATED,
+    });
   } finally {
     await opened.dispose();
   }
@@ -83,7 +93,9 @@ test("a failed metadata write is reported and leaves the plan", async () => {
         throw new Error("write failed");
       }) as RootedFilesystem["replaceFile"],
     });
-    const error = await rejectionOf(runFirstOpenPlan({ ...opened, filesystem: failing }, async () => "accepted"));
+    const error = await rejectionOf(
+      runFirstOpenPlan({ ...opened, filesystem: failing }, async () => "accepted"),
+    );
     expect(String(error)).toContain("write failed");
     expect((await readMetaFile(opened.filesystem))?.pendingImport).toEqual(PLAN);
   } finally {
