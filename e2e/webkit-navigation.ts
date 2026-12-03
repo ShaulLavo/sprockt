@@ -30,12 +30,20 @@ function exactURL(target: string, baseURL: string): RegExp {
 
 function admitDocumentRequests(page: Page, baseURL: string): void {
   const goto: Goto = page.goto.bind(page);
+  // Route changes run one at a time per page: Playwright 1.64.1 clears its matchers only after the
+  // browser acknowledges an unroute, so a route added meanwhile would not turn interception back on.
+  let routing: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(change: () => Promise<T>): Promise<T> => {
+    const next = routing.then(change);
+    routing = next.catch(() => undefined);
+    return next;
+  };
   page.goto = async (target, options) => {
     if (!/^https?:$/.test(new URL(target, baseURL).protocol)) return goto(target, options);
     const matches = exactURL(target, baseURL);
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- one handler per call, so unroute removes only this call's route
     const resume = (route: Route) => route.fallback();
-    await page.route(matches, resume);
+    await inTurn(() => page.route(matches, resume));
     let failed = false;
     try {
       return await goto(target, options);
@@ -43,9 +51,8 @@ function admitDocumentRequests(page: Page, baseURL: string): void {
       failed = true;
       throw error;
     } finally {
-      const cleanup = page.unroute(matches, resume);
-      if (failed) await cleanup.catch(() => {});
-      else await cleanup;
+      const cleanup = inTurn(() => page.unroute(matches, resume));
+      await (failed ? cleanup.catch(() => undefined) : cleanup);
     }
   };
 }
