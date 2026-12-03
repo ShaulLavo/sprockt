@@ -1,6 +1,6 @@
 // Monorepo workspace patterns from `package.json` `workspaces` and `pnpm-workspace.yaml`, matched
 // against directories with minimatch, plus prefix-guided directory discovery.
-import { Minimatch, unescape } from "minimatch";
+import { Minimatch } from "minimatch";
 import { parse as parseYaml } from "yaml";
 import { joinPath, normalizePath } from "../../lib/fs/path.ts";
 import type { ProjectReader } from "../../lib/fs/types.ts";
@@ -77,11 +77,16 @@ interface WorkspaceMatcher {
 }
 
 /**
- * Whether a pattern names one directory: no unescaped glob syntax in the text as written. Decided
- * before minimatch simplifies it, since `apps/{web,web}` and `apps/[a]` compile to plain paths.
+ * The one directory a pattern names, or `undefined` for a glob. minimatch decides: the pattern is
+ * explicit when it compiles to a single path of plain strings that reads exactly like its text with
+ * backslash escapes removed. Brace groups (`apps/{web,web}`) and classes (`apps/[a]`) fail that even
+ * though minimatch folds them into a plain path; literal parentheses (`apps/docs(site)`) pass.
  */
-function isExplicitPath(body: string): boolean {
-  return !/[*?[\]{}()]/.test(body.replace(/\\./g, ""));
+function explicitPath(body: string, compiled: Minimatch): string | undefined {
+  const [parts, ...rest] = compiled.set;
+  if (!parts || rest.length > 0 || !parts.every((part) => typeof part === "string")) return undefined;
+  const path = parts.join("/");
+  return path === body.replace(/\\(.)/g, "$1") ? path : undefined;
 }
 
 function workspaceMatcher(patterns: readonly string[]): WorkspaceMatcher | undefined {
@@ -97,7 +102,8 @@ function workspaceMatcher(patterns: readonly string[]): WorkspaceMatcher | undef
     if (!compiled) continue;
     if (negated) negatives.push(compiled);
     else positives.push(compiled);
-    if (!negated && isExplicitPath(body)) literals.add(unescape(body));
+    const literal = negated ? undefined : explicitPath(body, compiled);
+    if (literal) literals.add(literal);
   }
   if (positives.length === 0) return undefined;
   const explicit = Array.from(literals);

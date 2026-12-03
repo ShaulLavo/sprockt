@@ -637,6 +637,8 @@ describe("detectProjectInFs", () => {
       "apps/{web,web}/package.json": devPkg("dup-literal"),
       "apps/{web,admin}/package.json": devPkg("pair-literal"),
       "apps/[a]/package.json": devPkg("class-literal"),
+      "apps/docs(site)/package.json": startPkg("docs-site"),
+      "apps/(x)/package.json": startPkg("parens"),
       "apps/{w{eb,x},admin}/package.json": devPkg("nested-literal"),
       "packages/x/y/app/package.json": startPkg("deep"),
       "packages/{x/**,z}/package.json": devPkg("globstar-literal"),
@@ -650,6 +652,8 @@ describe("detectProjectInFs", () => {
       ["apps/*", "!apps/{web,web}"],
       ["apps/\\{web,web\\}"],
       ["apps/{web,web}", "apps/\\{web,admin\\}", "!apps/web"],
+      ["apps/docs(site)", "!apps/*"],
+      ["apps/(x)"],
     ];
     const picks = await Promise.all(
       patternSets.map(async (workspaces) => {
@@ -678,6 +682,8 @@ describe("detectProjectInFs", () => {
     expect(dirsFor(4)).toEqual(["packages/x/y/app"]);
     expect(dirsFor(6)).toEqual(["apps/{web,web}"]);
     expect(dirsFor(7)).toEqual(["apps/{web,admin}"]);
+    expect(dirsFor(8)).toEqual(["apps/docs(site)"]);
+    expect(dirsFor(9)).toEqual(["apps/(x)"]);
   });
 
   test("globstars inside a brace group stay linear on deep paths that almost match", async () => {
