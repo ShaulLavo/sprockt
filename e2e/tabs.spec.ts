@@ -60,6 +60,9 @@ test("a change in either tab shows up in the other one live", async ({ page }) =
 test("when the tab that hosts the files closes, the other tab keeps working", async ({ page }) => {
   const id = await newWorkspace(page);
   await runInTerminal(page, "echo before > before.txt");
+  // "saved" is already showing before the shell runs the command; it only covers the file once
+  // the explorer has it, because the same file event marks the workspace as changed.
+  await expect(page.getByTestId("file-tree")).toContainText("before.txt");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   const second = await openSecondTab(page, id);
 
