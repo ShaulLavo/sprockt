@@ -1,6 +1,6 @@
 {
   "bunWasm": "30c899e1707183feb0b5cd8eecd0af18aea66834",
-  "bashWeb": "0.0.115",
+  "bashWeb": "0.0.116",
   "guests": {
     "bun-browser.wasm": {
       "source": "https://bun-artifacts.shaulavo.dev/62d6d6199ffc0918279c9b7f97512879c68b913f095fe7114c1ffa077dab9307/bun.wasm.gz",
