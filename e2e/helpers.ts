@@ -1,6 +1,6 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { AUTOSAVE_SETTING_KEY } from "../src/editor/autosave";
-import { retryStalledFirstNavigations } from "./webkit-coop-stall";
+import { admitWebKitDocumentRequests } from "./webkit-navigation";
 
 /**
  * Where the workbench stood when a test failed: a test that times out while waiting says
@@ -54,18 +54,12 @@ async function workbenchState(page: Page): Promise<string> {
 
 /**
  * Every spec imports `test` from here. When a test fails, the page's errors are attached to the
- * report, because a boot failure in a worker is otherwise invisible. In WebKit, a page's first
- * navigation that never commits is retried and annotated (`webkit-coop-stall.ts`).
+ * report, because a boot failure in a worker is otherwise invisible. In WebKit, every `goto` gets
+ * the WebKit bug 325840 workaround (`webkit-navigation.ts`).
  */
 export const test = base.extend<{ pageErrors: string[] }>({
-  context: async ({ context, browserName }, use, testInfo) => {
-    if (browserName === "webkit") {
-      retryStalledFirstNavigations(context, (url, attempt) => {
-        const description = `${url} did not commit (attempt ${attempt}); retried`;
-        testInfo.annotations.push({ type: "webkit-coop-stall", description });
-        console.warn(`[webkit] ${testInfo.title}: ${description}`);
-      });
-    }
+  context: async ({ context, baseURL }, use) => {
+    admitWebKitDocumentRequests(context, baseURL);
     await use(context);
   },
   pageErrors: [
