@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { unzipSync } from "fflate";
 import type { FileEntry } from "../fs/types.ts";
 import { textEncoder } from "../bytes.ts";
-import { createZipBlob } from "./zip.ts";
+import { createZipBlob, ZipLimitError } from "./zip.ts";
 
 const file = (path: string, content: string | Uint8Array, mode?: number): FileEntry => ({
   path,
@@ -41,6 +42,26 @@ function centralModes(zip: Uint8Array): Map<string, number> {
   return modes;
 }
 
+/** Files by name, read from the central directory with node:zlib: a reader independent of fflate. */
+function independentUnzip(zip: Uint8Array): Map<string, string> {
+  const archive = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
+  const end = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const files = new Map<string, string>();
+  let offset = archive.readUInt32LE(end + 16);
+  for (let index = 0; index < archive.readUInt16LE(end + 10); index += 1) {
+    const method = archive.readUInt16LE(offset + 10);
+    const compressedSize = archive.readUInt32LE(offset + 20);
+    const nameLength = archive.readUInt16LE(offset + 28);
+    const local = archive.readUInt32LE(offset + 42);
+    const name = archive.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+    const data = archive.subarray(start, start + compressedSize);
+    files.set(name, (method === 8 ? inflateRawSync(data) : data).toString("utf8"));
+    offset += 46 + nameLength + archive.readUInt16LE(offset + 30) + archive.readUInt16LE(offset + 32);
+  }
+  return files;
+}
+
 describe("createZipBlob", () => {
   const entries = [
     file("README.md", "# Hello\n".repeat(50)),
@@ -49,6 +70,8 @@ describe("createZipBlob", () => {
     file("bin/run.sh", "#!/bin/sh\necho run\n", 0o755),
     file("empty.txt", ""),
     file("random.bin", randomBytes(5000)),
+    // Over the size fflate deflates in a worker thread.
+    file("big.txt", "a fairly compressible line of text\n".repeat(10_000)),
   ];
 
   test("round-trips names, bytes and Unix modes", async () => {
@@ -62,6 +85,23 @@ describe("createZipBlob", () => {
     expect(modes.get("bin/run.sh")).toBe(0o755);
     expect(modes.get("README.md")).toBe(0o644);
   });
+
+  test("names that are Object.prototype properties are written like any other", async () => {
+    const names = ["__proto__", "constructor", "toString", "normal.txt", "dir/__proto__"];
+    const zip = await zipBytes(names.map((name) => file(name, `${name} body`.repeat(10))));
+    const unzipped = independentUnzip(zip);
+    expect(Array.from(unzipped.keys())).toEqual(names);
+    for (const name of names) expect(unzipped.get(name)).toBe(`${name} body`.repeat(10));
+  });
+
+  test("holds 65,535 files and refuses 65,536 instead of writing an empty archive", async () => {
+    const empties = Array.from({ length: 65_536 }, (_, index) => file(`f/${index}`, ""));
+    const full = await zipBytes(empties.slice(0, 65_535));
+    expect(new DataView(full.buffer).getUint16(full.byteLength - 12, true)).toBe(65_535);
+    const error = await createZipBlob(empties).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ZipLimitError);
+    expect((error as Error).message).toContain("at most 65,535 files");
+  }, 60_000); // Hang cap only.
 
   test("an empty ZIP is valid", async () => {
     const zip = await zipBytes([]);
