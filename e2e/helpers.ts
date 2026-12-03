@@ -133,6 +133,9 @@ export async function writeFile(page: Page, path: string, text: string): Promise
 export async function runInTerminal(page: Page, command: string): Promise<void> {
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
   await page.locator(".wb-terminal-stage").click();
+  // A click before the view attaches only queues focus for when it does, and keys typed before
+  // then are lost.
+  await expect(page.locator(".wb-terminal-stage textarea:focus")).toHaveCount(1);
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
