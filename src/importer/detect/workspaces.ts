@@ -46,6 +46,8 @@ const MATCH_OPTIONS = {
   platform: "linux",
   // The hand-written expander stopped at 256 alternatives; an imported repository chooses these.
   braceExpandMax: 256,
+  // A brace group is a pattern, not a path: `apps/{web,admin}` never names a directory called that.
+  magicalBraces: true,
   nocomment: true,
   nonegate: true,
 } as const;
@@ -68,14 +70,16 @@ function matchesPattern(dir: string, pattern: Minimatch): boolean {
   return pattern.match(dir) || pattern.match(`${dir}/`);
 }
 
-interface CompiledWorkspacePatterns {
-  /** Explicit paths, which exclusions do not remove. */
-  readonly literals: ReadonlySet<string>;
-  readonly positives: readonly Minimatch[];
-  readonly negatives: readonly Minimatch[];
+/** The one answer both the path list and the filesystem walk use, so they cannot disagree. */
+interface WorkspaceMatcher {
+  /** Whether `dir` is a workspace package directory. */
+  readonly matches: (dir: string) => boolean;
+  /** Whether `dir` is a workspace or could lead to one, so a walk should open it. */
+  readonly mayLeadTo: (dir: string) => boolean;
 }
 
-function compileWorkspacePatterns(patterns: readonly string[]): CompiledWorkspacePatterns {
+function workspaceMatcher(patterns: readonly string[]): WorkspaceMatcher | undefined {
+  /** Explicit paths, which exclusions do not remove. */
   const literals = new Set<string>();
   const positives: Minimatch[] = [];
   const negatives: Minimatch[] = [];
@@ -89,14 +93,16 @@ function compileWorkspacePatterns(patterns: readonly string[]): CompiledWorkspac
     else positives.push(compiled);
     if (!negated && !compiled.hasMagic()) literals.add(unescape(body));
   }
-  return { literals, positives, negatives };
-}
-
-function matchesCompiled(dir: string, compiled: CompiledWorkspacePatterns): boolean {
-  if (dir === "") return false;
-  if (compiled.literals.has(dir)) return true;
-  if (!compiled.positives.some((pattern) => matchesPattern(dir, pattern))) return false;
-  return !compiled.negatives.some((pattern) => matchesPattern(dir, pattern));
+  if (positives.length === 0) return undefined;
+  return {
+    matches(dir) {
+      if (dir === "" || isIgnoredPath(dir)) return false;
+      if (literals.has(dir)) return true;
+      if (!positives.some((pattern) => matchesPattern(dir, pattern))) return false;
+      return !negatives.some((pattern) => matchesPattern(dir, pattern));
+    },
+    mayLeadTo: (dir) => positives.some((pattern) => matchesPattern(dir, pattern) || pattern.match(dir, true)),
+  };
 }
 
 function isIgnoredPath(dir: string): boolean {
@@ -105,47 +111,39 @@ function isIgnoredPath(dir: string): boolean {
 
 /** Finds relative directories containing a `package.json` that match workspace patterns. */
 export function matchWorkspaceDirs(paths: Iterable<string>, patterns: readonly string[]): string[] {
-  if (patterns.length === 0) return [];
-  const compiled = compileWorkspacePatterns(patterns);
-  if (compiled.positives.length === 0) return [];
+  const matcher = workspaceMatcher(patterns);
+  if (!matcher) return [];
   const dirs = new Set<string>();
   for (const rawPath of paths) {
     const path = normalizePath(rawPath);
     if (!path || !path.endsWith("/package.json")) continue;
     const dir = path.slice(0, -"/package.json".length);
-    if (!dir || isIgnoredPath(dir)) continue;
-    if (matchesCompiled(dir, compiled)) dirs.add(dir);
+    if (matcher.matches(dir)) dirs.add(dir);
   }
   return Array.from(dirs).sort();
 }
 
-/** Walks only directories reachable by positive workspace patterns (honoring explicit paths at any depth). */
+/** Walks only directories the workspace patterns can reach and returns those `matchWorkspaceDirs` would. */
 export async function findWorkspaceDirsInFs(
   fs: ProjectReader,
   root: string,
   patterns: readonly string[],
 ): Promise<string[]> {
-  if (patterns.length === 0) return [];
-  const compiled = compileWorkspacePatterns(patterns);
-  if (compiled.positives.length === 0) return [];
+  const matcher = workspaceMatcher(patterns);
+  if (!matcher) return [];
   const found = new Set<string>();
-  const worthVisiting = (child: readonly string[]) => {
-    const dir = child.join("/");
-    return compiled.positives.some((pattern) => matchesPattern(dir, pattern) || pattern.match(dir, true));
-  };
 
-  async function walk(segments: readonly string[]): Promise<void> {
-    const relDir = segments.join("/");
+  const walk = async (relDir: string): Promise<void> => {
     const entries = await fs.readdir(joinPath(root, relDir));
     const hasPkg = entries.some((entry) => entry.kind === "file" && entry.name === "package.json");
-    if (hasPkg && matchesCompiled(relDir, compiled)) found.add(relDir);
+    if (hasPkg && matcher.matches(relDir)) found.add(relDir);
     const nextDirs = entries
       .filter((entry) => entry.kind === "directory" && !IGNORED_DIRS.has(entry.name))
-      .map((entry) => segments.concat(entry.name))
-      .filter(worthVisiting);
-    await Promise.all(nextDirs.map((child) => walk(child)));
-  }
+      .map((entry) => (relDir ? `${relDir}/${entry.name}` : entry.name))
+      .filter((dir) => matcher.mayLeadTo(dir));
+    await Promise.all(nextDirs.map((dir) => walk(dir)));
+  };
 
-  await walk([]);
+  await walk("");
   return Array.from(found).sort();
 }

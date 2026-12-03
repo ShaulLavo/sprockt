@@ -1,4 +1,4 @@
-import { deflate, deflateSync, Zip, ZipPassThrough } from "fflate";
+import { type AsyncTerminable, deflate, type FlateError, deflateSync, Zip, ZipPassThrough } from "fflate";
 import { isPortablePath } from "../fs/path.ts";
 import { DEFAULT_FILE_MODE, type FileEntry } from "../fs/types.ts";
 
@@ -6,6 +6,8 @@ import { DEFAULT_FILE_MODE, type FileEntry } from "../fs/types.ts";
 const MIN_DEFLATE_BYTES = 64;
 /** fflate's own `zip()` cut-off: smaller files deflate in place, larger ones in a worker. */
 const WORKER_DEFLATE_BYTES = 160_000;
+/** Workers deflating at once; each one is a fresh thread with its own copy of the bytes. */
+const MAX_WORKERS = Math.max(2, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 8));
 const DEFLATE_LEVEL = 6;
 /** "Made by" Unix, so unzip tools honour the permission bits in the external attributes. */
 const MADE_BY_UNIX = 3;
@@ -15,19 +17,23 @@ const MAX_UINT32 = 0xffffffff;
 
 export class ZipLimitError extends Error {}
 
-/** A file deflated in one piece; `push` it once with `final` set. */
+/**
+ * A file deflated in one piece, from bytes a worker already deflated or in place. `push` it once
+ * with `final` set; it always finishes synchronously. fflate's `Zip` releases entries queued
+ * behind an unfinished one recursively, so a single worker-backed entry ahead of tens of
+ * thousands of files would overflow the stack when it finished.
+ */
 class DeflatedFile extends ZipPassThrough {
-  constructor(filename: string) {
+  constructor(
+    filename: string,
+    private readonly deflated: Uint8Array<ArrayBuffer> | undefined,
+  ) {
     super(filename);
     this.compression = 8;
   }
 
   protected override process(chunk: Uint8Array<ArrayBuffer>, final: boolean): void {
-    if (chunk.byteLength < WORKER_DEFLATE_BYTES) {
-      this.ondata(null, deflateSync(chunk, { level: DEFLATE_LEVEL }), final);
-      return;
-    }
-    deflate(chunk, { level: DEFLATE_LEVEL }, (error, data) => this.ondata(error, data, final));
+    this.ondata(null, this.deflated ?? deflateSync(chunk, { level: DEFLATE_LEVEL }), final);
   }
 }
 
@@ -40,7 +46,8 @@ class DeflatedFile extends ZipPassThrough {
 export async function createZipBlob(entries: Iterable<FileEntry>, mtime = new Date()): Promise<Blob> {
   const files = Array.from(entries);
   checkEntries(files);
-  const parts = await zipParts(files, mtime);
+  const deflated = await deflateLargeFiles(files);
+  const parts = zipParts(files, deflated, mtime);
   const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
   if (total > MAX_UINT32) throw new ZipLimitError("A ZIP export can be at most 4 GiB.");
   return new Blob(parts as Uint8Array<ArrayBuffer>[], { type: "application/zip" });
@@ -58,27 +65,76 @@ function checkEntries(files: readonly FileEntry[]): void {
   }
 }
 
-function zipParts(files: readonly FileEntry[], mtime: Date): Promise<Uint8Array[]> {
+/**
+ * Deflates the large files in a few workers at a time. The first failure stops
+ * every worker still running and rejects.
+ */
+function deflateLargeFiles(files: readonly FileEntry[]): Promise<Map<FileEntry, Uint8Array<ArrayBuffer>>> {
+  const large = files.filter((file) => file.bytes.byteLength >= WORKER_DEFLATE_BYTES);
+  const deflated = new Map<FileEntry, Uint8Array<ArrayBuffer>>();
+  const running = new Set<AsyncTerminable>();
+  let next = 0;
   return new Promise((resolve, reject) => {
-    const parts: Uint8Array[] = [];
-    const zip = new Zip((error, chunk, final) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      parts.push(chunk);
-      if (final) resolve(parts);
-    });
-    for (const file of files) addFile(zip, file, mtime);
-    zip.end();
+    const fail = (error: FlateError): void => {
+      for (const terminate of running) terminate();
+      running.clear();
+      next = large.length;
+      reject(error);
+    };
+    const startNext = (): void => {
+      const file = large[next++];
+      if (!file) return;
+      const task = deflate(file.bytes, { level: DEFLATE_LEVEL }, (error, data) => {
+        if (!running.delete(task)) return;
+        if (error) {
+          fail(error);
+          return;
+        }
+        deflated.set(file, data);
+        if (running.size === 0 && next >= large.length) resolve(deflated);
+        startNext();
+      });
+      running.add(task);
+    };
+    if (large.length === 0) resolve(deflated);
+    for (let i = 0; i < MAX_WORKERS; i++) startNext();
   });
 }
 
-function addFile(zip: Zip, entry: FileEntry, mtime: Date): void {
+/** Every entry finishes synchronously, so the archive is complete when this returns. */
+function zipParts(
+  files: readonly FileEntry[],
+  deflated: ReadonlyMap<FileEntry, Uint8Array<ArrayBuffer>>,
+  mtime: Date,
+): Uint8Array[] {
+  const parts: Uint8Array[] = [];
+  let failure: Error | null = null;
+  let done = false;
+  const zip = new Zip((error, chunk, final) => {
+    if (error) {
+      failure ??= error;
+      return;
+    }
+    parts.push(chunk);
+    done ||= final;
+  });
+  for (const file of files) addFile(zip, file, deflated.get(file), mtime);
+  zip.end();
+  if (failure) throw failure;
+  if (!done) throw new Error("The ZIP writer did not finish.");
+  return parts;
+}
+
+function addFile(
+  zip: Zip,
+  entry: FileEntry,
+  deflated: Uint8Array<ArrayBuffer> | undefined,
+  mtime: Date,
+): void {
   const file =
     entry.bytes.byteLength < MIN_DEFLATE_BYTES
       ? new ZipPassThrough(entry.path)
-      : new DeflatedFile(entry.path);
+      : new DeflatedFile(entry.path, deflated);
   file.mtime = mtime;
   file.os = MADE_BY_UNIX;
   file.attrs = ((0o100000 | ((entry.mode ?? DEFAULT_FILE_MODE) & 0o7777)) << 16) >>> 0;

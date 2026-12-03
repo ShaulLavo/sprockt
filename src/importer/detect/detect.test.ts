@@ -607,6 +607,24 @@ describe("detectProjectInFs", () => {
     expect(fromFs.targets.map((t) => t.dir)).toEqual(expected);
   });
 
+  test("a brace group expands, so a directory literally named with braces is not a workspace", async () => {
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "mono", workspaces: ["apps/{web,admin}", "tools/[cli]"] }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { start: "node server.js" } }),
+      "apps/admin/package.json": JSON.stringify({ name: "admin", scripts: { start: "node server.js" } }),
+      "apps/{web,admin}/package.json": JSON.stringify({ name: "literal", scripts: { dev: "vite" } }),
+      "tools/c/package.json": JSON.stringify({ name: "c", scripts: { start: "node cli.js" } }),
+      "tools/[cli]/package.json": JSON.stringify({ name: "bracket", scripts: { start: "node cli.js" } }),
+    };
+    const fromPaths = detectProjectTargets({ paths: Object.keys(files), read: (path) => files[path] });
+    const fromFs = await detectProjectTargetsInFs(await memoryFs(files));
+    const dirs = (result: typeof fromPaths) => Array.from(new Set(result.targets.map((t) => t.dir)));
+    expect(dirs(fromPaths)).toEqual(["apps/admin", "apps/web", "tools/c"]);
+    expect(dirs(fromFs)).toEqual(dirs(fromPaths));
+    expect(fromFs.defaultTargetId).toBe(fromPaths.defaultTargetId);
+    expect(fromPaths.defaultTargetId).not.toContain("{");
+  });
+
   test("globstars inside a brace group stay linear on deep paths that almost match", async () => {
     const segs = Array.from({ length: 36 }, () => "a").join("/");
     const matched = `packages/${segs}/app`;

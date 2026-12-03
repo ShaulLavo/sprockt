@@ -446,6 +446,30 @@ test("the ZIP download holds the project's files, leaves node_modules out, and r
   await expect(page.getByTestId("tree-notice")).toContainText("odd\\name.txt");
 });
 
+test("the ZIP download finishes when a worker-deflated file comes before 15,000 small files", async ({
+  page,
+}, testInfo) => {
+  await newWorkspace(page);
+  await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace !== undefined)).toBe(true);
+  await page.evaluate(async (big) => {
+    const files: Record<string, string> = { "big.txt": big };
+    for (let index = 0; index < 15_000; index += 1)
+      files[`many/${index}.txt`] = `small file ${index}, long enough to deflate\n`;
+    await globalThis.sprockt!.workspace!.files.writeMany(files);
+  }, BIG_TEXT);
+  await expect(row(page, "many")).toBeVisible();
+
+  const downloading = page.waitForEvent("download");
+  await page.getByTestId("download-zip").click();
+  const target = testInfo.outputPath("many.zip");
+  await (await downloading).saveAs(target);
+
+  const files = unzip(readFileSync(target));
+  expect(files.size).toBe(15_001);
+  expect(files.get("big.txt")).toBe(BIG_TEXT);
+  expect(files.get("many/14999.txt")).toBe("small file 14999, long enough to deflate\n");
+});
+
 test("what the terminal does to files shows up in the tree, in open folders too, and survives a reload", async ({
   page,
 }) => {

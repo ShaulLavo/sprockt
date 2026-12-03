@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import * as fflate from "fflate";
 import { unzipSync } from "fflate";
 import type { FileEntry } from "../fs/types.ts";
 import { textEncoder } from "../bytes.ts";
@@ -102,6 +103,42 @@ describe("createZipBlob", () => {
     expect(error).toBeInstanceOf(ZipLimitError);
     expect((error as Error).message).toContain("at most 65,535 files");
   }, 60_000); // Hang cap only.
+
+  test("a worker-deflated file ahead of 65,000 small files", async () => {
+    const bigText = "a line that a worker deflates\n".repeat(10_000);
+    const big = file("big.txt", bigText);
+    const smalls: FileEntry[] = Array.from({ length: 65_000 }, (_, index) =>
+      file(`s/${index}.txt`, `small file ${index}, long enough to be deflated\n`),
+    );
+    const unzipped = unzipSync(await zipBytes([big].concat(smalls)));
+    expect(Object.keys(unzipped)).toHaveLength(65_001);
+    expect(new TextDecoder().decode(unzipped["big.txt"])).toBe(bigText);
+    expect(new TextDecoder().decode(unzipped["s/64999.txt"])).toContain("small file 64999");
+  }, 60_000); // Hang cap only.
+
+  test("a worker failure stops the other workers and rejects the export", async () => {
+    const terminated: number[] = [];
+    let calls = 0;
+    const crashed = Object.assign(new Error("worker crashed"), { code: 0 });
+    const deflate = spyOn(fflate, "deflate").mockImplementation(((
+      _data: Uint8Array,
+      _options: fflate.AsyncDeflateOptions,
+      callback: fflate.FlateCallback,
+    ): fflate.AsyncTerminable => {
+      const id = calls++;
+      if (id === 1) queueMicrotask(() => callback(crashed, new Uint8Array()));
+      return () => {
+        terminated.push(id);
+      };
+    }) as typeof fflate.deflate);
+    try {
+      const large = ["a.bin", "b.bin"].map((path) => file(path, new Uint8Array(200_000)));
+      await expect(createZipBlob(large)).rejects.toThrow("worker crashed");
+      expect(terminated).toEqual([0]);
+    } finally {
+      deflate.mockRestore();
+    }
+  });
 
   test("an empty ZIP is valid", async () => {
     const zip = await zipBytes([]);
