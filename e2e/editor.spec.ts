@@ -92,7 +92,7 @@ test("quick open finds a file by a fuzzy name and opens it", async ({ page }) =>
   });
 
   await press(page, "Mod+p");
-  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette-input")).toBeFocused();
   await page.keyboard.type("cntbtn");
   await expect(page.locator('[data-testid^="wb-palette-item-file:"]').first()).toHaveAttribute(
     "data-testid",
@@ -113,6 +113,7 @@ test("quick open finds a file by a fuzzy name and opens it", async ({ page }) =>
     "data-testid",
     "wb-palette-item-file:src/components/CounterButton.tsx",
   );
+  await expect(page.getByTestId("wb-command-palette-input")).toBeFocused();
   await page.keyboard.type("main.ts:2:5");
   await expect(page.locator('[data-testid^="wb-palette-item-file:"]').first()).toHaveAttribute(
     "data-testid",
