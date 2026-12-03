@@ -176,7 +176,7 @@ function smokeSteps(driver: WebDriver, baseUrl: string) {
       name: "a new workspace boots, cross-origin isolated",
       run: async () => {
         await driver.click('[data-testid="new-workspace"]');
-        await driver.until(`/\\/w\\/[a-z0-9]+$/.test(location.pathname)`, "the workspace URL");
+        await driver.until(`/\\/w\\/[a-z0-9-]+$/.test(location.pathname)`, "the workspace URL");
         await driver.until(`${textOf("terminal-state")} === "ready"`, "the shell");
         if (!(await driver.script<boolean>("return crossOriginIsolated;")))
           throw new Error("the page is not cross-origin isolated");
