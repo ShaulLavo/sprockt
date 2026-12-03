@@ -26,6 +26,10 @@ interface FakeSessionDriver {
   emitOutput(text: string): void;
   emitBytes(bytes: Uint8Array): void;
   emitState(state: "starting" | "ready" | "running" | "exited" | "failed", detail?: string): void;
+  /** Exits the shell the way bash-web does: the `exited` state first, then `done` with the status. */
+  exit(code: number): void;
+  /** Ends the shell without a status: `exited`, then `done` rejects. */
+  exitWithoutStatus(error: Error): void;
 }
 
 function createFakeSessionHarness() {
@@ -33,11 +37,13 @@ function createFakeSessionHarness() {
 
   function createSession(options: SessionOptions): Promise<ManagedBrowserSession> {
     const boot = Promise.withResolvers<ManagedBrowserSession>();
+    const done = Promise.withResolvers<{ readonly code: number }>();
     const inputs: string[] = [];
     let disposed = false;
     const session: ManagedBrowserSession = {
       lastExit: 0,
       running: false,
+      done: done.promise,
       submit: async () => {},
       input(data) {
         inputs.push(typeof data === "string" ? data : decoder.decode(data));
@@ -64,6 +70,14 @@ function createFakeSessionHarness() {
       emitOutput: (text: string) => options.onOutput?.(encoder.encode(text)),
       emitBytes: (bytes: Uint8Array) => options.onOutput?.(bytes),
       emitState: (state, detail) => options.onState?.(state, detail),
+      exit(code) {
+        options.onState?.("exited");
+        done.resolve({ code });
+      },
+      exitWithoutStatus(error) {
+        options.onState?.("exited");
+        done.reject(error);
+      },
     };
     drivers.push(driver);
     return boot.promise;
@@ -71,6 +85,9 @@ function createFakeSessionHarness() {
 
   return { drivers, createSession };
 }
+
+/** Lets every queued promise reaction run. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function eventDataText(event: TerminalStreamEvent): string {
   if (event.type !== "replay" && event.type !== "output") return "";
@@ -282,7 +299,7 @@ describe("createTerminalStore", () => {
     harness.drivers[1]!.resolveBoot();
     await store.waitForProcess(exitedId);
     harness.drivers[1]!.emitOutput(`\x1b]0;${hugeOscPayload}\x07HELLO`);
-    harness.drivers[1]!.emitState("exited");
+    harness.drivers[1]!.exit(0);
 
     const exitedEvents: TerminalStreamEvent[] = [];
     const exitedAbort = new AbortController();
@@ -380,7 +397,48 @@ describe("createTerminalStore", () => {
     expect(after.slice(2)).toEqual([{ type: "output", data: encoder.encode("next") }]);
   });
 
-  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
+  test("reports the shell's real exit status to live, waiting and late views", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const attach = async (id: string): Promise<TerminalStreamEvent[]> => {
+      const events: TerminalStreamEvent[] = [];
+      await store.attachView(id, {
+        initialSize: { cols: 80, rows: 24 },
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
+      });
+      return events;
+    };
+
+    const id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+    const live = await attach(id);
+    harness.drivers[0]!.emitOutput("bye");
+    harness.drivers[0]!.exit(3);
+    const lateDuringExit = attach(id);
+    await settle();
+    expect(live.at(-1)).toEqual({ type: "exit", exitCode: 3 });
+    expect(live.filter((event) => event.type === "exit")).toHaveLength(1);
+    expect((await lateDuringExit).at(-1)).toEqual({ type: "exit", exitCode: 3 });
+    expect((await attach(id)).at(-1)).toEqual({ type: "exit", exitCode: 3 });
+
+    // A shell that ends without a status still reports its exit, with no code.
+    const lost = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(lost);
+    const lostView = await attach(lost);
+    harness.drivers[1]!.exitWithoutStatus(new Error("worker lost"));
+    await settle();
+    expect(lostView.at(-1)).toEqual({ type: "exit", exitCode: null });
+    expect((await attach(lost)).at(-1)).toEqual({ type: "exit", exitCode: null });
+  });
+
+  test("holds split UTF-8 across attach and preserves CSI after oversized OSC", async () => {
     const harness = createFakeSessionHarness();
     const store = createTerminalStore({
       runtime: FAKE_RUNTIME,
@@ -411,20 +469,7 @@ describe("createTerminalStore", () => {
       { type: "output", data: encoder.encode("!") },
     ]);
 
-    // Exited session emits null exitCode (bash-web does not report shell exit status on exited).
-    harness.drivers[0]!.emitState("exited");
-    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: null });
     utf8Abort.abort();
-
-    const reattachEvents: TerminalStreamEvent[] = [];
-    const reattachAbort = new AbortController();
-    await store.attachView(utf8Id, {
-      initialSize: { cols: 80, rows: 24 },
-      signal: reattachAbort.signal,
-      onEvent: (event) => reattachEvents.push(event),
-    });
-    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: null });
-    reattachAbort.abort();
 
     // Oversized OSC cancelled by ESC [ ? 2004 h HELLO delivers the CSI + HELLO intact.
     const oscId = store.create();

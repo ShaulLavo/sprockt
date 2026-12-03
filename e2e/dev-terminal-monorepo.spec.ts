@@ -173,6 +173,13 @@ test("git and rg run cleanly inside Sprockt terminals", async ({ page }) => {
   await expect.poll(() => terminalText(page), { timeout: 20_000 }).toContain("notes.txt");
 });
 
+test("an exited shell reports its real exit status", async ({ page }) => {
+  await newWorkspace(page);
+  await runInTerminal(page, "exit 3");
+  await expect(page.getByTestId("terminal-state")).toHaveText("exited", { timeout: 15_000 });
+  await expect.poll(() => terminalText(page), { timeout: 15_000 }).toContain("Process exited (3)");
+});
+
 test("dev terminal survives interactive cd and shell exit across restarts", async ({ page }) => {
   await newWorkspace(page);
   await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace !== undefined)).toBe(true);

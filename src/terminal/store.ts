@@ -52,6 +52,8 @@ type TerminalProcessWaitResult =
 export interface ManagedBrowserSession {
   readonly lastExit: number;
   readonly running: boolean;
+  /** Settles once the shell has exited and its output is drained, with the shell's exit status. */
+  readonly done: Promise<{ readonly code: number }>;
   submit(command: string): Promise<void>;
   input(data: string | Uint8Array): void;
   interrupt(): void;
@@ -133,6 +135,8 @@ interface SessionEntry {
   toldSize: TerminalSize;
   closed: boolean;
   failureMessage?: string;
+  /** The shell's exit status once it has exited; null when the shell ended without one. */
+  exitCode?: Promise<number | null>;
   browserSession?: ManagedBrowserSession;
   process?: TerminalProcess;
   viewBinding?: TerminalViewBinding;
@@ -191,6 +195,16 @@ function buildHandle(entry: SessionEntry, process: TerminalProcess): TerminalHan
     paste: (text) => entry.viewBinding?.paste(text),
     dispose: () => process.dispose(),
   };
+}
+
+/** The status bash-web reports after the `exited` state, once the shell's output is drained. */
+function shellExitCode(boot: Promise<ManagedBrowserSession>): Promise<number | null> {
+  return boot
+    .then((session) => session.done)
+    .then(
+      (result) => result.code,
+      () => null,
+    );
 }
 
 function emitReplaySnapshot(ring: TerminalReplayRing, onEvent: (event: TerminalStreamEvent) => void): void {
@@ -295,6 +309,14 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
   }
 
+  function reportExit(entry: SessionEntry, exitCode: number | null): void {
+    if (entry.closed) return;
+    for (const view of Array.from(entry.views)) {
+      view.awaitingSequenceGround = false;
+      view.onEvent({ type: "exit", exitCode });
+    }
+  }
+
   function handleSessionState(entry: SessionEntry, nextState: SessionState, detail?: string): void {
     if (entry.closed) return;
     if (nextState === "failed") {
@@ -313,10 +335,8 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       entry.process = undefined;
       updateEntryState(entry, "exited");
       resolveWaiters(entry.id, { ok: false, reason: "exited" });
-      for (const view of Array.from(entry.views)) {
-        view.awaitingSequenceGround = false;
-        view.onEvent({ type: "exit", exitCode: null });
-      }
+      entry.exitCode = shellExitCode(entry.boot);
+      void entry.exitCode.then((exitCode) => reportExit(entry, exitCode));
       return;
     }
     updateEntryState(entry, nextState);
@@ -457,8 +477,10 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       return NOOP_ATTACHMENT;
     }
     if (entry.state === "exited" || !entry.process) {
+      const exitCode = (await entry.exitCode) ?? null;
+      if (entry.closed || attachOptions.signal.aborted) return NOOP_ATTACHMENT;
       emitReplaySnapshot(entry.replayRing, onEvent);
-      onEvent({ type: "exit", exitCode: null });
+      onEvent({ type: "exit", exitCode });
       return NOOP_ATTACHMENT;
     }
 

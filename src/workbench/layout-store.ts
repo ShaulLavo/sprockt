@@ -13,7 +13,6 @@ import {
   applyGlobalPaneGeometry,
   GLOBAL_LAYOUT_KEY,
   isPhonePane,
-  layoutStorageKey,
   parseLayout,
   serializeLayout,
   toGlobalPaneGeometry,
@@ -35,18 +34,9 @@ export interface LayoutStore extends LayoutAdapter {
   setActivePane(pane: PhonePane): void;
 }
 
-function load(workspaceId: string): PaneLayout {
+function load(): PaneLayout {
   try {
-    const globalSaved = localStorage.getItem(GLOBAL_LAYOUT_KEY);
-    if (globalSaved !== null) return parseLayout(globalSaved);
-    const key = layoutStorageKey(workspaceId);
-    const legacy = localStorage.getItem(key);
-    const layout = parseLayout(legacy);
-    if (legacy !== null) {
-      save(layout);
-      if (localStorage.getItem(GLOBAL_LAYOUT_KEY) !== null) localStorage.removeItem(key);
-    }
-    return layout;
+    return parseLayout(localStorage.getItem(GLOBAL_LAYOUT_KEY));
   } catch {
     return parseLayout(null);
   }
@@ -60,8 +50,8 @@ function save(layout: PaneLayout): void {
   }
 }
 
-export function createLayoutStore(workspaceId: string): LayoutStore {
-  const layout = createSubscribable<PaneLayout>(load(workspaceId));
+export function createLayoutStore(): LayoutStore {
+  const layout = createSubscribable<PaneLayout>(load());
   const geometry = createDerivedSubscribable<PaneLayout, GlobalPaneGeometry>(layout, toGlobalPaneGeometry);
   const terminalState = createDerivedSubscribable<PaneLayout, TerminalState>(
     layout,

@@ -1,9 +1,5 @@
 // Preview URL path constants and normalization.
 
-/** Legacy mounted preview prefix, retained for one release so `retire.ts` can unregister stale workers. */
-export const PREVIEW_PREFIX = "/__preview";
-export const SERVICE_WORKER_PATH = "/preview-sw.js";
-
 /**
  * The page on the IDE's origin that shows an isolated preview in a tab of its own
  * (frame-page.ts), and its one script. A tab opened on a preview origin itself is refused: it

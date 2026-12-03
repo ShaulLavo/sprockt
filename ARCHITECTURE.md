@@ -40,7 +40,7 @@ src/
   terminal/           Ghostty + bash-web session
     pane/             TerminalPanel
   preview/            PreviewTransport seam; isolated preview transport, workspace preview identity,
-                      new-tab wrapper page, and one-release retirement of legacy /__preview/ workers
+                      new-tab wrapper page
     pane/             PreviewPane and its toolbar
   templates/          (slice 1) starter catalog and file sets
   importer/           (slice 4) GitHub import, install and dev-script detection, share links
@@ -253,9 +253,7 @@ public domain such as `VITE_SPROCKT_PREVIEW_DOMAIN=sprockt.dev`.
 - `isolated` (`preview/isolated.ts`, on bun-wasm's `RootPreviews` from
   `bun-wasm/preview-origins`): each server gets an origin of its own,
   `<scheme>://<id>-<port>-pv.<domain>`, separating previewed code from the IDE's storage, cookies,
-  and service workers, and from other workspaces. Every build also ships a one-release transition
-  cleanup (`preview/retire.ts` + `preview/sw-off.ts` at `/preview-sw.js`) to unregister any legacy
-  `/__preview/` service worker left by earlier builds.
+  and service workers, and from other workspaces.
 
 `tabUrl` exists because an isolated preview opened directly in a tab cannot reach the IDE in
 every browser and has to go through a page on our origin.
@@ -337,8 +335,8 @@ What an isolated preview does not do (bun-wasm's limits, and ours on top):
 - **Vite plugin** (`preview/vite-plugin.ts`): `isolatedPreviewHosts()` is registered first in
   `vite.config.ts` (before `crossOriginIsolation()` and `githubProxy()`) so `*.localhost`
   subdomains route exclusively to `worker/preview.ts` (`handlePreviewHostRequest`) backed by
-  `node_modules/bun-wasm/dist/package/preview-origin`. `previewScripts()` serves `/preview-frame`,
-  `/preview-frame.js`, and `/preview-sw.js` in `vite dev`, emits them in `generateBundle`, and
+  `node_modules/bun-wasm/dist/package/preview-origin`. `previewScripts()` serves `/preview-frame` and
+  `/preview-frame.js` in `vite dev`, emits them in `generateBundle` for isolated builds, and
   rewrites `/preview-frame` to `/preview-frame.html` in `vite preview`. Vite's default localhost
   CORS allowlist is disabled (`cors: false`) so preview origins never gain CORS access to IDE
   responses.

@@ -28,11 +28,6 @@ describe("parseLayout", () => {
     expect(parseLayout(serializeLayout(hidden))).toEqual(hidden);
   });
 
-  test("migrates legacy terminalOpen: false to hidden", () => {
-    expect(parseLayout('{"terminalOpen":false}').terminalState).toBe("hidden");
-    expect(parseLayout('{"terminalOpen":true}').terminalState).toBe("open");
-  });
-
   test("falls back to the default for missing, malformed or hostile input", () => {
     expect(parseLayout(null)).toEqual(DEFAULT_LAYOUT);
     expect(parseLayout("{not json")).toEqual(DEFAULT_LAYOUT);
