@@ -57,7 +57,7 @@ describe("detectProject", () => {
     expect(result.install).toEqual({ command: "bun", args: ["install"] });
   });
 
-  test("pnpm-workspace.yaml names pnpm without a lockfile; a lockfile Bun cannot install from names nothing", () => {
+  test("pnpm-workspace.yaml names pnpm only without a lockfile; a lockfile Bun cannot install from names nothing", () => {
     const pnpm = detect({ "package.json": pkg({ dev: "vite" }), "pnpm-workspace.yaml": "packages: []\n" });
     expect(pnpm.packageManager).toBe("pnpm");
     const deno = detect({ "package.json": pkg({ dev: "vite" }), "deno.lock": "{}" });
@@ -65,6 +65,22 @@ describe("detectProject", () => {
     expect(deno.lockfile).toBeUndefined();
     const both = detect({ "package.json": pkg({ dev: "vite" }), "deno.lock": "{}", "yarn.lock": "" });
     expect(both.packageManager).toBe("yarn");
+    for (const [lockfile, manager] of [
+      ["yarn.lock", "yarn"],
+      ["package-lock.json", "npm"],
+      ["bun.lock", "bun"],
+    ] as const) {
+      const withWorkspace = detect({
+        "package.json": pkg({ dev: "vite" }),
+        "pnpm-workspace.yaml": "packages: []\n",
+        [lockfile]: "",
+      });
+      expect([lockfile, withWorkspace.packageManager, withWorkspace.lockfile]).toEqual([
+        lockfile,
+        manager,
+        lockfile,
+      ]);
+    }
   });
 
   test.each([
@@ -568,6 +584,44 @@ describe("detectProjectInFs", () => {
     const fromFs = await detectProjectTargetsInFs(await memoryFs(files));
     expect(fromFs.targets.map((t) => t.dir)).toEqual(expected);
   });
+
+  test("negated classes, zero-directory ** inside braces and a trailing ** match like minimatch", async () => {
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({
+        name: "mono",
+        workspaces: ["packages/[!a]", "apps/{foo/**,bar}/app", "tools/**"],
+      }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { dev: "vite" } }),
+      "packages/b/package.json": JSON.stringify({ name: "b", scripts: { dev: "vite" } }),
+      "apps/foo/app/package.json": JSON.stringify({ name: "foo-app", scripts: { dev: "vite" } }),
+      "apps/foo/x/y/app/package.json": JSON.stringify({ name: "deep-app", scripts: { dev: "vite" } }),
+      "apps/bar/app/package.json": JSON.stringify({ name: "bar-app", scripts: { dev: "vite" } }),
+      "apps/baz/app/package.json": JSON.stringify({ name: "baz-app", scripts: { dev: "vite" } }),
+      "tools/package.json": JSON.stringify({ name: "tools", scripts: { dev: "vite" } }),
+      "tools/cli/package.json": JSON.stringify({ name: "cli", scripts: { dev: "vite" } }),
+    };
+    const expected = ["apps/bar/app", "apps/foo/app", "apps/foo/x/y/app", "packages/b", "tools", "tools/cli"];
+    const fromPaths = detectProjectTargets({ paths: Object.keys(files), read: (path) => files[path] });
+    expect(fromPaths.targets.map((t) => t.dir)).toEqual(expected);
+    const fromFs = await detectProjectTargetsInFs(await memoryFs(files));
+    expect(fromFs.targets.map((t) => t.dir)).toEqual(expected);
+  });
+
+  test("globstars inside a brace group stay linear on deep paths that almost match", async () => {
+    const segs = Array.from({ length: 36 }, () => "a").join("/");
+    const matched = `packages/${segs}/app`;
+    // The near miss sits inside the brace group, where one regex would see every `**` at once.
+    const pattern = `packages/{${Array.from({ length: 9 }, () => "**/a").join("/")}/**/app,none}`;
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "mono", workspaces: [pattern] }),
+      [`${matched}/package.json`]: JSON.stringify({ name: "app", scripts: { dev: "bun server.ts" } }),
+      [`packages/${segs}/other/package.json`]: JSON.stringify({ name: "other", scripts: { dev: "vite" } }),
+    };
+    const fromPaths = detectProjectTargets({ paths: Object.keys(files), read: (path) => files[path] });
+    expect(fromPaths.targets.map((t) => t.dir)).toEqual([matched]);
+    const fromFs = await detectProjectTargetsInFs(await memoryFs(files));
+    expect(fromFs.targets.map((t) => t.dir)).toEqual([matched]);
+  }, 2_000);
 
   test("the workspace walk reads only directories a pattern can reach", async () => {
     const fs = await memoryFs({

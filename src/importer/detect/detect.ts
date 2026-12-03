@@ -53,10 +53,15 @@ export interface ProjectFiles {
   read(path: string): string | undefined;
 }
 
-/** package-manager-detector's lockfile table, in its precedence order, narrowed to the managers Bun can install for. */
-const LOCKFILES = Object.entries(LOCKS).filter((entry): entry is [string, PackageManager] =>
-  PACKAGE_MANAGERS.has(entry[1]),
-);
+/**
+ * package-manager-detector's lockfile table in its precedence order, narrowed to the managers Bun
+ * can install for. Its `pnpm-workspace.yaml` entry is a workspace file, not a lockfile, so it only
+ * counts when no lockfile is present.
+ */
+const PNPM_WORKSPACE = "pnpm-workspace.yaml";
+const LOCKFILES = Object.entries(LOCKS)
+  .filter((entry): entry is [string, PackageManager] => PACKAGE_MANAGERS.has(entry[1]))
+  .toSorted(([a], [b]) => Number(a === PNPM_WORKSPACE) - Number(b === PNPM_WORKSPACE));
 
 const DEV_SCRIPTS = ["dev", "start", "serve"] as const;
 

@@ -405,6 +405,8 @@ test("a folder holding unsaved edits can be renamed, moved and deleted; the edit
   expect(await readFile(page, "other/renamed/a.txt")).toBeUndefined();
 });
 
+const BIG_TEXT = "a line of exported text that compresses well\n".repeat(5_000);
+
 test("the ZIP download holds the project's files, leaves node_modules out, and reports a backslash name", async ({
   page,
 }, testInfo) => {
@@ -412,8 +414,12 @@ test("the ZIP download holds the project's files, leaves node_modules out, and r
   await page.getByTestId("upload-input").setInputFiles([
     { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("first file\n") },
     { name: "two.json", mimeType: "application/json", buffer: Buffer.from('{"two":2}\n') },
+    // Over the size the ZIP writer deflates in a worker, so the export covers Blob workers too.
+    { name: "big.txt", mimeType: "text/plain", buffer: Buffer.from(BIG_TEXT) },
+    { name: "__proto__", mimeType: "text/plain", buffer: Buffer.from("prototype-named file\n") },
   ]);
   await expect(row(page, "two.json")).toBeVisible();
+  await expect(row(page, "__proto__")).toBeVisible();
   await create(page, "folder", "src");
   await runInTerminal(page, "mkdir -p node_modules/dep && echo hidden > node_modules/dep/index.js");
   await runInTerminal(page, "echo from-shell > src/shell.txt");
@@ -433,6 +439,8 @@ test("the ZIP download holds the project's files, leaves node_modules out, and r
   expect(files.get("one.txt")).toBe("first file\n");
   expect(files.get("two.json")).toBe('{"two":2}\n');
   expect(files.get("src/shell.txt")).toBe("from-shell\n");
+  expect(files.get("big.txt")).toBe(BIG_TEXT);
+  expect(files.get("__proto__")).toBe("prototype-named file\n");
   expect(Array.from(files.keys()).some((name) => name.startsWith("node_modules"))).toBe(false);
   expect(Array.from(files.keys()).some((name) => name.includes("\\"))).toBe(false);
   await expect(page.getByTestId("tree-notice")).toContainText("odd\\name.txt");
