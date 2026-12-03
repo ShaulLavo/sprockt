@@ -52,8 +52,6 @@ type TerminalProcessWaitResult =
 export interface ManagedBrowserSession {
   readonly lastExit: number;
   readonly running: boolean;
-  /** Settles once the shell has exited and its output is drained, with the shell's exit status. */
-  readonly done: Promise<{ readonly code: number }>;
   submit(command: string): Promise<void>;
   input(data: string | Uint8Array): void;
   interrupt(): void;
@@ -135,8 +133,7 @@ interface SessionEntry {
   toldSize: TerminalSize;
   closed: boolean;
   failureMessage?: string;
-  /** Set once bash-web reports how the shell exited; `code` is null when it ended without a status. */
-  exitStatus?: { readonly code: number | null };
+  browserSession?: ManagedBrowserSession;
   process?: TerminalProcess;
   viewBinding?: TerminalViewBinding;
   disposal?: Promise<void>;
@@ -193,28 +190,6 @@ function buildHandle(entry: SessionEntry, process: TerminalProcess): TerminalHan
     getSelection: () => entry.viewBinding?.getSelection(),
     paste: (text) => entry.viewBinding?.paste(text),
     dispose: () => process.dispose(),
-  };
-}
-
-/** The status bash-web reports after the `exited` state, once the shell's output is drained. */
-function shellExitCode(boot: Promise<ManagedBrowserSession>): Promise<number | null> {
-  return boot
-    .then((session) => session.done)
-    .then(
-      (result) => result.code,
-      () => null,
-    );
-}
-
-function createViewSink(
-  ring: TerminalReplayRing,
-  onEvent: (event: TerminalStreamEvent) => void,
-): AttachedViewSink {
-  return {
-    onEvent,
-    attachedAtOffset: ring.bytesFed,
-    clearGeneration: ring.clearGeneration,
-    awaitingSequenceGround: !ring.inGround,
   };
 }
 
@@ -320,15 +295,6 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
   }
 
-  function reportExit(entry: SessionEntry, exitCode: number | null): void {
-    entry.exitStatus = { code: exitCode };
-    if (entry.closed) return;
-    for (const view of Array.from(entry.views)) {
-      view.awaitingSequenceGround = false;
-      view.onEvent({ type: "exit", exitCode });
-    }
-  }
-
   function handleSessionState(entry: SessionEntry, nextState: SessionState, detail?: string): void {
     if (entry.closed) return;
     if (nextState === "failed") {
@@ -345,9 +311,12 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (nextState === "exited") {
       entry.process = undefined;
-      void shellExitCode(entry.boot).then((exitCode) => reportExit(entry, exitCode));
       updateEntryState(entry, "exited");
       resolveWaiters(entry.id, { ok: false, reason: "exited" });
+      for (const view of Array.from(entry.views)) {
+        view.awaitingSequenceGround = false;
+        view.onEvent({ type: "exit", exitCode: null });
+      }
       return;
     }
     updateEntryState(entry, nextState);
@@ -396,6 +365,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
           void trackDisposal(entry);
           return undefined;
         }
+        entry.browserSession = browserSession;
         const resize = (cols: number, rows: number): void => {
           if (cols === entry.toldSize.columns && rows === entry.toldSize.rows) return;
           entry.toldSize = { columns: cols, rows };
@@ -469,24 +439,6 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     });
   }
 
-  /**
-   * Replays an exited terminal at once. Until bash-web reports the exit status (it waits for
-   * worker cleanup), the view stays attached for trailing output and the status; detaching,
-   * aborting or closing the tab drops it.
-   */
-  function attachExited(entry: SessionEntry, { signal, onEvent }: AttachViewOptions): TerminalAttachment {
-    emitReplaySnapshot(entry.replayRing, onEvent);
-    if (entry.exitStatus || entry.state !== "exited") {
-      onEvent({ type: "exit", exitCode: entry.exitStatus?.code ?? null });
-      return NOOP_ATTACHMENT;
-    }
-    const sink = createViewSink(entry.replayRing, onEvent);
-    entry.views.add(sink);
-    const detach = (): void => void entry.views.delete(sink);
-    signal.addEventListener("abort", detach, { once: true });
-    return { ...NOOP_ATTACHMENT, detach };
-  }
-
   async function attachView(id: string, attachOptions: AttachViewOptions): Promise<TerminalAttachment> {
     const entry = entries.get(id);
     if (!entry || entry.closed || attachOptions.signal.aborted) return NOOP_ATTACHMENT;
@@ -504,13 +456,22 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       onEvent({ type: "error", message: entry.failureMessage ?? "Terminal failed to start." });
       return NOOP_ATTACHMENT;
     }
-    if (entry.state === "exited" || !entry.process) return attachExited(entry, attachOptions);
+    if (entry.state === "exited" || !entry.process) {
+      emitReplaySnapshot(entry.replayRing, onEvent);
+      onEvent({ type: "exit", exitCode: null });
+      return NOOP_ATTACHMENT;
+    }
 
     const proc = entry.process;
     proc.resize(initialSize.cols, initialSize.rows);
     emitReplaySnapshot(entry.replayRing, onEvent);
 
-    const sink = createViewSink(entry.replayRing, onEvent);
+    const sink: AttachedViewSink = {
+      onEvent,
+      attachedAtOffset: entry.replayRing.bytesFed,
+      clearGeneration: entry.replayRing.clearGeneration,
+      awaitingSequenceGround: !entry.replayRing.inGround,
+    };
     entry.views.add(sink);
 
     return {

@@ -77,8 +77,6 @@ function fakeHost(
           let running = false;
           boot.resolve({
             lastExit: 0,
-            // These shells never exit on their own.
-            done: new Promise(() => {}),
             get running() {
               return running;
             },

@@ -20,8 +20,6 @@ const FAKE_SHELL = {
 function createIdleSession(): Promise<ManagedBrowserSession> {
   return Promise.resolve({
     lastExit: 0,
-    // This shell never exits on its own.
-    done: new Promise(() => {}),
     running: false,
     submit: async () => {},
     input: () => {},

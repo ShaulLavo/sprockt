@@ -173,27 +173,6 @@ test("git and rg run cleanly inside Sprockt terminals", async ({ page }) => {
   await expect.poll(() => terminalText(page), { timeout: 20_000 }).toContain("notes.txt");
 });
 
-test("an exited shell reports its real exit status", async ({ page }) => {
-  await newWorkspace(page);
-  await runInTerminal(page, "exit 3");
-  await expect(page.getByTestId("terminal-state")).toHaveText("exited", { timeout: 15_000 });
-  // An exited tab has no process handle, so attach another view and read its exit event.
-  const exitCode = await page.evaluate(async () => {
-    const terminals = globalThis.sprockt!.workspace!.terminals;
-    const id = terminals.tabs.getSnapshot().focused!;
-    let code: number | null | undefined;
-    await terminals.attachView(id, {
-      initialSize: { cols: 80, rows: 24 },
-      signal: new AbortController().signal,
-      onEvent: (event) => {
-        if (event.type === "exit") code = event.exitCode;
-      },
-    });
-    return code;
-  });
-  expect(exitCode).toBe(3);
-});
-
 test("dev terminal survives interactive cd and shell exit across restarts", async ({ page }) => {
   await newWorkspace(page);
   await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace !== undefined)).toBe(true);
