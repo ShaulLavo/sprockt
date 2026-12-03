@@ -1,21 +1,14 @@
-import { gzipSync } from "node:zlib";
 import type { Page, Route } from "@playwright/test";
-import { buildTar, paxBody, type TarFixtureEntry } from "../src/importer/github/tar-writer.ts";
+import { codeloadArchive, FIXTURE_COMMIT, tarFile, tarGz } from "../src/importer/github/archive-fixture.ts";
 import { encodeShareFragment } from "../src/share/share.ts";
 import { createGitHubProxy } from "../worker/github-proxy.ts";
 import { expect, newWorkspace, runInTerminal, terminalText, test } from "./helpers";
 
-const SHA = "0123456789abcdef0123456789abcdef01234567";
+const SHA = FIXTURE_COMMIT;
 
 /** A codeload-style archive: a global pax header with the commit, everything under one root. */
-function archive(files: Readonly<Record<string, string>>): Buffer {
-  const root = "demo-0123456";
-  const entries: TarFixtureEntry[] = [
-    { path: "pax_global_header", type: "g", bytes: paxBody({ comment: SHA }) },
-    { path: `${root}/`, type: "5", mode: 0o775 },
-  ];
-  const fileEntries = Object.entries(files).map(([path, text]) => ({ path: `${root}/${path}`, bytes: text }));
-  return gzipSync(buildTar(entries.concat(fileEntries)));
+async function archive(files: Readonly<Record<string, string>>): Promise<Buffer> {
+  return Buffer.from(await codeloadArchive("demo-0123456", files));
 }
 
 const DEMO = {
@@ -76,7 +69,7 @@ async function expectWorkspace(page: Page): Promise<string> {
 test("imports a repository into a new workspace and opens it", async ({ page }) => {
   const calls = await mockGitHub(page, {
     "/repo/acme/demo": repoInfo("trunk"),
-    "/archive/acme/demo/trunk": { body: archive(DEMO) },
+    "/archive/acme/demo/trunk": { body: await archive(DEMO) },
   });
   await page.goto("/github/acme/demo");
   await expectWorkspace(page);
@@ -102,7 +95,7 @@ test("an install-only import keeps its first-open plan until installation succee
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
     "/archive/acme/demo/main": {
-      body: archive({
+      body: await archive({
         "package.json": JSON.stringify({ name: "demo", dependencies: { "local-demo": "file:./vendor" } }),
       }),
     },
@@ -129,7 +122,7 @@ test("first-open waits for dependency install before accepting the dev task", as
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
     "/archive/acme/demo/main": {
-      body: archive({
+      body: await archive({
         "package.json": JSON.stringify({
           name: "demo",
           scripts: { dev: "bun server.ts" },
@@ -174,7 +167,7 @@ test("a missing Bun worker leaves the dev startup plan available to retry", asyn
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
     "/archive/acme/demo/main": {
-      body: archive({
+      body: await archive({
         "server.ts":
           'await Bun.write("first-open-marker", "ready"); Bun.serve({port: 3000, fetch: () => new Response("ok")});',
       }),
@@ -201,7 +194,7 @@ test("a missing Bun worker leaves the dev startup plan available to retry", asyn
 test("imports only the subfolder of a branch whose name has a slash", async ({ page }) => {
   await mockGitHub(page, {
     "/refs/acme/demo/feature": { json: { branches: ["feature/x"], tags: ["feature"] } },
-    "/archive/acme/demo/refs/heads/feature/x": { body: archive(DEMO) },
+    "/archive/acme/demo/refs/heads/feature/x": { body: await archive(DEMO) },
   });
   await page.goto("/github/acme/demo/tree/feature/x/apps/web");
   await expectWorkspace(page);
@@ -254,7 +247,7 @@ test("a rate limit says when to retry, and Try again imports once GitHub answers
             headers: { "retry-after": "90" },
           }
         : repoInfo(),
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: await archive(DEMO) },
   });
   await page.goto("/github/acme/demo");
   await expect(page.getByTestId("import-error")).toHaveText(
@@ -269,7 +262,7 @@ test("a rate limit says when to retry, and Try again imports once GitHub answers
 test("a share link opens the workspace's files in a new workspace", async ({ page, context }) => {
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
-    "/archive/acme/demo/main": { body: archive({ "README.md": "Original project\n" }) },
+    "/archive/acme/demo/main": { body: await archive({ "README.md": "Original project\n" }) },
   });
   await page.goto("/github/acme/demo");
   const first = await expectWorkspace(page);
@@ -404,7 +397,7 @@ test("an import a reload cut off stays on the landing page until the visitor del
 
 test("Retry re-imports the recorded source into the same workspace", async ({ page }) => {
   await mockGitHub(page, {
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: await archive(DEMO) },
   });
   const id = await leaveUnfinishedImport(page, { "half-written.txt": "stale" });
   const row = page.getByTestId(`workspace-row-${id}`);
@@ -430,7 +423,7 @@ test("imports a repository with 1,500 files without exhausting Waffle's filesyst
     "/repo/acme/large-repo": {
       json: { owner: "acme", repo: "large-repo", defaultBranch: "main", sizeKiB: 512 },
     },
-    "/archive/acme/large-repo/main": { body: archive(largeRepo) },
+    "/archive/acme/large-repo/main": { body: await archive(largeRepo) },
   });
   await page.goto("/github/acme/large-repo");
   await expectWorkspace(page);
@@ -445,7 +438,7 @@ test("Retry clears stale directories so a directory can become a file on a newer
 }) => {
   await mockGitHub(page, {
     "/archive/acme/demo/main": {
-      body: archive({
+      body: await archive({
         "package.json": DEMO["package.json"],
         assets: "now a plain file\n",
       }),
@@ -472,7 +465,7 @@ test("Retry refuses a mismatched source and refuses a workspace open in another 
   // A Retry URL for a different repository must be rejected without clearing stale.txt.
   await mockGitHub(page, {
     "/repo/other/repo": { json: { owner: "other", repo: "repo", defaultBranch: "main", sizeKiB: 1 } },
-    "/archive/other/repo/main": { body: archive({ "other.txt": "nope\n" }) },
+    "/archive/other/repo/main": { body: await archive({ "other.txt": "nope\n" }) },
   });
   await page.goto(`/github/other/repo?into=${id}`);
   await expect(page.getByTestId("import-error")).toContainText("does not match");
@@ -490,7 +483,7 @@ test("Retry refuses a mismatched source and refuses a workspace open in another 
 
   const retryTab = await context.newPage();
   await mockGitHub(retryTab, {
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: await archive(DEMO) },
   });
   await retryTab.goto(`/github/acme/demo/tree/main?into=${id}`);
   await expect(retryTab.getByTestId("import-error")).toContainText("open in another tab");
@@ -525,7 +518,7 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   const bothReady = new Promise<void>((resolve) => {
     releaseBarrier = resolve;
   });
-  const body = archive(DEMO);
+  const body = await archive(DEMO);
 
   await Promise.all(
     [tabA, tabB].map((tab) =>
@@ -572,7 +565,7 @@ test("Retry and Rename on deleted workspaces refuse, and the workspaces stay gon
   await expect(incompleteRow).toHaveCount(0);
 
   await mockGitHub(page, {
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: await archive(DEMO) },
   });
   await page.goto(`/github/acme/demo/tree/main?into=${retryId}`);
   await expect(page.getByTestId("import-error")).toContainText("not found");
@@ -982,7 +975,7 @@ test("imports a small real public repository through the proxy code", async ({ p
 test("hydrates project names for existing workspaces without localStorage hints", async ({ page }) => {
   await mockGitHub(page, {
     "/repo/acme/demo": repoInfo(),
-    "/archive/acme/demo/main": { body: archive(DEMO) },
+    "/archive/acme/demo/main": { body: await archive(DEMO) },
   });
   await page.goto("/github/acme/demo");
   const id = await expectWorkspace(page);
@@ -1031,18 +1024,16 @@ test("hydrates project names for existing workspaces without localStorage hints"
 });
 
 /** A valid npm `.tgz` tarball (`package/...`), as published on GitHub Releases. */
-function npmTarball(files: Readonly<Record<string, string>>): Buffer {
-  const entries: TarFixtureEntry[] = Object.entries(files).map(([path, text]) => ({
-    path: `package/${path}`,
-    bytes: text,
-  }));
-  return gzipSync(buildTar(entries));
+async function npmTarball(files: Readonly<Record<string, string>>): Promise<Buffer> {
+  return Buffer.from(
+    await tarGz(Object.entries(files).map(([path, text]) => tarFile(`package/${path}`, text))),
+  );
 }
 
 test("bun install fetches public GitHub Release .tgz dependencies through the same-origin proxy", async ({
   page,
 }) => {
-  const releaseTarball = npmTarball({
+  const releaseTarball = await npmTarball({
     "package.json": JSON.stringify({ name: "release-demo", version: "1.0.0", main: "index.js" }),
     "index.js": 'module.exports = { greeting: "hello-from-release-tgz" };\n',
   });

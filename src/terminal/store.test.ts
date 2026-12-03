@@ -380,7 +380,65 @@ describe("createTerminalStore", () => {
     expect(after.slice(2)).toEqual([{ type: "output", data: encoder.encode("next") }]);
   });
 
-  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
+  test("a view attaching when the shell reports ready before boot settles gets the live shell", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.emitOutput("$ ");
+    harness.drivers[0]!.emitState("ready");
+    expect(store.stateOf(id)).toBe("starting");
+
+    const events: TerminalStreamEvent[] = [];
+    const attaching = store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+    harness.drivers[0]!.resolveBoot();
+    const attachment = await attaching;
+
+    expect(store.stateOf(id)).toBe("ready");
+    expect(events.map((event) => event.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(events[1]!)).toBe("$ ");
+    attachment.write("echo hi");
+    expect(harness.drivers[0]!.inputs).toEqual(["echo hi"]);
+  });
+
+  test("a shell that exits before its first prompt keeps its exit status when boot then rejects", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    const waitingEvents: TerminalStreamEvent[] = [];
+    const waiting = store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => waitingEvents.push(event),
+    });
+
+    harness.drivers[0]!.emitState("exited", "exit status 129");
+    harness.drivers[0]!.rejectBoot(new Error("Shell session was closed."));
+    await waiting;
+    expect(waitingEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
+    expect(await store.waitForProcess(id)).toEqual({ ok: false, reason: "exited" });
+
+    const reattachEvents: TerminalStreamEvent[] = [];
+    await store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => reattachEvents.push(event),
+    });
+    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
+  });
+
+  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and reports the exit status", async () => {
     const harness = createFakeSessionHarness();
     const store = createTerminalStore({
       runtime: FAKE_RUNTIME,
@@ -411,9 +469,9 @@ describe("createTerminalStore", () => {
       { type: "output", data: encoder.encode("!") },
     ]);
 
-    // Exited session emits null exitCode (bash-web does not report shell exit status on exited).
-    harness.drivers[0]!.emitState("exited");
-    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: null });
+    // An exited session reports the shell's exit status to live and later views.
+    harness.drivers[0]!.emitState("exited", "exit status 129");
+    expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: 129 });
     utf8Abort.abort();
 
     const reattachEvents: TerminalStreamEvent[] = [];
@@ -423,7 +481,7 @@ describe("createTerminalStore", () => {
       signal: reattachAbort.signal,
       onEvent: (event) => reattachEvents.push(event),
     });
-    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: null });
+    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
     reattachAbort.abort();
 
     // Oversized OSC cancelled by ESC [ ? 2004 h HELLO delivers the CSI + HELLO intact.

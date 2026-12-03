@@ -1,7 +1,7 @@
 import type { Command, FrameworkId, PackageManager, ProjectDetection } from "../importer/detect/detect";
-import type { EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
+import { Errno, type EntryVersion, type RootedFilesystem } from "@waffle-os/runtime";
 import { decodeUtf8 } from "../lib/bytes";
-import { Errno, hasErrno, mkdirp, publishFile, readOrUndefined } from "../lib/fs/rooted";
+import { hasErrno, mkdirp, publishFile, readOrUndefined } from "../lib/fs/rooted";
 
 /**
  * Where the metadata lives: on the workspace volume's root, outside the project (`/workspace`),

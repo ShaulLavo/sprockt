@@ -1,8 +1,9 @@
 // The landing page's view of Waffle's workspace catalog: which workspaces exist, what their
 // metadata says, and deleting one. Imports only `waffle/workspaces`, so `waffle/runtime.ts`
 // stays unloaded on "/".
+import { Errno } from "@waffle-os/runtime";
 import { workspaces, type WorkspacesApi } from "@waffle-os/runtime/workspaces";
-import { Errno, hasErrno } from "../lib/fs/rooted";
+import { hasErrno } from "../lib/fs/rooted";
 import { readStoredMeta } from "../workspace/metadata";
 import { isWorkspaceId } from "../workspace/paths";
 

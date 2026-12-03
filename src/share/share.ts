@@ -1,15 +1,7 @@
 import { isPortablePath } from "../lib/fs/path.ts";
 import type { FileEntry } from "../lib/fs/types.ts";
 import { githubImportPath } from "../importer/github/source.ts";
-import {
-  ByteLimitError,
-  compressBytes,
-  decodeUtf8,
-  decompressBytes,
-  fromBase64Url,
-  textEncoder,
-  toBase64Url,
-} from "../lib/bytes.ts";
+import { ByteLimitError, compressBytes, decodeUtf8, decompressBytes, textEncoder } from "../lib/bytes.ts";
 
 export type ShareFile = Pick<FileEntry, "path" | "bytes">;
 
@@ -139,6 +131,19 @@ function decodeFile(item: unknown): ShareFile | undefined {
   if (binary !== 1) return undefined;
   const bytes = fromBase64Url(content);
   return bytes ? { path, bytes } : undefined;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
+}
+
+/** Decodes base64url (padding optional), or returns `undefined` for malformed input. */
+function fromBase64Url(text: string): Uint8Array | undefined {
+  try {
+    return Uint8Array.fromBase64(text, { alphabet: "base64url" });
+  } catch {
+    return undefined;
+  }
 }
 
 /** A link that imports (forks) a GitHub repository into a new workspace. */

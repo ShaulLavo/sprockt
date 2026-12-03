@@ -12,14 +12,8 @@ export function decodeUtf8(bytes: Uint8Array): string | undefined {
   }
 }
 
-/** The same bytes typed as `ArrayBuffer`-backed (what `Blob` takes), copying only when shared memory backs them. */
-export function arrayBufferBacked(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-  return bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
-}
-
-export function concatBytes(parts: readonly Uint8Array[], total?: number): Uint8Array<ArrayBuffer> {
-  const size = total ?? parts.reduce((sum, part) => sum + part.byteLength, 0);
-  const out = new Uint8Array(size);
+function concatBytes(parts: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(total);
   let offset = 0;
   for (const part of parts) {
     out.set(part, offset);
@@ -65,16 +59,6 @@ function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
-export function hasCompressionStream(format: CompressionFormat): boolean {
-  if (typeof CompressionStream !== "function") return false;
-  try {
-    // The constructor throws for a format the browser does not support.
-    return typeof new CompressionStream(format) === "object";
-  } catch {
-    return false;
-  }
-}
-
 /** A narrow `fetch` signature that test doubles and Worker `fetch` both satisfy. */
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -106,21 +90,4 @@ export async function decompressBytes(
 ): Promise<Uint8Array<ArrayBuffer>> {
   const stream = streamOf(bytes).pipeThrough(decompressionStream(format));
   return readAllBytes(stream, limit);
-}
-
-const BASE64_CHUNK = 0x8000;
-
-export function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** Decodes base64url (padding optional), or returns `undefined` for malformed input. */
-export function fromBase64Url(text: string): Uint8Array | undefined {
-  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return undefined;
-  const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }

@@ -1,6 +1,5 @@
-import { gzipSync } from "node:zlib";
 import type { Route } from "@playwright/test";
-import { buildTar, paxBody, type TarFixtureEntry } from "../src/importer/github/tar-writer.ts";
+import { codeloadArchive } from "../src/importer/github/archive-fixture.ts";
 import { expect, newWorkspace, runInTerminal, terminalText, test, writeFile } from "./helpers";
 import { expectPreviewText, PROBE } from "./preview-probe";
 
@@ -18,18 +17,8 @@ Bun.serve({
 });
 `;
 
-function archive(files: Readonly<Record<string, string>>): Buffer {
-  const root = "auto-app-0123456";
-  const entries: TarFixtureEntry[] = [
-    {
-      path: "pax_global_header",
-      type: "g",
-      bytes: paxBody({ comment: "0123456789abcdef0123456789abcdef01234567" }),
-    },
-    { path: `${root}/`, type: "5", mode: 0o775 },
-  ];
-  const fileEntries = Object.entries(files).map(([path, text]) => ({ path: `${root}/${path}`, bytes: text }));
-  return gzipSync(buildTar(entries.concat(fileEntries)));
+async function archive(files: Readonly<Record<string, string>>): Promise<Buffer> {
+  return Buffer.from(await codeloadArchive("auto-app-0123456", files));
 }
 
 test("starting dev server unhides terminal, streams live output in a dev tab, and honors Ctrl-C", async ({
@@ -85,7 +74,7 @@ test("GitHub import auto-starts the dev server once in a visible dev terminal an
     if (path === "/archive/acme/auto-app/main") {
       return route.fulfill({
         status: 200,
-        body: archive(repoFiles),
+        body: await archive(repoFiles),
         headers: { "content-type": "application/gzip" },
       });
     }

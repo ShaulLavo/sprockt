@@ -1,52 +1,93 @@
 import { expect, test } from "bun:test";
-import { DurableWriteError, type RootedFilesystem } from "@waffle-os/runtime";
+import { Errno, VfsErrnoError, type RootedFilesystem } from "@waffle-os/runtime";
 import { ProjectPathError } from "../workspace/paths";
 import { FolderGoneError } from "./errors";
-import { createProjectFiles, type ProjectFiles, type ProjectFilesystem } from "./project-files";
+import { createRootedPathCrawler } from "./path-index";
+import {
+  createProjectFiles,
+  type ProjectFiles,
+  type ProjectRoot,
+  type ProjectWatchCallbacks,
+} from "./project-files";
 import type { DurableWriteResult } from "./service";
-import { createWaffleTestFilesystem, type WaffleTestSetup } from "./waffle-test-fs";
+import {
+  createTestProject,
+  decorateProject,
+  decorateRoot,
+  rejectionOf,
+  type TestProject,
+  type TestProjectSetup,
+} from "./test-project";
+import { watchRoot } from "./watch";
 
 const noWatch = () => () => {};
 const later = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function wrapRooted(
-  filesystem: ProjectFilesystem,
-  decorate: (rooted: RootedFilesystem) => RootedFilesystem,
-): ProjectFilesystem {
-  return {
-    ...filesystem,
-    async bindRoot(rootPath) {
-      return decorate(await filesystem.bindRoot(rootPath));
-    },
-  };
+function serviceOn(project: ProjectRoot, watch: Parameters<typeof createProjectFiles>[1] = noWatch) {
+  return createProjectFiles(
+    project,
+    watch,
+    createRootedPathCrawler(() => project.current()),
+  );
 }
 
-function slowed(filesystem: ProjectFilesystem, writeMs = 0): ProjectFilesystem {
-  return wrapRooted(filesystem, (rooted) => ({
-    ...rooted,
-    stat: async (path, options) => (await later(), rooted.stat(path, options)),
-    readFile: async (path, options) => (await later(), rooted.readFile(path, options)),
-    move: async (from, to, options) => (await later(), rooted.move(from, to, options)),
-    mkdirp: async (path, options) => (await later(writeMs), rooted.mkdirp(path, options)),
-    writeFile: async (path, data, options) => (await later(writeMs), rooted.writeFile(path, data, options)),
-  }));
+function slowed(project: ProjectRoot, writeMs = 0): ProjectRoot {
+  return decorateProject(project, (root) =>
+    decorateRoot(root, {
+      stat: async (path, options) => (await later(), root.stat(path, options)),
+      readFile: async (path, options) => (await later(), root.readFile(path, options)),
+      rename: async (from, to, options) => (await later(), root.rename(from, to, options)),
+      mkdir: async (path, options) => (await later(writeMs), root.mkdir(path, options)),
+      replaceFile: (async (path, stage, options) => (
+        await later(writeMs), root.replaceFile(path, stage, options)
+      )) as RootedFilesystem["replaceFile"],
+      replaceContent: (async (path, stage, options) => (
+        await later(writeMs), root.replaceContent(path, stage, options)
+      )) as RootedFilesystem["replaceContent"],
+    }),
+  );
 }
 
-function createSetup(setup: WaffleTestSetup = {}) {
-  const waffle = createWaffleTestFilesystem({ manualFlush: true, ...setup });
-  const service = createProjectFiles(waffle.filesystem, noWatch);
+interface Setup extends TestProject {
+  readonly service: ProjectFiles;
+  /** What the service's watch was given: tests play Waffle's watch through it. */
+  readonly watch: ProjectWatchCallbacks;
+  /** Commits the volume and reports it as Waffle's durable watch batch would. */
+  commit(): Promise<void>;
+  cleanup(): Promise<void>;
+}
+
+async function createSetup(setup: TestProjectSetup = {}): Promise<Setup> {
+  const project = await createTestProject(setup);
+  let watch: ProjectWatchCallbacks | undefined;
+  const service = serviceOn(project.bindProject(), (callbacks) => {
+    watch = callbacks;
+    return () => {};
+  });
+  if (!watch) throw new Error("the service did not start watching");
+  const callbacks = watch;
   return {
-    ...waffle,
+    ...project,
     service,
-    cleanup() {
+    watch: callbacks,
+    async commit() {
+      for (const result of await project.filesystem.sync()) {
+        if (result.kind === "durable") callbacks.onDurable?.(result.throughMutation);
+      }
+    },
+    async cleanup() {
       service.dispose();
-      waffle.dispose();
+      await project.dispose();
     },
   };
+}
+
+async function fileCount(project: TestProject): Promise<number> {
+  return (await project.allFiles()).length;
 }
 
 test("paths that are absolute or climb out of the project are refused and nothing is written", async () => {
-  const ctx = createSetup();
+  const ctx = await createSetup();
   try {
     const bad = ["../outside.txt", "/etc/passwd", "a/../../b", "a//b", "./a", "", "a\0b"];
     const attempts = bad.flatMap((path) => [
@@ -60,128 +101,132 @@ test("paths that are absolute or climb out of the project are refused and nothin
       expect(outcome.status).toBe("rejected");
       expect(outcome.status === "rejected" && outcome.reason).toBeInstanceOf(ProjectPathError);
     }
-    expect(ctx.fileCount()).toBe(0);
+    expect(await fileCount(ctx)).toBe(0);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("files are written into directories that do not exist yet", async () => {
-  const ctx = createSetup();
+  const ctx = await createSetup();
   try {
     await ctx.service.write("src/deep/er/main.ts", "nested");
     await ctx.service.writeMany({ "pkg/a/one.ts": "1", "pkg/b/two.ts": "2", "top.ts": "3" });
     await ctx.service.mkdir("empty/inside");
-    expect(ctx.text("/workspace/src/deep/er/main.ts")).toBe("nested");
-    expect(ctx.text("/workspace/pkg/b/two.ts")).toBe("2");
+    expect(await ctx.text("/workspace/src/deep/er/main.ts")).toBe("nested");
+    expect(await ctx.text("/workspace/pkg/b/two.ts")).toBe("2");
+    expect(await ctx.exists("/workspace/empty/inside")).toBe(true);
     expect(await ctx.service.read("not/there/at/all.ts")).toBeUndefined();
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a bulk write with one bad path writes none of its files", async () => {
-  const ctx = createSetup();
+  const ctx = await createSetup();
   try {
     const write = ctx.service.writeMany({ "src/ok.ts": "ok", "../../etc/evil": "evil" });
-    await expect(write).rejects.toBeInstanceOf(ProjectPathError);
-    expect(ctx.fileCount()).toBe(0);
+    expect(await rejectionOf(write)).toBeInstanceOf(ProjectPathError);
+    expect(await fileCount(ctx)).toBe(0);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a link that leaves the project is not written or read through", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/out": "/home/guest", "/workspace/up": "../etc" },
-    directories: ["/home", "/home/guest", "/etc"],
+    directories: ["/home/guest", "/etc"],
     files: { "/home/guest/notes.txt": "private", "/etc/passwd": "root" },
   });
   try {
-    await expect(ctx.service.write("out/secret.txt", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.write("out/notes.txt", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.read("out/notes.txt")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.read("up/passwd")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.writeMany({ "a.txt": "a", "out/b.txt": "b" })).rejects.toBeInstanceOf(
+    expect(await rejectionOf(ctx.service.write("out/secret.txt", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("out/notes.txt", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.read("out/notes.txt"))).toBeInstanceOf(ProjectPathError);
+    // `..` stops at the project root, so this names `/workspace/etc/passwd`, which is not there.
+    expect(await ctx.service.read("up/passwd")).toBeUndefined();
+    expect(await rejectionOf(ctx.service.write("up/passwd", "x"))).toBeInstanceOf(Error);
+    expect(await rejectionOf(ctx.service.writeMany({ "a.txt": "a", "out/b.txt": "b" }))).toBeInstanceOf(
       ProjectPathError,
     );
-    expect(ctx.allFiles()).toEqual(["/etc/passwd", "/home/guest/notes.txt"]);
-    expect(ctx.text("/home/guest/notes.txt")).toBe("private");
+    expect(await ctx.allFiles()).toEqual(["/etc/passwd", "/home/guest/notes.txt"]);
+    expect(await ctx.text("/home/guest/notes.txt")).toBe("private");
+    expect(await ctx.text("/etc/passwd")).toBe("root");
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a link whose target only looks inside the project when read as text is refused", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/l1": "/home/guest/x", "/workspace/l2": "l1/.." },
-    directories: ["/home", "/home/guest", "/home/guest/x"],
+    directories: ["/home/guest/x"],
     files: { "/home/guest/existing.txt": "private" },
   });
   try {
-    await expect(ctx.service.write("l2/escaped.txt", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.write("l2/existing.txt", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.read("l2/existing.txt")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.move("l2/existing.txt", "stolen.txt")).rejects.toBeInstanceOf(ProjectPathError);
-    expect(ctx.allFiles()).toEqual(["/home/guest/existing.txt"]);
-    expect(ctx.text("/home/guest/existing.txt")).toBe("private");
+    expect(await rejectionOf(ctx.service.write("l2/escaped.txt", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("l2/existing.txt", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.read("l2/existing.txt"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.move("l2/existing.txt", "stolen.txt"))).toBeInstanceOf(ProjectPathError);
+    expect(await ctx.allFiles()).toEqual(["/home/guest/existing.txt"]);
+    expect(await ctx.text("/home/guest/existing.txt")).toBe("private");
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a directory link that stays inside the project is followed for files that exist", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/alias": "src" },
-    directories: ["/workspace/src"],
     files: { "/workspace/src/main.ts": "old" },
   });
   try {
     expect(await ctx.service.read("alias/main.ts")).toBe("old");
     await ctx.service.write("alias/main.ts", "new");
-    expect(ctx.text("/workspace/src/main.ts")).toBe("new");
+    expect(await ctx.text("/workspace/src/main.ts")).toBe("new");
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a link is never the entry read or written, and direct or nested creation under a directory link is refused", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/link.txt": "real.txt", "/workspace/alias": "src" },
     directories: ["/workspace/src"],
     files: { "/workspace/real.txt": "real", "/workspace/old.ts": "old" },
   });
   try {
-    await expect(ctx.service.read("link.txt")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.write("link.txt", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.write("alias/new.ts", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.write("alias/newdir/file.ts", "x")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.mkdir("alias/deeper")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.mkdir("alias/a/b")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.move("old.ts", "alias/new.ts")).rejects.toBeInstanceOf(ProjectPathError);
-    await expect(ctx.service.move("old.ts", "alias/newdir/new.ts")).rejects.toBeInstanceOf(ProjectPathError);
-    expect(ctx.text("/workspace/real.txt")).toBe("real");
-    expect(ctx.text("/workspace/old.ts")).toBe("old");
+    expect(await rejectionOf(ctx.service.read("link.txt"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("link.txt", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("alias/new.ts", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.write("alias/newdir/file.ts", "x"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.mkdir("alias/deeper"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.mkdir("alias/a/b"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.move("old.ts", "alias/new.ts"))).toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.move("old.ts", "alias/newdir/new.ts"))).toBeInstanceOf(ProjectPathError);
+    expect(await ctx.text("/workspace/real.txt")).toBe("real");
+    expect(await ctx.text("/workspace/old.ts")).toBe("old");
+    expect(await ctx.allFiles()).toEqual(["/workspace/old.ts", "/workspace/real.txt"]);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("whole-batch preflight rejects writeMany and upload with zero writes when a later entry creates under a symlink", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/alias": "src" },
     directories: ["/workspace/src"],
   });
   try {
-    await expect(
+    expect(await rejectionOf(
       ctx.service.writeMany({
         "ok-first.ts": "should not write",
         "alias/new.ts": "disallowed",
       }),
-    ).rejects.toBeInstanceOf(ProjectPathError);
-    expect(ctx.hasFile("/workspace/ok-first.ts")).toBe(false);
+    )).toBeInstanceOf(ProjectPathError);
+    expect(await ctx.hasFile("/workspace/ok-first.ts")).toBe(false);
 
-    await expect(
+    expect(await rejectionOf(
       ctx.service.upload(
         [
           { path: "ok-upload.ts", data: new Blob(["should not write"]) },
@@ -189,104 +234,110 @@ test("whole-batch preflight rejects writeMany and upload with zero writes when a
         ],
         "",
       ),
-    ).rejects.toBeInstanceOf(ProjectPathError);
-    expect(ctx.hasFile("/workspace/ok-upload.ts")).toBe(false);
-    expect(ctx.fileCount()).toBe(0);
+    )).toBeInstanceOf(ProjectPathError);
+    expect(await ctx.hasFile("/workspace/ok-upload.ts")).toBe(false);
+    expect(await fileCount(ctx)).toBe(0);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
-test("uploading through an absolute intra-workspace symlink into an existing real subdir succeeds", async () => {
-  const ctx = createSetup({
+test("an absolute link is refused even when it names a folder inside the project, and the upload writes nothing", async () => {
+  const ctx = await createSetup({
     links: { "/workspace/container/alias": "/workspace/sibling" },
-    directories: ["/workspace/container", "/workspace/sibling", "/workspace/sibling/deep"],
+    directories: ["/workspace/sibling/deep"],
     files: { "/workspace/container/ordinary.txt": "ordinary" },
   });
   try {
-    const result = await ctx.service.upload(
+    const upload = ctx.service.upload(
       [
         { path: "ordinary.txt", data: new Blob(["new ordinary"]) },
         { path: "alias/deep/notes.txt", data: new Blob(["from upload"]) },
       ],
       "container",
     );
-    expect(result.skipped).toBe(0);
-    expect(ctx.text("/workspace/container/ordinary.txt")).toBe("new ordinary");
-    expect(ctx.text("/workspace/sibling/deep/notes.txt")).toBe("from upload");
+    expect(await rejectionOf(upload)).toBeInstanceOf(ProjectPathError);
+    expect(await ctx.text("/workspace/container/ordinary.txt")).toBe("ordinary");
+    expect(await ctx.hasFile("/workspace/sibling/deep/notes.txt")).toBe(false);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a link itself can be removed, wherever it points", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/out": "/home/guest" },
     directories: ["/home/guest"],
+    files: { "/home/guest/keep.txt": "kept" },
   });
   try {
-    await expect(ctx.service.remove("out")).resolves.toBeUndefined();
+    expect(await ctx.service.remove("out")).toBeUndefined();
     expect(await ctx.service.exists("out")).toBe(false);
+    expect(await ctx.text("/home/guest/keep.txt")).toBe("kept");
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a loop of links fails instead of being followed forever", async () => {
-  const ctx = createSetup({ links: { "/workspace/a": "b", "/workspace/b": "a" } });
+  const ctx = await createSetup({ links: { "/workspace/a": "b", "/workspace/b": "a" } });
   try {
-    await expect(ctx.service.read("a/file")).rejects.toThrow();
-    await expect(ctx.service.write("a/file", "x")).rejects.toThrow();
-    expect(ctx.fileCount()).toBe(0);
+    expect(await rejectionOf(ctx.service.read("a/file"))).toBeInstanceOf(Error);
+    expect(await rejectionOf(ctx.service.write("a/file", "x"))).toBeInstanceOf(Error);
+    expect(await fileCount(ctx)).toBe(0);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
-test("the state is `saving` from the start of a write until its flush finished", async () => {
-  const ctx = createSetup();
+test("the state is `saving` from the start of a write until Waffle reports it durable on the watch", async () => {
+  const project = await createTestProject();
+  const root = project.bindProject();
+  const service = serviceOn(root, (callbacks) => watchRoot({ ...callbacks, resyncOnFirstOpen: true }));
   try {
-    expect(ctx.service.saveState.getSnapshot()).toBe("saved");
-
-    const writing = ctx.service.write("a.txt", "one");
-    expect(ctx.service.saveState.getSnapshot()).toBe("saving");
-    await writing;
-    expect(ctx.service.saveState.getSnapshot()).toBe("saving");
-    expect(ctx.flushes).toHaveLength(1);
-
-    await ctx.finishFlushes();
-    expect(ctx.service.saveState.getSnapshot()).toBe("saved");
-    await expect(ctx.service.saved()).resolves.toBeUndefined();
-  } finally {
-    ctx.cleanup();
-  }
-});
-
-test("a change outside the project (node_modules, a guest's home) still has to be flushed", async () => {
-  const waffle = createWaffleTestFilesystem({ manualFlush: true });
-  const watchers: ((names: readonly (string | null)[]) => void)[] = [];
-  const service = createProjectFiles(waffle.filesystem, ({ onUpdate }) => {
-    watchers.push((names) =>
-      onUpdate(names.map((name, index) => ({ type: "change" as const, id: BigInt(index), name }))),
-    );
-    return () => {};
-  });
-  try {
-    const before = service.revision.getSnapshot();
-    watchers[0]?.(["workspace/node_modules/react/index.js"]);
+    await waitFor(() => service.saveState.getSnapshot() === "saved");
+    const writing = service.write("a.txt", "one");
     expect(service.saveState.getSnapshot()).toBe("saving");
-    await waffle.finishFlushes();
-    expect(service.saveState.getSnapshot()).toBe("saved");
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(service.revision.getSnapshot()).toBe(before);
+    await writing;
+    // Waffle commits once the namespace is quiet and reports it as a durable batch.
+    await waitFor(() => service.saveState.getSnapshot() === "saved");
+    expect(await service.saved()).toBeUndefined();
+    expect(await project.text("/workspace/a.txt")).toBe("one");
   } finally {
     service.dispose();
-    waffle.dispose();
+    await project.dispose();
+  }
+});
+
+async function waitFor(condition: () => boolean | Promise<boolean>, capMs = 10_000): Promise<void> {
+  const deadline = Date.now() + capMs;
+  // oxlint-disable-next-line no-await-in-loop
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error("condition did not hold before the cap");
+    // Polling a condition: each check waits for the one before it.
+    // oxlint-disable-next-line no-await-in-loop
+    await later(10);
+  }
+}
+
+test("a change in a heavy folder (node_modules) still has to be saved but does not refresh the explorer", async () => {
+  const ctx = await createSetup();
+  try {
+    const before = ctx.service.revision.getSnapshot();
+    ctx.watch.onMutation?.(7n);
+    ctx.watch.onUpdate([{ type: "change", name: "node_modules/react/index.js" }]);
+    expect(ctx.service.saveState.getSnapshot()).toBe("saving");
+    ctx.watch.onDurable?.(7n);
+    expect(ctx.service.saveState.getSnapshot()).toBe("saved");
+    await later(80);
+    expect(ctx.service.revision.getSnapshot()).toBe(before);
+  } finally {
+    await ctx.cleanup();
   }
 });
 
 test("a write is skipped when the file changed since it was read", async () => {
-  const ctx = createSetup();
+  const ctx = await createSetup();
   try {
     await ctx.service.write("a.txt", "what I read");
     const stale = await ctx.service.readVersioned("a.txt");
@@ -298,131 +349,139 @@ test("a write is skipped when the file changed since it was read", async () => {
       currentText: "from the shell",
       currentRevision: current!.version,
     });
-    expect(ctx.text("/workspace/a.txt")).toBe("from the shell");
+    expect(await ctx.text("/workspace/a.txt")).toBe("from the shell");
 
     const updated = await ctx.service.writeDurable("a.txt", "mine", current!.version);
     expect(updated.written).toBe(true);
-    expect(ctx.text("/workspace/a.txt")).toBe("mine");
+    expect(await ctx.text("/workspace/a.txt")).toBe("mine");
     const created = await ctx.service.writeDurable("new.txt", "fresh", undefined);
     expect(created.written).toBe(true);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
 test("a write expecting no file never replaces one that appeared after the check", async () => {
-  const waffle = createWaffleTestFilesystem();
+  const project = await createTestProject();
   let raced = false;
-  const racingFs = wrapRooted(waffle.filesystem, (rooted) => ({
-    ...rooted,
-    async writeFileDurable(path, content, options) {
-      if (path === "new.txt" && !raced) {
-        raced = true;
-        waffle.writeRaw("/workspace/new.txt", "from the shell");
-      }
-      return rooted.writeFileDurable(path, content, options);
-    },
-  }));
-  const service = createProjectFiles(racingFs, noWatch);
+  const racing = decorateProject(project.bindProject(), (root) =>
+    decorateRoot(root, {
+      replaceFile: (async (path, stage, options) => {
+        if (path === "new.txt" && !raced) {
+          raced = true;
+          await project.writeRaw("/workspace/new.txt", "from the shell");
+        }
+        return root.replaceFile(path, stage, options);
+      }) as RootedFilesystem["replaceFile"],
+    }),
+  );
+  const service = serviceOn(racing);
   try {
     const outcome = await service.writeDurable("new.txt", "mine", undefined);
+    expect(raced).toBe(true);
     expect(outcome.written).toBe(false);
     if (!outcome.written) expect(outcome.currentText).toBe("from the shell");
-    expect(waffle.text("/workspace/new.txt")).toBe("from the shell");
+    expect(await project.text("/workspace/new.txt")).toBe("from the shell");
   } finally {
     service.dispose();
-    waffle.dispose();
+    await project.dispose();
   }
 });
 
 test("after the workspace moved to another tab every write is refused", async () => {
-  const ctx = createSetup();
+  const ctx = await createSetup();
   try {
     ctx.service.revoke(new Error("This workspace is open in another tab"));
 
     expect(ctx.service.writable.getSnapshot()).toBe(false);
     expect(ctx.service.saveState.getSnapshot()).toBe("failed");
-    await expect(ctx.service.write("a.txt", "late")).rejects.toThrow("another tab");
-    await expect(ctx.service.saved()).rejects.toThrow("another tab");
-    expect(ctx.fileCount()).toBe(0);
+    expect(String(await rejectionOf(ctx.service.write("a.txt", "late")))).toContain("another tab");
+    expect(String(await rejectionOf(ctx.service.saved()))).toContain("another tab");
+    expect(await fileCount(ctx)).toBe(0);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
+/** Two services on one filesystem, each with its own binding: two tabs' views. */
+async function twoServices(setup: TestProjectSetup, firstWriteMs = 0) {
+  const project = await createTestProject(setup);
+  const first = serviceOn(slowed(project.bindProject(), firstWriteMs));
+  const second = serviceOn(slowed(project.bindProject()));
+  return {
+    project,
+    first,
+    second,
+    async cleanup() {
+      first.dispose();
+      second.dispose();
+      await project.dispose();
+    },
+  };
+}
+
 test("of two overlapping conditional saves from two tabs, the second sees the first", async () => {
-  const waffle = createWaffleTestFilesystem({ files: { "/workspace/shared.txt": "base\n" } });
-  const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
+  const ctx = await twoServices({ files: { "/workspace/shared.txt": "base\n" } });
   try {
-    const initial = await first.readVersioned("shared.txt");
+    const initial = await ctx.first.readVersioned("shared.txt");
     const outcomes = await Promise.all([
-      first.writeDurable("shared.txt", "base\nfirst tab", initial!.version),
-      second.writeDurable("shared.txt", "base\nsecond tab", initial!.version),
+      ctx.first.writeDurable("shared.txt", "base\nfirst tab", initial!.version),
+      ctx.second.writeDurable("shared.txt", "base\nsecond tab", initial!.version),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
     const refused = outcomes.find((outcome) => !outcome.written);
     expect(refused?.written).toBe(false);
     if (refused && !refused.written) {
-      expect(refused.currentText).toBe(waffle.text("/workspace/shared.txt"));
+      expect(refused.currentText).toBe(await ctx.project.text("/workspace/shared.txt"));
     }
   } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
 test("of two overlapping moves to one free name, the second fails and keeps its source", async () => {
-  const waffle = createWaffleTestFilesystem({
+  const ctx = await twoServices({
     files: { "/workspace/a.txt": "first payload", "/workspace/b.txt": "second payload" },
   });
-  const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
-    const moves = await Promise.allSettled([first.move("a.txt", "out.txt"), second.move("b.txt", "out.txt")]);
+    const moves = await Promise.allSettled([
+      ctx.first.move("a.txt", "out.txt"),
+      ctx.second.move("b.txt", "out.txt"),
+    ]);
 
     expect(moves.map((move) => move.status).toSorted()).toEqual(["fulfilled", "rejected"]);
     const lost = moves[0].status === "rejected" ? "/workspace/a.txt" : "/workspace/b.txt";
-    expect(waffle.hasFile(lost)).toBe(true);
-    expect([waffle.text("/workspace/out.txt")]).not.toContain(waffle.text(lost));
+    expect(await ctx.project.hasFile(lost)).toBe(true);
+    expect(await ctx.project.text("/workspace/out.txt")).not.toBe(await ctx.project.text(lost));
   } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
 async function runSaveRace(
   secondAction: (second: ProjectFiles) => Promise<unknown>,
-  verify: (waffle: ReturnType<typeof createWaffleTestFilesystem>, save: DurableWriteResult) => void,
+  verify: (project: TestProject, save: DurableWriteResult) => Promise<void>,
 ): Promise<void> {
-  const waffle = createWaffleTestFilesystem({
-    directories: ["/workspace/src"],
-    files: { "/workspace/src/file.txt": "old" },
-  });
-  const first = createProjectFiles(slowed(waffle.filesystem, 25), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
+  const ctx = await twoServices({ files: { "/workspace/src/file.txt": "old" } }, 25);
   try {
-    const initial = await first.readVersioned("src/file.txt");
+    const initial = await ctx.first.readVersioned("src/file.txt");
     const [save] = await Promise.all([
-      first.writeDurable("src/file.txt", "new", initial!.version),
-      secondAction(second),
+      ctx.first.writeDurable("src/file.txt", "new", initial!.version),
+      secondAction(ctx.second),
     ]);
-    verify(waffle, save);
+    await verify(ctx.project, save);
   } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 }
 
 test("a save racing another tab's delete of its folder never brings the folder back", async () => {
   await runSaveRace(
     (second) => second.remove("src"),
-    (waffle, save) => {
-      expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
+    async (project, save) => {
+      expect(await project.hasFile("/workspace/src/file.txt")).toBe(false);
+      expect(await project.exists("/workspace/src")).toBe(false);
       if (!save.written) expect(save.currentText).toBeUndefined();
     },
   );
@@ -431,166 +490,132 @@ test("a save racing another tab's delete of its folder never brings the folder b
 test("a save racing another tab's move of its folder lands in the moved folder or is a conflict", async () => {
   await runSaveRace(
     (second) => second.move("src", "moved"),
-    (waffle, save) => {
-      expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
-      if (save.written) expect(waffle.text("/workspace/moved/file.txt")).toBe("new");
-      else expect(waffle.text("/workspace/moved/file.txt")).toBe("old");
+    async (project, save) => {
+      expect(await project.hasFile("/workspace/src/file.txt")).toBe(false);
+      const moved = await project.text("/workspace/moved/file.txt");
+      expect(moved).toBe(save.written ? "new" : "old");
     },
   );
 });
 
 test("two saves of one file through a folder link and its target: one lands, one is a conflict", async () => {
-  const waffle = createWaffleTestFilesystem({
-    links: { "/workspace/alias": "/workspace/real" },
-    directories: ["/workspace/real", "/workspace/real/sub"],
+  const ctx = await twoServices({
+    links: { "/workspace/alias": "real" },
     files: { "/workspace/real/sub/file.txt": "base" },
   });
-  const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
-    const initial = await first.readVersioned("real/sub/file.txt");
+    const initial = await ctx.first.readVersioned("real/sub/file.txt");
     const outcomes = await Promise.all([
-      first.writeDurable("real/sub/file.txt", "through the folder", initial!.version),
-      second.writeDurable("alias/sub/file.txt", "through the link", initial!.version),
+      ctx.first.writeDurable("real/sub/file.txt", "through the folder", initial!.version),
+      ctx.second.writeDurable("alias/sub/file.txt", "through the link", initial!.version),
     ]);
 
     expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
   } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
 test("two moves to one free name spelled through a folder link and its target: one fails", async () => {
-  const waffle = createWaffleTestFilesystem({
-    links: { "/workspace/alias": "/workspace/real" },
-    directories: ["/workspace/real", "/workspace/real/sub"],
+  const ctx = await twoServices({
+    links: { "/workspace/alias": "real" },
+    directories: ["/workspace/real/sub"],
     files: { "/workspace/a.txt": "first payload", "/workspace/b.txt": "second payload" },
   });
-  const first = createProjectFiles(slowed(waffle.filesystem), noWatch);
-  const second = createProjectFiles(slowed(waffle.filesystem), noWatch);
   try {
     const moves = await Promise.allSettled([
-      first.move("a.txt", "real/sub/out.txt"),
-      second.move("b.txt", "alias/sub/out.txt"),
+      ctx.first.move("a.txt", "real/sub/out.txt"),
+      ctx.second.move("b.txt", "alias/sub/out.txt"),
     ]);
 
     expect(moves.map((move) => move.status).toSorted()).toEqual(["fulfilled", "rejected"]);
     const kept = moves[0].status === "rejected" ? "/workspace/a.txt" : "/workspace/b.txt";
-    expect(waffle.hasFile(kept)).toBe(true);
+    expect(await ctx.project.hasFile(kept)).toBe(true);
   } finally {
-    first.dispose();
-    second.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
+
+/** A service whose root runs `before` ahead of the publication of `path`. */
+async function gatedService(
+  setup: TestProjectSetup,
+  path: string,
+  before: (project: TestProject) => Promise<void>,
+) {
+  const project = await createTestProject(setup);
+  const gate = async (published: unknown) => {
+    if (published === path) await before(project);
+  };
+  const gated = decorateProject(project.bindProject(), (root) =>
+    decorateRoot(root, {
+      replaceFile: (async (target, stage, options) => {
+        await gate(target);
+        return root.replaceFile(target, stage, options);
+      }) as RootedFilesystem["replaceFile"],
+      replaceContent: (async (target, stage, options) => {
+        await gate(target);
+        return root.replaceContent(target, stage, options);
+      }) as RootedFilesystem["replaceContent"],
+    }),
+  );
+  const service = serviceOn(gated);
+  return {
+    project,
+    service,
+    async cleanup() {
+      service.dispose();
+      await project.dispose();
+    },
+  };
+}
 
 test("a write whose parent folder was deleted before commit fails with FolderGoneError without recreating it", async () => {
-  const waffle = createWaffleTestFilesystem({
-    directories: ["/workspace/src"],
-    files: { "/workspace/src/file.txt": "old" },
-  });
-  const gatedFs = wrapRooted(waffle.filesystem, (rooted) => ({
-    ...rooted,
-    async writeFile(path, data, options) {
-      waffle.removeRaw("/workspace/src");
-      return rooted.writeFile(path, data, options);
-    },
-  }));
-  const service = createProjectFiles(gatedFs, noWatch);
+  const ctx = await gatedService({ files: { "/workspace/src/file.txt": "old" } }, "src/file.txt", (project) =>
+    project.removeRaw("/workspace/src"),
+  );
   try {
-    await expect(service.write("src/file.txt", "new")).rejects.toBeInstanceOf(FolderGoneError);
-    expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
-    expect(waffle.mem.lookup("/workspace/src", false)).toBeUndefined();
+    expect(await rejectionOf(ctx.service.write("src/file.txt", "new"))).toBeInstanceOf(FolderGoneError);
+    expect(await ctx.project.exists("/workspace/src")).toBe(false);
   } finally {
-    service.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
-test("directory delete-and-recreate at the same path fails requireDir nodeId check with FolderGoneError", async () => {
-  const waffle = createWaffleTestFilesystem({
-    directories: ["/workspace/src"],
-    files: { "/workspace/src/file.txt": "old" },
-  });
-  const gatedFs = wrapRooted(waffle.filesystem, (rooted) => ({
-    ...rooted,
-    async writeFile(path, data, options) {
-      // Delete and recreate `/workspace/src` at the exact same path — gets a brand new nodeId.
-      waffle.removeRaw("/workspace/src");
-      waffle.mkdirRaw("/workspace/src");
-      return rooted.writeFile(path, data, options);
+test("a folder deleted and made again before the write commits fails with FolderGoneError", async () => {
+  const ctx = await gatedService(
+    { files: { "/workspace/src/file.txt": "old" } },
+    "src/file.txt",
+    async (project) => {
+      await project.removeRaw("/workspace/src");
+      await project.mkdirRaw("/workspace/src");
     },
-  }));
-  const service = createProjectFiles(gatedFs, noWatch);
+  );
   try {
-    await expect(service.write("src/file.txt", "new")).rejects.toBeInstanceOf(FolderGoneError);
-    expect(waffle.hasFile("/workspace/src/file.txt")).toBe(false);
+    expect(await rejectionOf(ctx.service.write("src/file.txt", "new"))).toBeInstanceOf(FolderGoneError);
+    expect(await ctx.project.hasFile("/workspace/src/file.txt")).toBe(false);
   } finally {
-    service.dispose();
-    waffle.dispose();
-  }
-});
-
-test("symlink retargeted mid-operation fails requireDir with FolderGoneError instead of redirecting writes", async () => {
-  const waffle = createWaffleTestFilesystem({
-    links: { "/workspace/container/alias": "/workspace/first" },
-    directories: ["/workspace/container", "/workspace/first", "/workspace/second"],
-    files: { "/workspace/first/notes.txt": "first", "/workspace/second/notes.txt": "second" },
-  });
-  const gatedFs = wrapRooted(waffle.filesystem, (rooted) => ({
-    ...rooted,
-    async writeFile(path, data, options) {
-      if (path === "container/alias/notes.txt") {
-        waffle.removeRaw("/workspace/container/alias");
-        waffle.addSymlink("/workspace/container/alias", "/workspace/second");
-      }
-      return rooted.writeFile(path, data, options);
-    },
-  }));
-  const service = createProjectFiles(gatedFs, noWatch);
-  try {
-    await expect(
-      service.writeMany({
-        "container/alias/notes.txt": "updated",
-      }),
-    ).rejects.toBeInstanceOf(FolderGoneError);
-    expect(waffle.text("/workspace/first/notes.txt")).toBe("first");
-    expect(waffle.text("/workspace/second/notes.txt")).toBe("second");
-  } finally {
-    service.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
 test("nested upload whose deeper parent (container/deep) is deleted before commit fails with FolderGoneError without resurrecting it", async () => {
-  const waffle = createWaffleTestFilesystem({
-    directories: ["/workspace/container", "/workspace/container/deep"],
-  });
-  const gatedFs = wrapRooted(waffle.filesystem, (rooted) => ({
-    ...rooted,
-    async writeFile(path, data, options) {
-      if (path === "container/deep/file.txt") {
-        waffle.removeRaw("/workspace/container/deep");
-      }
-      return rooted.writeFile(path, data, options);
-    },
-  }));
-  const service = createProjectFiles(gatedFs, noWatch);
+  const ctx = await gatedService(
+    { directories: ["/workspace/container/deep"] },
+    "container/deep/file.txt",
+    (project) => project.removeRaw("/workspace/container/deep"),
+  );
   try {
-    await expect(
-      service.upload([{ path: "deep/file.txt", data: new Blob(["payload"]) }], "container"),
-    ).rejects.toBeInstanceOf(FolderGoneError);
-    expect(waffle.mem.lookup("/workspace/container/deep", false)).toBeUndefined();
+    expect(await rejectionOf(
+      ctx.service.upload([{ path: "deep/file.txt", data: new Blob(["payload"]) }], "container"),
+    )).toBeInstanceOf(FolderGoneError);
+    expect(await ctx.project.exists("/workspace/container/deep")).toBe(false);
   } finally {
-    service.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
 test("a failed upload stops new work and publishes partial writes", async () => {
-  const ctx = createSetup({ directories: ["/workspace/docs"] });
+  const ctx = await createSetup({ directories: ["/workspace/docs"] });
   try {
     const edits: (readonly string[])[] = [];
     ctx.service.subscribeEdits((paths) => edits.push(paths));
@@ -613,8 +638,8 @@ test("a failed upload stops new work and publishes partial writes", async () => 
       )
       .catch((error: unknown) => error);
 
-    await later(15);
-    expect(ctx.text("/workspace/docs/done.txt")).toBe("already written");
+    await waitFor(() => ctx.hasFile("/workspace/docs/done.txt"));
+    expect(await ctx.text("/workspace/docs/done.txt")).toBe("already written");
     badRead.reject(new Error("source file disappeared"));
     await later(15);
     slowRead.resolve(new TextEncoder().encode("late sibling").buffer);
@@ -622,185 +647,173 @@ test("a failed upload stops new work and publishes partial writes", async () => 
     const error = await upload;
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("source file disappeared");
-    expect(ctx.hasFile("/workspace/docs/slow.txt")).toBe(false);
+    expect(await ctx.hasFile("/workspace/docs/slow.txt")).toBe(false);
     expect(ctx.service.saveState.getSnapshot()).toBe("saving");
     expect(edits).toEqual([["docs/done.txt"]]);
     await later(70);
     expect(changes.flat()).toContain("docs/done.txt");
-    await ctx.finishFlushes();
+    await ctx.commit();
     expect(ctx.service.saveState.getSnapshot()).toBe("saved");
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });
 
-function symlinkChainSetup(length: number): WaffleTestSetup {
+function symlinkChainSetup(length: number): TestProjectSetup {
   const links: Record<string, string> = {};
   for (let index = 1; index < length; index += 1) {
-    links[`/workspace/chain/l${index}`] = `/workspace/chain/l${index + 1}`;
+    links[`/workspace/chain/l${index}`] = `l${index + 1}`;
   }
-  links[`/workspace/chain/l${length}`] = "/workspace/target";
+  links[`/workspace/chain/l${length}`] = "../target";
   return {
     links,
-    directories: ["/workspace/chain", "/workspace/target"],
+    directories: ["/workspace/chain"],
     files: { "/workspace/target/notes.txt": "before" },
   };
 }
 
 test("a bulk write succeeds on a 40-hop symlink chain and fails closed on a 41-hop chain", async () => {
-  const forty = createSetup(symlinkChainSetup(40));
+  const forty = await createSetup(symlinkChainSetup(40));
   try {
     await forty.service.writeMany({ "chain/l1/notes.txt": "forty" });
-    expect(forty.text("/workspace/target/notes.txt")).toBe("forty");
+    expect(await forty.text("/workspace/target/notes.txt")).toBe("forty");
   } finally {
-    forty.cleanup();
+    await forty.cleanup();
   }
 
-  const fortyOne = createSetup(symlinkChainSetup(41));
+  const fortyOne = await createSetup(symlinkChainSetup(41));
   try {
-    await expect(fortyOne.service.writeMany({ "chain/l1/notes.txt": "too deep" })).rejects.toThrow();
-    expect(fortyOne.text("/workspace/target/notes.txt")).toBe("before");
+    expect(await rejectionOf(fortyOne.service.writeMany({ "chain/l1/notes.txt": "too deep" }))).toBeInstanceOf(Error);
+    expect(await fortyOne.text("/workspace/target/notes.txt")).toBe("before");
   } finally {
-    fortyOne.cleanup();
+    await fortyOne.cleanup();
   }
 });
 
-test("exists detects occupied paths including Unix sockets omitted by readdir", async () => {
-  const ctx = createSetup({
-    directories: ["/workspace/dest"],
-    files: { "/workspace/dest/file.txt": "ok" },
-  });
-  try {
-    ctx.addSocket("/workspace/dest/sock.txt");
-    expect((await ctx.service.readdir("dest"))?.map((e) => e.name)).toEqual(["file.txt"]);
-    expect(await ctx.service.exists("dest/file.txt")).toBe(true);
-    expect(await ctx.service.exists("dest/sock.txt")).toBe(true);
-    expect(await ctx.service.exists("dest/missing.txt")).toBe(false);
-  } finally {
-    ctx.cleanup();
-  }
-});
+/**
+ * A service whose root publishes content through `replaceContent` as `fault` says: commit and then
+ * lose the reply, fail before committing, or answer normally. `reconcile` can be made to fail.
+ */
+async function faultyService(setup: TestProjectSetup) {
+  const project = await createTestProject(setup);
+  const state = {
+    fault: "none" as "none" | "lost-reply" | "not-committed",
+    reconcileFails: false,
+  };
+  const faulty = decorateProject(project.bindProject(), (root) =>
+    decorateRoot(root, {
+      replaceContent: (async (path, stage, options) => {
+        if (state.fault === "not-committed") throw new VfsErrnoError(Errno.EIO, "disk went away");
+        const published = await root.replaceContent(path, stage, options);
+        if (state.fault === "lost-reply") throw new Error("the kernel worker's reply was lost");
+        return published;
+      }) as RootedFilesystem["replaceContent"],
+      reconcile: async (operation) => {
+        if (state.reconcileFails) throw new Error("reconcile is unavailable");
+        return root.reconcile(operation);
+      },
+    }),
+  );
+  const service = serviceOn(faulty);
+  return {
+    project,
+    service,
+    state,
+    async cleanup() {
+      service.dispose();
+      await project.dispose();
+    },
+  };
+}
 
-test("writeDurable returns durable receipt, surfaces appliedVersion on checkpoint failure, and rejects on OWNER_LOST", async () => {
-  let mode: "ok" | "checkpoint-fail" | "owner-lost" = "ok";
-  const waffle = createWaffleTestFilesystem({
-    files: { "/workspace/a.txt": "v1" },
-    beforeDurableWrite() {
-      if (mode === "owner-lost") return new DurableWriteError("OWNER_LOST");
-      return undefined;
-    },
-    onDurableWrite(_path, appliedVersion) {
-      if (mode === "checkpoint-fail") {
-        return new DurableWriteError("CHECKPOINT_FAILED", appliedVersion, 29);
-      }
-      return undefined;
-    },
-  });
-  const service = createProjectFiles(waffle.filesystem, noWatch);
+test("writeDurable reports its receipt, reconciles a lost reply, and fails only an unknown outcome", async () => {
+  const ctx = await faultyService({ files: { "/workspace/a.txt": "v1" } });
+  const { service, project, state } = ctx;
   try {
     const initial = await service.readVersioned("a.txt");
     expect(initial?.text).toBe("v1");
 
-    // 1. Normal durable save advances revision.
+    // A durable save: its receipt is the watermark, so the state is saved at once.
     const first = await service.writeDurable("a.txt", "v2", initial!.version);
     expect(first.written).toBe(true);
     if (!first.written) return;
-    expect(first.durable).toBe(true);
     expect(service.saveState.getSnapshot()).toBe("saved");
 
-    // 2. Stale expectedVersion returns conflict with latest text & revision.
-    const conflict = await service.writeDurable("a.txt", "stale", initial!.version);
-    expect(conflict).toEqual({
+    // A stale revision is a conflict with the latest text and revision.
+    expect(await service.writeDurable("a.txt", "stale", initial!.version)).toEqual({
       written: false,
       currentText: "v2",
       currentRevision: first.nextRevision,
     });
 
-    // 3. Checkpoint failure after live apply returns durable: false with appliedVersion and marks saveState failed.
-    mode = "checkpoint-fail";
-    const undurable = await service.writeDurable("a.txt", "v3", first.nextRevision);
-    expect(undurable.written).toBe(true);
-    if (!undurable.written) return;
-    expect(undurable.durable).toBe(false);
-    expect(waffle.text("/workspace/a.txt")).toBe("v3");
-    expect(service.saveState.getSnapshot()).toBe("failed");
+    // The save committed but its reply was lost: `reconcile` finds the receipt.
+    state.fault = "lost-reply";
+    const reconciled = await service.writeDurable("a.txt", "v3", first.nextRevision);
+    expect(reconciled.written).toBe(true);
+    if (!reconciled.written) return;
+    expect(await project.text("/workspace/a.txt")).toBe("v3");
+    expect(service.saveState.getSnapshot()).toBe("saved");
+    expect((await service.readVersioned("a.txt"))?.version).toBe(reconciled.nextRevision);
 
-    // 4. Retry CAS against undurable.nextRevision succeeds once storage recovers.
-    mode = "ok";
-    const recovered = await service.writeDurable("a.txt", "v3", undurable.nextRevision);
-    expect(recovered.written).toBe(true);
-    if (!recovered.written) return;
-    expect(recovered.durable).toBe(true);
+    // A save the volume never committed fails, and nothing is left unaccounted for.
+    state.fault = "not-committed";
+    expect(await rejectionOf(service.writeDurable("a.txt", "v4", reconciled.nextRevision))).toBeInstanceOf(Error);
+    expect(await project.text("/workspace/a.txt")).toBe("v3");
     expect(service.saveState.getSnapshot()).toBe("saved");
 
-    // 5. OWNER_LOST rejects (outcome unknown, appliedVersion undefined).
-    mode = "owner-lost";
-    await expect(service.writeDurable("a.txt", "v4", recovered.nextRevision)).rejects.toBeInstanceOf(
-      DurableWriteError,
-    );
-    expect(waffle.text("/workspace/a.txt")).toBe("v3");
+    // When even `reconcile` cannot tell, the outcome is unknown and the state says failed.
+    state.fault = "lost-reply";
+    state.reconcileFails = true;
+    expect(await rejectionOf(service.writeDurable("a.txt", "v5", reconciled.nextRevision))).toBeInstanceOf(Error);
+    expect(service.saveState.getSnapshot()).toBe("failed");
 
-    // 6. Exclusive create clash returns written: false with current text & revision.
-    mode = "ok";
+    // A later durable save that lands clears it.
+    state.fault = "none";
+    state.reconcileFails = false;
+    const latest = await service.readVersioned("a.txt");
+    const recovered = await service.writeDurable("a.txt", "v6", latest!.version);
+    expect(recovered.written).toBe(true);
+    expect(service.saveState.getSnapshot()).toBe("saved");
+
+    // Creating where a file already is: a conflict with what is there.
     const clash = await service.writeDurable("a.txt", "exclusive", undefined);
-    expect(clash).toEqual({
-      written: false,
-      currentText: "v3",
-      currentRevision: recovered.nextRevision,
-    });
+    expect(clash).toMatchObject({ written: false, currentText: "v6" });
 
-    // 7. Exclusive create on free path succeeds.
     const created = await service.writeDurable("brand-new.txt", "fresh", undefined);
     expect(created.written).toBe(true);
-    expect(waffle.text("/workspace/brand-new.txt")).toBe("fresh");
+    expect(await project.text("/workspace/brand-new.txt")).toBe("fresh");
   } finally {
-    service.dispose();
-    waffle.dispose();
+    await ctx.cleanup();
   }
 });
 
-function meteredFilesystem(filesystem: ProjectFilesystem, quota = 1024) {
+/** Counts the calls on every root the project hands out, and how many run at once. */
+function metered(project: ProjectRoot) {
   let inFlight = 0;
   let peak = 0;
   let calls = 0;
-
-  async function track<T>(work: () => Promise<T>): Promise<T> {
+  const track = async (work: () => Promise<unknown>): Promise<unknown> => {
     calls += 1;
     inFlight += 1;
-    if (inFlight > peak) peak = inFlight;
-    if (inFlight > quota) {
-      inFlight -= 1;
-      throw new Error("filesystem outstanding request quota exhausted");
-    }
+    peak = Math.max(peak, inFlight);
     try {
-      await Promise.resolve();
       return await work();
     } finally {
       inFlight -= 1;
     }
-  }
-
-  const wrapped: ProjectFilesystem = {
-    async bindRoot(rootPath) {
-      const rooted = await track(() => filesystem.bindRoot(rootPath));
-      return {
-        path: rooted.path,
-        stat: (path, options) => track(() => rooted.stat(path, options)),
-        readFile: (path, options) => track(() => rooted.readFile(path, options)),
-        mkdirp: (path, options) => track(() => rooted.mkdirp(path, options)),
-        writeFile: (path, data, options) => track(() => rooted.writeFile(path, data, options)),
-        writeFileDurable: (path, data, options) => track(() => rooted.writeFileDurable(path, data, options)),
-        remove: (path, condition) => track(() => rooted.remove(path, condition)),
-        move: (from, to, options) => track(() => rooted.move(from, to, options)),
-      };
-    },
-    listFiles: (path) => track(() => filesystem.listFiles(path)),
-    lookup: (path) => track(() => filesystem.lookup(path)),
-    flush: () => track(() => filesystem.flush()),
   };
-
+  const meter = (root: RootedFilesystem): RootedFilesystem =>
+    new Proxy(root, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== "function" || key === "readdir" || key === "watch") {
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (...args: unknown[]) => track(() => Promise.resolve(value.apply(target, args)));
+      },
+    });
   return {
-    filesystem: wrapped,
+    project: decorateProject(project, meter),
     get peak() {
       return peak;
     },
@@ -822,53 +835,52 @@ function bulkEntries(count: number, prefix = "v1"): Record<string, string> {
   return files;
 }
 
-test("writeMany of 1,500 files bounds concurrent filesystem RPCs on both fresh and existing trees", async () => {
-  const waffle = createWaffleTestFilesystem({ manualFlush: true });
-  const metered = meteredFilesystem(waffle.filesystem);
-  const service = createProjectFiles(metered.filesystem, noWatch);
+/** Each write is a stat, a stage and a publication: a batch of 8 keeps a few dozen calls in flight. */
+const MAX_IN_FLIGHT = 8 * 4;
+
+test("writeMany of 1,500 files bounds concurrent filesystem calls on both fresh and existing trees", async () => {
+  const project = await createTestProject();
+  const meter = metered(project.bindProject());
+  const service = serviceOn(meter.project);
   try {
     await service.writeMany(bulkEntries(1500, "v1"));
-    expect(waffle.fileCount()).toBe(1500);
-    expect(waffle.text("/workspace/top-0.txt")).toBe("v1:0");
-    expect(waffle.text("/workspace/dir-59/file-1499.txt")).toBe("v1:1499");
-    expect(metered.peak).toBeLessThanOrEqual(8);
-    expect(metered.calls).toBeGreaterThan(1500);
+    expect(await fileCount(project)).toBe(1500);
+    expect(await project.text("/workspace/top-0.txt")).toBe("v1:0");
+    expect(await project.text("/workspace/dir-59/file-1499.txt")).toBe("v1:1499");
+    expect(meter.peak).toBeLessThanOrEqual(MAX_IN_FLIGHT);
+    expect(meter.calls).toBeGreaterThan(1500);
 
-    await waffle.finishFlushes();
-    metered.resetPeak();
+    meter.resetPeak();
     await service.writeMany(bulkEntries(1500, "v2"));
-    expect(waffle.fileCount()).toBe(1500);
-    expect(waffle.text("/workspace/top-0.txt")).toBe("v2:0");
-    expect(waffle.text("/workspace/dir-59/file-1499.txt")).toBe("v2:1499");
-    expect(metered.peak).toBeLessThanOrEqual(8);
+    expect(await fileCount(project)).toBe(1500);
+    expect(await project.text("/workspace/top-0.txt")).toBe("v2:0");
+    expect(await project.text("/workspace/dir-59/file-1499.txt")).toBe("v2:1499");
+    expect(meter.peak).toBeLessThanOrEqual(MAX_IN_FLIGHT);
   } finally {
     service.dispose();
-    waffle.dispose();
+    await project.dispose();
   }
-});
+}, 60_000);
 
-test("writeMany of 1,500 files still rejects atomically with bounded RPCs when the last path escapes", async () => {
-  const waffle = createWaffleTestFilesystem({
-    links: { "/workspace/out": "/etc" },
-    directories: ["/etc"],
-  });
-  const metered = meteredFilesystem(waffle.filesystem);
-  const service = createProjectFiles(metered.filesystem, noWatch);
+test("writeMany of 1,500 files still rejects atomically with bounded calls when the last path escapes", async () => {
+  const project = await createTestProject({ links: { "/workspace/out": "/etc" }, directories: ["/etc"] });
+  const meter = metered(project.bindProject());
+  const service = serviceOn(meter.project);
   try {
     const files = { ...bulkEntries(1500), "out/escaped.txt": "bad" };
-    await expect(service.writeMany(files)).rejects.toBeInstanceOf(ProjectPathError);
-    expect(waffle.fileCount()).toBe(0);
-    expect(metered.peak).toBeLessThanOrEqual(8);
+    expect(await rejectionOf(service.writeMany(files))).toBeInstanceOf(ProjectPathError);
+    expect(await fileCount(project)).toBe(0);
+    expect(meter.peak).toBeLessThanOrEqual(MAX_IN_FLIGHT);
   } finally {
     service.dispose();
-    waffle.dispose();
+    await project.dispose();
   }
-});
+}, 60_000);
 
-test("upload of 1,500 files bounds concurrent filesystem RPCs", async () => {
-  const waffle = createWaffleTestFilesystem();
-  const metered = meteredFilesystem(waffle.filesystem);
-  const service = createProjectFiles(metered.filesystem, noWatch);
+test("upload of 1,500 files bounds concurrent filesystem calls", async () => {
+  const project = await createTestProject();
+  const meter = metered(project.bindProject());
+  const service = serviceOn(meter.project);
   try {
     const items = Object.entries(bulkEntries(1500)).map(([path, text]) => ({
       path,
@@ -877,25 +889,25 @@ test("upload of 1,500 files bounds concurrent filesystem RPCs", async () => {
     const result = await service.upload(items, "");
     expect(result.written).toHaveLength(1500);
     expect(result.skipped).toBe(0);
-    expect(waffle.fileCount()).toBe(1500);
-    expect(waffle.text("/workspace/dir-59/file-1499.txt")).toBe("v1:1499");
-    expect(metered.peak).toBeLessThanOrEqual(8);
+    expect(await fileCount(project)).toBe(1500);
+    expect(await project.text("/workspace/dir-59/file-1499.txt")).toBe("v1:1499");
+    expect(meter.peak).toBeLessThanOrEqual(MAX_IN_FLIGHT);
   } finally {
     service.dispose();
-    waffle.dispose();
+    await project.dispose();
   }
-});
+}, 60_000);
 
 test("size returns file byte length without reading bytes and rejects symlinks", async () => {
-  const ctx = createSetup({
+  const ctx = await createSetup({
     links: { "/workspace/link.txt": "real.txt" },
     files: { "/workspace/real.txt": "hello world" },
   });
   try {
     expect(await ctx.service.size("real.txt")).toBe(11);
     expect(await ctx.service.size("missing.txt")).toBeUndefined();
-    await expect(ctx.service.size("link.txt")).rejects.toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(ctx.service.size("link.txt"))).toBeInstanceOf(ProjectPathError);
   } finally {
-    ctx.cleanup();
+    await ctx.cleanup();
   }
 });

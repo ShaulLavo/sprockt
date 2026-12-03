@@ -1,105 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { DRAG_THRESHOLD_PX, LAYOUT_LIMITS } from "@shaulavo/workbench/core";
-import {
-  applyGlobalPaneGeometry,
-  DEFAULT_LAYOUT,
-  isOpen,
-  parseLayout,
-  resolveTerminalState,
-  serializeLayout,
-  setOpen,
-  toggleTerminalCollapsed,
-  toGlobalPaneGeometry,
-} from "./layout";
+import { DEFAULT_PANE_GEOMETRY, setSplitterOpen } from "@shaulavo/workbench/core";
+import { isPhonePane, isShown, setShown } from "./layout";
 
-describe("parseLayout", () => {
-  test("round-trips a stored layout including 3-state terminal visibility", () => {
-    const collapsed = {
-      ...DEFAULT_LAYOUT,
-      explorer: 300,
-      preview: 0.5,
-      terminal: 320,
-      previewOpen: false,
-      terminalState: "collapsed" as const,
-    };
-    expect(parseLayout(serializeLayout(collapsed))).toEqual(collapsed);
+describe("showing and hiding panes", () => {
+  test("hiding a collapsed terminal removes its tab strip, and showing it opens it", () => {
+    const collapsed = { ...DEFAULT_PANE_GEOMETRY, terminalState: "collapsed" as const };
+    expect(isShown(collapsed, "terminal")).toBe(true);
+    // Workbench's splitter rule keeps a collapsed terminal collapsed; the toggle hides it.
+    expect(setSplitterOpen(collapsed, "terminal", false).terminalState).toBe("collapsed");
 
-    const hidden = { ...collapsed, terminalState: "hidden" as const };
-    expect(parseLayout(serializeLayout(hidden))).toEqual(hidden);
-  });
+    const hidden = setShown(collapsed, "terminal", false);
+    expect(hidden.terminalState).toBe("hidden");
+    expect(isShown(hidden, "terminal")).toBe(false);
 
-  test("migrates legacy terminalOpen: false to hidden", () => {
-    expect(parseLayout('{"terminalOpen":false}').terminalState).toBe("hidden");
-    expect(parseLayout('{"terminalOpen":true}').terminalState).toBe("open");
-  });
-
-  test("falls back to the default for missing, malformed or hostile input", () => {
-    expect(parseLayout(null)).toEqual(DEFAULT_LAYOUT);
-    expect(parseLayout("{not json")).toEqual(DEFAULT_LAYOUT);
-    expect(parseLayout("42")).toEqual(DEFAULT_LAYOUT);
-    expect(parseLayout('{"explorer":"wide","terminalState":"bogus"}')).toEqual(DEFAULT_LAYOUT);
-  });
-
-  test("clamps sizes that would hide or swamp a pane", () => {
-    const parsed = parseLayout('{"explorer":2,"preview":7,"terminal":-50}');
-    expect(parsed.explorer).toBe(LAYOUT_LIMITS.explorerMinPx);
-    expect(parsed.preview).toBe(0.9);
-    expect(parsed.terminal).toBe(LAYOUT_LIMITS.terminalMinPx);
-  });
-});
-
-describe("3-state terminal transitions", () => {
-  test("chevron toggles open <-> collapsed while sidebar toggle hides/shows completely", () => {
-    const collapsed = toggleTerminalCollapsed(DEFAULT_LAYOUT);
-    expect(collapsed.terminalState).toBe("collapsed");
-    expect(isOpen(collapsed, "terminal")).toBe(true);
-    expect(toggleTerminalCollapsed(collapsed).terminalState).toBe("open");
-
-    const hiddenFromCollapsed = setOpen(collapsed, "terminal", false);
-    expect(hiddenFromCollapsed.terminalState).toBe("hidden");
-    expect(isOpen(hiddenFromCollapsed, "terminal")).toBe(false);
-
-    const reopened = setOpen(hiddenFromCollapsed, "terminal", true);
+    const reopened = setShown(hidden, "terminal", true);
     expect(reopened.terminalState).toBe("open");
-    expect(isOpen(reopened, "terminal")).toBe(true);
+    expect(setShown(collapsed, "terminal", true).terminalState).toBe("open");
   });
 
-  test("round-trips through GlobalPaneGeometry while preserving collapsed state on unchanged close", () => {
-    const collapsed = toggleTerminalCollapsed(DEFAULT_LAYOUT);
-    const geom = toGlobalPaneGeometry(collapsed);
-    expect(geom.terminalOpen).toBe(false);
-    expect(
-      applyGlobalPaneGeometry(collapsed, { ...geom, explorerWidthPx: 300 }, "explorer", {
-        source: "drag",
-        dragGrowthPx: 68,
-      }),
-    ).toEqual({
-      ...collapsed,
-      explorer: 300,
-    });
-    expect(
-      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: true }, "terminal", {
-        source: "drag",
-        dragGrowthPx: 140,
-      }).terminalState,
-    ).toBe("open");
-    expect(
-      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: false }, "terminal", {
-        source: "drag",
-        dragGrowthPx: -DRAG_THRESHOLD_PX,
-      }).terminalState,
-    ).toBe("hidden");
-    expect(
-      applyGlobalPaneGeometry(collapsed, { ...geom, terminalOpen: false }, "terminal", {
-        source: "drag",
-        dragGrowthPx: -(DRAG_THRESHOLD_PX - 1),
-      }).terminalState,
-    ).toBe("collapsed");
-    expect(resolveTerminalState("collapsed", false, "terminal", { source: "drag", dragGrowthPx: 0 })).toBe(
-      "collapsed",
-    );
-    expect(applyGlobalPaneGeometry(DEFAULT_LAYOUT, { ...geom, terminalOpen: false }).terminalState).toBe(
-      "hidden",
-    );
+  test("the side panes follow their open flags", () => {
+    const closed = setShown(setShown(DEFAULT_PANE_GEOMETRY, "explorer", false), "preview", false);
+    expect([isShown(closed, "explorer"), isShown(closed, "preview")]).toEqual([false, false]);
+    expect(isShown(setShown(closed, "preview", true), "preview")).toBe(true);
+  });
+
+  test("phone pane names are the four slots and nothing inherited", () => {
+    expect(["files", "code", "preview", "terminal"].every(isPhonePane)).toBe(true);
+    expect(isPhonePane("explorer")).toBe(false);
+    expect(isPhonePane("toString")).toBe(false);
   });
 });

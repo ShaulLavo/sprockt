@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { textEncoder } from "../bytes.ts";
-import { collectFiles, writeFiles } from "./entries.ts";
+import { writeFiles } from "./entries.ts";
 import { MemoryFs } from "./memory.ts";
 import { normalizePath } from "./path.ts";
 
@@ -19,8 +19,8 @@ describe("normalizePath", () => {
   });
 });
 
-describe("MemoryFs with writeFiles and collectFiles", () => {
-  test("writes nested entries and reads them back sorted, with modes", async () => {
+describe("MemoryFs with writeFiles", () => {
+  test("writes nested entries with modes", async () => {
     const fs = new MemoryFs();
     await writeFiles(
       fs,
@@ -37,13 +37,7 @@ describe("MemoryFs with writeFiles and collectFiles", () => {
     expect(await fs.stat("proj/missing")).toBeUndefined();
     const names = (await fs.readdir("proj")).map((entry) => `${entry.kind}:${entry.name}`).sort();
     expect(names).toEqual(["directory:node_modules", "directory:src", "file:run.sh"]);
-    const files = await collectFiles(fs, "proj");
-    expect(files.map((entry) => [entry.path, entry.mode])).toEqual([
-      ["run.sh", 0o755],
-      ["src/deep/a.ts", 0o644],
-      ["src/z.ts", 0o644],
-    ]);
-    expect((await collectFiles(fs, "proj", { excludeDirs: [] })).length).toBe(4);
+    expect(await fs.stat("proj/src/deep/a.ts")).toEqual({ kind: "file", size: 1, mode: 0o644 });
   });
 
   test("refuses writes without a parent and paths outside the root", async () => {

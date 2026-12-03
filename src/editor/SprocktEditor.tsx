@@ -5,6 +5,7 @@ import {
   createDerivedSubscribable,
   createSubscribable,
   isCoarsePointerViewport,
+  originalDocumentPath,
   type Subscribable,
 } from "@shaulavo/workbench/core";
 import { useSubscribable, useViewportMode } from "@shaulavo/workbench";
@@ -46,7 +47,6 @@ import {
 } from "../workspace/session/slots";
 import {
   adjacentTab,
-  originalPath,
   tabsToClose,
   type SprocktEditor as SprocktEditorController,
   type TabCloseScope,
@@ -117,7 +117,7 @@ function updateStatusBar(
   const path = attachment?.documentId ?? undefined;
   status.set(
     STATUS_SLOT.language,
-    path ? { text: languageLabelForPath(originalPath(path)), side: "end", order: 11 } : undefined,
+    path ? { text: languageLabelForPath(originalDocumentPath(path)), side: "end", order: 11 } : undefined,
   );
 }
 
@@ -227,7 +227,7 @@ function buildTabMenuItems(
     {
       label: EDITOR_COPY.tabMenu.copyPath,
       testId: "tab-menu-copy-path",
-      run: () => void navigator.clipboard?.writeText(originalPath(path)).catch(() => {}),
+      run: () => void navigator.clipboard?.writeText(originalDocumentPath(path)).catch(() => {}),
     },
   );
   return items;
@@ -552,7 +552,7 @@ export function SprocktEditor(props: {
     controller.requestClose(targets);
   }
 
-  const displayedName = displayed === undefined ? undefined : originalPath(displayed);
+  const displayedName = displayed === undefined ? undefined : originalDocumentPath(displayed);
   const autoFocusFromPalette = !narrow && !isCoarsePointerViewport();
 
   return (
@@ -578,7 +578,7 @@ export function SprocktEditor(props: {
           tabBarClassName="editor-tabs"
           tabBarTestId="editor-tabs"
           tabStripRef={tabStrip}
-          renderTabIcon={(tab) => <FileIcon path={originalPath(tab.path ?? tab.id)} />}
+          renderTabIcon={(tab) => <FileIcon path={originalDocumentPath(tab.path ?? tab.id)} />}
           tabTestId={() => "editor-tab"}
           dirtyTestId={(tab) => (tab.id === displayed ? "editor-dirty" : undefined)}
           onReorderTab={(_gid, fromIndex, toIndex) => controller.move(fromIndex, toIndex)}

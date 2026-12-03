@@ -1,11 +1,14 @@
 // Small helpers over Waffle's `RootedFilesystem` (`@waffle-os/runtime`): errno checks, optional
 // reads and stats, whole-file publication through a stage, and a recursive remove that never
 // follows links. Paths are relative to the root the handle is bound to.
-import type { DurableReceipt, EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
-
-/** What `RootedFilesystem.stat` returns (the root `PathStat` export is the legacy shape). */
-export type RootedStat = Awaited<ReturnType<RootedFilesystem["stat"]>>;
-type Durability = "visible" | "durable";
+import {
+  Errno,
+  type Durability,
+  type DurableReceipt,
+  type EntryVersion,
+  type RootedFilesystem,
+  type VfsPathStat,
+} from "@waffle-os/runtime";
 
 /**
  * A publication's new version, the volume mutation that made it, and its durable receipt when it
@@ -16,23 +19,6 @@ export interface Published {
   readonly mutation: bigint;
   readonly receipt?: DurableReceipt;
 }
-
-/**
- * POSIX errno values Waffle reports on `error.errno`. Waffle does not export its `Errno` table
- * from a public entry point, so the few Sprockt reacts to are named here.
- */
-export const Errno = {
-  ENOENT: 2,
-  EACCES: 13,
-  EBUSY: 16,
-  EEXIST: 17,
-  ENOTDIR: 20,
-  EISDIR: 21,
-  ERANGE: 34,
-  ENOTEMPTY: 39,
-  ELOOP: 40,
-  ESTALE: 116,
-} as const;
 
 /** The errno a Waffle filesystem error carries, or undefined for any other error. */
 function errnoOf(error: unknown): number | undefined {
@@ -66,7 +52,7 @@ export async function statOrUndefined(
   root: RootedFilesystem,
   path: string,
   follow = false,
-): Promise<RootedStat | undefined> {
+): Promise<VfsPathStat | undefined> {
   try {
     return await root.stat(path, { follow });
   } catch (error) {
@@ -231,7 +217,7 @@ async function ignoreMissing(operation: Promise<unknown>): Promise<void> {
 }
 
 async function removeEntry(root: RootedFilesystem, path: Uint8Array): Promise<void> {
-  let stat: RootedStat;
+  let stat: VfsPathStat;
   try {
     stat = await root.stat(path, { follow: false });
   } catch (error) {

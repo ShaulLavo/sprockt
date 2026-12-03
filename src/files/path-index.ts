@@ -5,8 +5,8 @@
 // only while a recursive watch is registered, and a crawl that straddles a watch gap or a
 // mutation is thrown away (the generation check in `createProjectPathIndex`).
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import type { RootedFilesystem } from "@waffle-os/runtime";
-import { entryName, Errno, hasErrno, isMissing, readEntries, type RootedEntry } from "../lib/fs/rooted";
+import { Errno, type RootedFilesystem } from "@waffle-os/runtime";
+import { entryName, hasErrno, isMissing, readEntries, type RootedEntry } from "../lib/fs/rooted";
 import { isProjectPath } from "../workspace/paths";
 import { isHeavyName, isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";

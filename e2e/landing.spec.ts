@@ -1,5 +1,6 @@
 import type { Browser, Page } from "@playwright/test";
 import { editorText, expect, test } from "./helpers";
+import { admitWebKitDocumentRequests } from "./webkit-navigation";
 
 const TEMPLATE_IDS = [
   "vite-react",
@@ -356,6 +357,7 @@ test("theme choice persists in the same tab across landing and workbench in both
   baseURL,
 }) => {
   const darkContext = await browser.newContext({ baseURL, colorScheme: "dark" });
+  admitWebKitDocumentRequests(darkContext, baseURL);
   const page = await darkContext.newPage();
   const themeColors = () =>
     page.evaluate(() =>
@@ -427,6 +429,7 @@ async function verifySystemColorScheme(
     colorScheme: initial,
     viewport: { width: 1440, height: 900 },
   });
+  admitWebKitDocumentRequests(context, baseURL);
   try {
     const page = await context.newPage();
     const bodyBg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);

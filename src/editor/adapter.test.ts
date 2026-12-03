@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createSubscribable } from "@shaulavo/workbench/core";
+import { createSubscribable, isDetachedDocumentId } from "@shaulavo/workbench/core";
 import {
   getDocumentDraft,
   isDraftEntryDirty,
@@ -17,10 +17,8 @@ import {
   closeTab,
   createSprocktEditor,
   freeName,
-  isDetached,
   moveTab,
   openTab,
-  originalPath,
   pinTab,
   renamedPath,
   renameTabs,
@@ -160,13 +158,7 @@ function makeWorkspace(initial: Record<string, string>) {
 }
 
 describe("tab and path helpers", () => {
-  test("pure tab list and detached path operations", () => {
-    expect(isDetached("\0displaced:1/a.ts")).toBe(true);
-    expect(isDetached("\0unsaved:2/src/a.ts")).toBe(true);
-    expect(isDetached("src/a.ts")).toBe(false);
-    expect(originalPath("\0displaced:1/src/a.ts")).toBe("src/a.ts");
-    expect(originalPath("src/a.ts")).toBe("src/a.ts");
-
+  test("pure tab list and path operations", () => {
     const taken = new Set(["dir/a (draft).txt"]);
     expect(freeName("dir/a.txt", (p) => taken.has(p))).toBe("dir/a (draft 2).txt");
     expect(renamedPath("docs/a.ts", "docs", "guide")).toBe("guide/a.ts");
@@ -376,7 +368,7 @@ describe("createSprocktEditor durable save, recovery, move lock, and close contr
         ws.setDisk("b.ts", "A");
         ws.deleteDisk("a.ts");
       });
-      const detached = editor.tabs.getSnapshot().find((t) => isDetached(t.path));
+      const detached = editor.tabs.getSnapshot().find((t) => isDetachedDocumentId(t.path));
       expect(detached).toBeDefined();
 
       // First save picks "b (draft 2).ts" (skipping occupied "b (draft).ts") and hits checkpoint failure.

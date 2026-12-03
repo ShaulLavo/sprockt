@@ -5,11 +5,10 @@
 // V2), preflights whole batches, uses conditional and no-replace operations, and tracks what
 // storage holds.
 import { createSubscribable } from "@shaulavo/workbench/core";
-import type { DurableReceipt, EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
+import { Errno, type VfsPathStat, type DurableReceipt, type EntryVersion, type RootedFilesystem } from "@waffle-os/runtime";
 import { isPortablePath } from "../lib/fs/path";
 import {
   commit,
-  Errno,
   hasErrno,
   isMissing,
   mkdirp,
@@ -20,7 +19,6 @@ import {
   removeTree,
   type RootedEntry,
   statOrUndefined,
-  type RootedStat,
 } from "../lib/fs/rooted";
 import { createZipBlob } from "../lib/zip/zip";
 import { projectPath, ProjectPathError } from "../workspace/paths";
@@ -102,7 +100,7 @@ function noteMutation(effects: Effects, mutation: bigint): void {
   if (effects.mutation === undefined || mutation > effects.mutation) effects.mutation = mutation;
 }
 
-type StatCache = (path: string, follow: boolean) => Promise<RootedStat | undefined>;
+type StatCache = (path: string, follow: boolean) => Promise<VfsPathStat | undefined>;
 
 interface DestinationPlan {
   /** The deepest part of the destination's folder that exists ("" for the project root). */
@@ -146,7 +144,7 @@ function mapRootedError(error: unknown, path: string): unknown {
 }
 
 function createStatCache(root: RootedFilesystem): StatCache {
-  const cache = new Map<string, Promise<RootedStat | undefined>>();
+  const cache = new Map<string, Promise<VfsPathStat | undefined>>();
   return (path, follow) => {
     const key = `${follow ? "1" : "0"}:${path}`;
     const existing = cache.get(key);
@@ -278,7 +276,7 @@ async function writeContent(
   root: RootedFilesystem,
   path: string,
   content: string | Uint8Array,
-  existing: RootedStat | undefined,
+  existing: VfsPathStat | undefined,
 ): Promise<bigint> {
   if (existing?.kind === "file") {
     return (await publishContent(root, path, content, { durability: "visible" })).mutation;
@@ -528,7 +526,8 @@ export function createProjectFiles(
       publishEffects({ paths: [path] }, [path], kind);
       return { written: true, nextRevision: encodeRevision(published.version) };
     } catch (error) {
-      if (hasErrno(error, Errno.ESTALE, Errno.EEXIST)) {
+      // Changed, created meanwhile, or (for a replace) deleted or moved away: a conflict.
+      if (hasErrno(error, Errno.ESTALE, Errno.EEXIST) || (expectedVersion && isMissing(error))) {
         const latest = await readFileAt(path).catch(() => undefined);
         return { written: false, currentText: latest?.text, currentRevision: latest?.version };
       }

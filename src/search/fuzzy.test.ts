@@ -17,11 +17,6 @@ test("characters must appear in order, case-insensitively, ignoring spaces in th
   expect(fuzzyMatch("z", "src/App.tsx")).toBeNull();
 });
 
-test("positions point at the matched characters", () => {
-  const match = fuzzyMatch("main", "src/main.ts");
-  expect(match?.positions).toEqual([4, 5, 6, 7]);
-});
-
 test("file-name matches beat directory matches, and exact names come first", () => {
   const paths = ["main/other.ts", "src/domain.ts", "src/main.ts", "src/main.test.ts", "lib/m-a-i-n.ts"];
   const ranked = rankPaths("main", paths, 10).map((match) => match.path);

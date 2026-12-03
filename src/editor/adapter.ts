@@ -2,6 +2,8 @@
 // `EditorDocumentAdapter` and `EditorGroupAdapter` (backed by workbench's shared `draft-store`).
 import {
   createSubscribable,
+  isDetachedDocumentId,
+  originalDocumentPath,
   type DocumentConflict,
   type DocumentId,
   type EditorDocumentAdapter,
@@ -124,16 +126,6 @@ export interface SprocktEditor {
   dispose(): void;
 }
 
-/** True for displaced drafts whose key starts with NUL (`\0displaced:...` or legacy `\0unsaved:...`). */
-export const isDetached = (key: string): boolean => key.startsWith("\0");
-
-/** The project path a detached draft came from, or the key itself for an ordinary path. */
-export function originalPath(key: string): string {
-  if (!isDetached(key)) return key;
-  const slash = key.indexOf("/");
-  return slash >= 0 ? key.slice(slash + 1) : key;
-}
-
 /** `dir/a.txt` becomes `dir/a (draft).txt`, then `dir/a (draft 2).txt`, until one is free. */
 export function freeName(path: string, taken: (path: string) => boolean): string {
   const slash = path.lastIndexOf("/");
@@ -234,12 +226,12 @@ export function adjacentTab(
 }
 
 const basenameOf = (path: string): string => {
-  const real = originalPath(path);
+  const real = originalDocumentPath(path);
   return real.slice(real.lastIndexOf("/") + 1);
 };
 
 const dirnameOf = (path: string): string => {
-  const real = originalPath(path);
+  const real = originalDocumentPath(path);
   return real.slice(0, Math.max(real.lastIndexOf("/"), 0));
 };
 
@@ -270,9 +262,9 @@ function buildGroupSnapshot(
   const descriptors = tabs.map((tab): EditorTabDescriptor => {
     const label = basenameOf(tab.path);
     const entry = getDocumentDraft(documents, tab.path);
-    const missing = entry?.missing ?? isDetached(tab.path);
+    const missing = entry?.missing ?? isDetachedDocumentId(tab.path);
     const dirty = entry !== undefined && isDraftEntryDirty(entry);
-    const real = originalPath(tab.path);
+    const real = originalDocumentPath(tab.path);
     const hint = (shared.get(label) ?? 0) > 1 ? dirnameOf(tab.path) || "/" : undefined;
     const title = missing ? `${real} · ${EDITOR_COPY.deletedFile}` : real;
     return {
@@ -348,7 +340,7 @@ function buildLoadedDocument(
   recovered: Draft | undefined,
   onAlreadyMatchesDisk: () => void,
 ): LoadedDocument | undefined {
-  const languageId = languageIdForPath(originalPath(id)) ?? undefined;
+  const languageId = languageIdForPath(originalDocumentPath(id)) ?? undefined;
   if (!disk && !recovered) return undefined;
   if (!disk && recovered) {
     return {
@@ -477,7 +469,7 @@ export function createSprocktEditor(
   }
 
   async function saveDetachedDraft(id: DocumentId, text: string): Promise<WriteOutcome> {
-    const original = originalPath(id);
+    const original = originalDocumentPath(id);
     const known = new Set(
       tabs
         .getSnapshot()
@@ -499,13 +491,13 @@ export function createSprocktEditor(
   const documents: EditorDocumentAdapter = {
     getConflict: () => EMPTY_CONFLICT,
     async loadDocument(id) {
-      const detached = isDetached(id);
+      const detached = isDetachedDocumentId(id);
       const disk = detached ? undefined : await workspace.files.readVersioned(id);
       const recovered = await drafts.recover(id, 0);
       return buildLoadedDocument(id, disk, recovered, () => drafts.settled(id));
     },
     async saveDocument(id, text, expectedRevision) {
-      if (isDetached(id)) return saveDetachedDraft(id, text);
+      if (isDetachedDocumentId(id)) return saveDetachedDraft(id, text);
       const result = await workspace.files.writeDurable(id, text, expectedRevision);
       if (!result.written) {
         return {
@@ -615,7 +607,7 @@ export function createSprocktEditor(
 
   function handlePromotion(fromId: DocumentId, toId: DocumentId): void {
     const entry = getDocumentDraft(documents, toId);
-    if (isDetached(toId)) {
+    if (isDetachedDocumentId(toId)) {
       drafts.handedOver(fromId, toId, entry?.buffer.getRevision() ?? 0);
       retargetTab(fromId, toId, active.getSnapshot());
       leaveUnsaved();
@@ -649,7 +641,7 @@ export function createSprocktEditor(
             autosaveOn.getSnapshot() &&
             workspace.files.writable.getSnapshot() &&
             !entry.discarded &&
-            !isDetached(entry.documentId) &&
+            !isDetachedDocumentId(entry.documentId) &&
             isDraftEntryDirty(entry) &&
             entry.conflict === undefined &&
             !entry.missing,
@@ -658,7 +650,6 @@ export function createSprocktEditor(
     },
     enabled: () => autosaveOn.getSnapshot(),
     writable: () => workspace.files.writable.getSnapshot(),
-    isDetached,
     delay: options.autosaveDelay,
     timers: options.autosaveTimers,
     onError: (error) => console.error("Saving failed", error),
@@ -737,7 +728,7 @@ export function createSprocktEditor(
   }
 
   async function syncOneFromDisk(id: DocumentId): Promise<void> {
-    if (disposed || isDetached(id)) return;
+    if (disposed || isDetachedDocumentId(id)) return;
     const entryBefore = getDocumentDraft(documents, id);
     if (!entryBefore) {
       let present: boolean;
@@ -817,7 +808,7 @@ export function createSprocktEditor(
     if (disposed || removed.length === 0) return false;
     let touched = false;
     for (const id of getOpenDocumentDraftIds(documents)) {
-      if (isDetached(id)) continue;
+      if (isDetachedDocumentId(id)) continue;
       if (removed.some((root) => isSameOrInside(id, root))) {
         syncDocumentDraftFromDisk(documents, id, undefined);
         touched = true;
@@ -1043,7 +1034,7 @@ export function createSprocktEditor(
   });
 
   async function discoverDetached(): Promise<void> {
-    const detached = await drafts.recoverablePaths(isDetached);
+    const detached = await drafts.recoverablePaths(isDetachedDocumentId);
     if (disposed || detached.length === 0) return;
     const openSet = new Set(tabs.getSnapshot().map((tab) => tab.path));
     const missing = detached.filter((path) => !openSet.has(path));

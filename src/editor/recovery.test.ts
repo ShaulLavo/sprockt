@@ -266,17 +266,19 @@ test("recoverablePaths finds unclaimed matching drafts and skips live tabs", asy
   const storage = memoryStorage();
   const locks = memoryLocks();
   const gone = keeper(storage, locks, "tab-1");
-  gone.leave(drafts({ "\u0000unsaved:1/a.txt": { text: "from gone" }, "normal.txt": { text: "n" } }));
+  gone.leave(drafts({ "\u0000displaced:1/a.txt": { text: "from gone" }, "normal.txt": { text: "n" } }));
   gone.release();
   const live = keeper(storage, locks, "tab-2");
-  live.leave(drafts({ "\u0000unsaved:2/b.txt": { text: "from live" } }));
+  live.leave(drafts({ "\u0000displaced:2/b.txt": { text: "from live" } }));
 
   const next = keeper(storage, locks, "tab-3");
-  expect(await next.recoverablePaths((path) => path.startsWith("\u0000"))).toEqual(["\u0000unsaved:1/a.txt"]);
+  expect(await next.recoverablePaths((path) => path.startsWith("\u0000"))).toEqual([
+    "\u0000displaced:1/a.txt",
+  ]);
   live.release();
   expect((await next.recoverablePaths((path) => path.startsWith("\u0000"))).toSorted()).toEqual([
-    "\u0000unsaved:1/a.txt",
-    "\u0000unsaved:2/b.txt",
+    "\u0000displaced:1/a.txt",
+    "\u0000displaced:2/b.txt",
   ]);
 });
 

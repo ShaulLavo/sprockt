@@ -3,8 +3,9 @@
 // (`workspaces.create`), and every writer holds the workspace's exclusive lease through
 // `workspaces.open`, which never takes a workspace from another tab. Only `waffle/workspaces`
 // is loaded, so `waffle/runtime.ts` stays unloaded.
+import { Errno } from "@waffle-os/runtime";
 import { workspaces, type WorkspaceSession } from "@waffle-os/runtime/workspaces";
-import { Errno, hasErrno } from "../lib/fs/rooted";
+import { hasErrno } from "../lib/fs/rooted";
 import { notifyWorkspaceWriterSettled } from "../workspace/hint";
 import { isWorkspaceId } from "../workspace/paths";
 import { replaceRoute } from "./navigation";

@@ -15,11 +15,15 @@ import "./terminal.css";
 export interface TerminalPanelProps {
   readonly scheme: Subscribable<"light" | "dark">;
   readonly hotkeys: HotkeyAdapter;
-  /** Collapsed shows only the tab strip. */
+  /**
+   * Collapsed shows only the tab strip. The desktop grid owns the state and the header's collapse
+   * button; this copy styles the header and decides whether a new terminal must expand the pane.
+   */
   readonly collapsed: boolean;
   /** False while another pane fills a phone screen. */
   readonly shown: boolean;
-  onToggleCollapsed(): void;
+  /** Opens a collapsed or hidden pane, for a new or split terminal. */
+  onExpand(): void;
   onOpenFile?(path: string, location?: { readonly line?: number; readonly column?: number }): void;
 }
 
@@ -68,13 +72,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
 
   function create(): void {
     const id = terminals.create();
-    if (props.collapsed) props.onToggleCollapsed();
+    if (props.collapsed) props.onExpand();
     focusTerminal(id);
   }
 
   function toggleSplit(): void {
     terminals.toggleSplit();
-    if (props.collapsed) props.onToggleCollapsed();
+    if (props.collapsed) props.onExpand();
     focusTerminal(terminals.tabs.getSnapshot().focused);
   }
 
@@ -111,8 +115,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
         adapter={bridge.adapter}
         hotkeys={props.hotkeys}
         active={props.shown}
-        collapsed={props.collapsed}
-        onToggleCollapsed={props.onToggleCollapsed}
         keepAlive
         splitCreatesSession
         theme={themeOverride}

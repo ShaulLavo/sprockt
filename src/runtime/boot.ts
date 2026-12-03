@@ -3,12 +3,12 @@
 // about UI.
 import { installShellCommands } from "bash-web";
 import { installBunAdapters, installBunSharedObjects, type BunNetworkOptions } from "bun-wasm";
-import { createRuntime, type MountSpec, type RootedFilesystem, type Runtime } from "@waffle-os/runtime";
+import { Errno, createRuntime, type MountSpec, type RootedFilesystem, type Runtime } from "@waffle-os/runtime";
 import type { GuestLauncher } from "@waffle-os/runtime/programs";
 import { workspaces } from "@waffle-os/runtime/workspaces";
 import { installBase } from "waffle-base";
 import { createGitPackage } from "waffle-git/program";
-import { Errno, hasErrno, mkdirp } from "../lib/fs/rooted";
+import { hasErrno, mkdirp } from "../lib/fs/rooted";
 import { PROJECT_ROOT } from "../workspace/paths";
 import { runtimeAssets } from "./assets";
 import { bootUntilHandedOver } from "./handover";
@@ -94,7 +94,7 @@ function workspaceMounts(id: string): readonly MountSpec[] {
   return [
     { at: "/", type: "diskfs", workspace: id },
     { at: "/tmp", type: "tmpfs", rootMode: 0o1777, createMountPoint: true },
-    { at: "/run", type: "tmpfs", rootMode: 0o755, createMountPoint: true, allowSharedMapping: true },
+    { at: "/run", type: "tmpfs", rootMode: 0o755, createMountPoint: true },
     { at: "/proc", type: "procfs", createMountPoint: true },
     { at: "/dev", type: "devfs", createMountPoint: true },
   ];

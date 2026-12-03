@@ -1,10 +1,10 @@
 // Three-way unsaved changes dialog backed by `@shaulavo/workbench`'s Base UI `UnsavedChangesDialog`.
 import { UnsavedChangesDialog as WorkbenchUnsavedChangesDialog } from "@shaulavo/workbench";
-import { originalPath } from "./adapter";
+import { originalDocumentPath } from "@shaulavo/workbench/core";
 import { EDITOR_COPY } from "./copy";
 
 const basename = (path: string) => {
-  const real = originalPath(path);
+  const real = originalDocumentPath(path);
   return real.slice(real.lastIndexOf("/") + 1);
 };
 

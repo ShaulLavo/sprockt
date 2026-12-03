@@ -133,7 +133,7 @@ interface SessionEntry {
   toldSize: TerminalSize;
   closed: boolean;
   failureMessage?: string;
-  browserSession?: ManagedBrowserSession;
+  exitCode?: number;
   process?: TerminalProcess;
   viewBinding?: TerminalViewBinding;
   disposal?: Promise<void>;
@@ -147,6 +147,16 @@ const NOOP_ATTACHMENT: TerminalAttachment = {
   resize: () => {},
   detach: () => {},
 };
+
+/**
+ * The shell's exit status from bash-web's `exited` detail ("exit status N": its code, or 128 + the
+ * signal that ended it). The detail is the one place it is reported when the shell exits before
+ * its first prompt, since boot then rejects and there is no session to read `exitStatus` from.
+ */
+function exitStatusOf(detail: string | undefined): number | undefined {
+  const match = /^exit status (\d+)$/.exec(detail ?? "");
+  return match ? Number(match[1]) : undefined;
+}
 
 function wrapBrowserSession(
   browserSession: ManagedBrowserSession,
@@ -311,14 +321,21 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (nextState === "exited") {
       entry.process = undefined;
+      entry.exitCode = exitStatusOf(detail);
+      // Kept in the page console, so a test trace shows why a shell ended.
+      console.warn(`Terminal ${entry.id} exited: ${detail ?? "no status"}`);
       updateEntryState(entry, "exited");
       resolveWaiters(entry.id, { ok: false, reason: "exited" });
       for (const view of Array.from(entry.views)) {
         view.awaitingSequenceGround = false;
-        view.onEvent({ type: "exit", exitCode: null });
+        view.onEvent({ type: "exit", exitCode: entry.exitCode ?? null });
       }
       return;
     }
+    // bash-web reports `ready` from inside boot, before boot hands over the session. Until boot
+    // settles there is no process, and a view attaching to a "ready" entry without one would be
+    // told the shell exited. Boot's own settlement moves the entry to `ready`.
+    if (!entry.process) return;
     updateEntryState(entry, nextState);
   }
 
@@ -365,7 +382,6 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
           void trackDisposal(entry);
           return undefined;
         }
-        entry.browserSession = browserSession;
         const resize = (cols: number, rows: number): void => {
           if (cols === entry.toldSize.columns && rows === entry.toldSize.rows) return;
           entry.toldSize = { columns: cols, rows };
@@ -379,7 +395,8 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
         return undefined;
       },
       (error: unknown) => {
-        if (entry.closed || abort.signal.aborted) return undefined;
+        // A shell that exits before its first prompt reports `exited`, then boot rejects.
+        if (entry.closed || abort.signal.aborted || entry.state === "exited") return undefined;
         const message = error instanceof Error ? error.message : String(error);
         handleSessionState(entry, "failed", message);
         return undefined;
@@ -458,7 +475,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (entry.state === "exited" || !entry.process) {
       emitReplaySnapshot(entry.replayRing, onEvent);
-      onEvent({ type: "exit", exitCode: null });
+      onEvent({ type: "exit", exitCode: entry.exitCode ?? null });
       return NOOP_ATTACHMENT;
     }
 

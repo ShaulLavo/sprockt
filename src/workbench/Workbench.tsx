@@ -7,15 +7,17 @@ import {
   createSubscribable,
   isCoarsePointerViewport,
   type GlobalPaneGeometry,
+  type SplitterId,
   type Subscribable,
+  type TerminalPaneState,
 } from "@shaulavo/workbench/core";
 import {
   DesktopSplitGrid,
+  focusPane,
   useSubscribable,
   useViewportMode,
   WorkbenchShell,
   type DesktopMobilePaneTab,
-  type SplitterChangeMeta,
 } from "@shaulavo/workbench";
 import { installWorkspaceFixture } from "../diagnostics/playwright-fixture";
 import { navigate } from "../routing/router";
@@ -35,18 +37,8 @@ import { ActivityBar } from "./ActivityBar";
 import { currentStepLabel } from "./boot-steps";
 import { BootProgress } from "./BootProgress";
 import { ui } from "./copy";
-import { focusPane } from "./focus";
 import { createSprocktHotkeys, SPROCKT_HOTKEY, type SprocktHotkeys } from "./hotkeys";
-import {
-  isOpen,
-  resolveTerminalState,
-  setOpen,
-  setTerminalState,
-  toggleTerminalCollapsed,
-  type PhonePane,
-  type Splitter,
-  type TerminalState,
-} from "./layout";
+import { isShown, PANE_SLOT, setShown, type PhonePane } from "./layout";
 import { createLayoutStore, type LayoutStore } from "./layout-store";
 import { trackPresence } from "./presence";
 import { StatusBar } from "./StatusBar";
@@ -61,18 +53,18 @@ interface FrameState {
   readonly layout: LayoutStore;
   readonly stage: Subscribable<BootStage>;
   readonly rootElement: Subscribable<HTMLElement | null>;
-  readonly previewTerminalState: Subscribable<TerminalState | undefined>;
+  readonly previewTerminalState: Subscribable<TerminalPaneState | undefined>;
   setStage(stage: BootStage): void;
   setRootElement(element: HTMLElement | null): void;
-  setPreviewTerminalState(state: TerminalState | undefined): void;
+  setPreviewTerminalState(state: TerminalPaneState | undefined): void;
 }
 
-function createFrame(workspaceId: string): FrameState {
+function createFrame(): FrameState {
   applyStoredTheme();
   const stage = createSubscribable<BootStage>("storage");
   const rootElement = createSubscribable<HTMLElement | null>(null);
-  const previewTerminalState = createSubscribable<TerminalState | undefined>(undefined);
-  const layout = createLayoutStore(workspaceId);
+  const previewTerminalState = createSubscribable<TerminalPaneState | undefined>(undefined);
+  const layout = createLayoutStore();
   return {
     layout,
     stage,
@@ -90,7 +82,8 @@ interface PaneScope {
   readonly explorerStore: SprocktEditorController;
   readonly hotkeys: SprocktHotkeys;
   readonly tabs: Subscribable<number>;
-  toggleTerminalCollapsed(): void;
+  /** Opens a hidden or collapsed terminal on desktop. */
+  openTerminal(): void;
   dispose(): void;
 }
 
@@ -107,21 +100,20 @@ function focusTerminalOrPane(session: WorkspaceSession, pane: PhonePane): void {
       return;
     }
   }
-  focusPane(pane);
+  focusPane(PANE_SLOT[pane]);
 }
 
 function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   const cleanups: (() => void)[] = [];
   const editor = createSprocktEditor(session);
   cleanups.push(() => editor.dispose());
-  cleanups.push(
-    session.terminals.onRevealRequest(() => {
-      const current = frame.layout.layout.getSnapshot();
-      if (!isPhoneViewport() && current.terminalState !== "open") {
-        frame.layout.set(setTerminalState(current, "open"));
-      }
-    }),
-  );
+  const openTerminal = () => {
+    const current = frame.layout.geometry.getSnapshot();
+    if (!isPhoneViewport() && current.terminalState !== "open") {
+      frame.layout.set({ ...current, terminalState: "open" });
+    }
+  };
+  cleanups.push(session.terminals.onRevealRequest(openTerminal));
   const live = createDerivedSubscribable(frame.stage, (current) => current !== "moved");
   const presence = trackPresence(session.id, live);
   cleanups.push(() => presence.dispose());
@@ -145,27 +137,27 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
   cleanups.push(frame.rootElement.subscribe(syncRoot));
 
   const showOrFocus = (pane: PhonePane) => {
-    const current = frame.layout.layout.getSnapshot();
+    const current = frame.layout.geometry.getSnapshot();
     if (isPhoneViewport()) {
       frame.layout.setActivePane(pane);
     } else if (pane === "files" && !current.explorerOpen) {
-      frame.layout.set(setOpen(current, "explorer", true));
+      frame.layout.set(setShown(current, "explorer", true));
     } else if (pane === "preview" && !current.previewOpen) {
-      frame.layout.set(setOpen(current, "preview", true));
-    } else if (pane === "terminal" && current.terminalState !== "open") {
-      frame.layout.set(setTerminalState(current, "open"));
+      frame.layout.set(setShown(current, "preview", true));
+    } else if (pane === "terminal") {
+      openTerminal();
     }
     queueMicrotask(() => focusTerminalOrPane(session, pane));
   };
 
-  const togglePane = (splitter: Splitter, slot: PhonePane) => {
+  const togglePane = (splitter: SplitterId, slot: PhonePane) => {
     if (isPhoneViewport()) {
       frame.layout.setActivePane(frame.layout.activePane.getSnapshot() === slot ? "code" : slot);
       return;
     }
-    const current = frame.layout.layout.getSnapshot();
-    const nextOpen = !isOpen(current, splitter);
-    frame.layout.set(setOpen(current, splitter, nextOpen));
+    const current = frame.layout.geometry.getSnapshot();
+    const nextOpen = !isShown(current, splitter);
+    frame.layout.set(setShown(current, splitter, nextOpen));
     queueMicrotask(() => focusTerminalOrPane(session, nextOpen ? slot : "code"));
   };
 
@@ -231,9 +223,7 @@ function createPanes(session: WorkspaceSession, frame: FrameState): PaneScope {
     explorerStore,
     hotkeys,
     tabs: presence.count,
-    toggleTerminalCollapsed() {
-      frame.layout.set(toggleTerminalCollapsed(frame.layout.layout.getSnapshot()));
-    },
+    openTerminal,
     dispose() {
       cleanups.reverse();
       for (const cleanup of cleanups) cleanup();
@@ -263,24 +253,10 @@ function PanesBody(props: {
   const phone = shellMode === "phone";
   const effectiveTerminalState = previewTerminalState ?? terminalState;
 
+  // A terminal drag shows its state live: the shell's `data-terminal` and the panel follow it.
   const handlePreviewGeometry = useCallback(
-    (pane: Splitter, next: GlobalPaneGeometry | undefined, meta?: SplitterChangeMeta) => {
-      if (pane !== "terminal") return;
-      if (!next) {
-        frame.setPreviewTerminalState(undefined);
-        return;
-      }
-      frame.setPreviewTerminalState(
-        resolveTerminalState(frame.layout.terminalState.getSnapshot(), next.terminalOpen, pane, meta),
-      );
-    },
-    [frame],
-  );
-
-  const handleCommitGeometry = useCallback(
-    (pane: Splitter, next: GlobalPaneGeometry, meta: SplitterChangeMeta) => {
-      if (pane === "terminal") frame.setPreviewTerminalState(undefined);
-      frame.layout.commitPaneGeometry(pane, next, meta);
+    (pane: SplitterId, next: GlobalPaneGeometry | undefined) => {
+      if (pane === "terminal") frame.setPreviewTerminalState(next?.terminalState);
     },
     [frame],
   );
@@ -307,7 +283,7 @@ function PanesBody(props: {
         hotkeys={panes.hotkeys.adapter}
         collapsed={effectiveTerminalState === "collapsed" && !phone}
         shown={phone ? activePane === "terminal" : effectiveTerminalState !== "hidden"}
-        onToggleCollapsed={panes.toggleTerminalCollapsed}
+        onExpand={panes.openTerminal}
         onOpenFile={(path, location) =>
           panes.explorerStore.open(path, {
             ...location,
@@ -339,7 +315,6 @@ function PanesBody(props: {
       keyboardOpen={keyboardOpen}
       switcherLabel={ui.workbench.panes}
       onPreviewGeometry={handlePreviewGeometry}
-      onCommitGeometry={handleCommitGeometry}
       explorer={explorerNode}
       editor={editorNode}
       preview={previewNode}
@@ -446,7 +421,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
   const { id, frame } = props;
   const shellMode = useViewportMode();
   const stage = useSubscribable(frame.stage);
-  const layout = useSubscribable(frame.layout.layout);
+  const layout = useSubscribable(frame.layout.geometry);
   const previewTerminalState = useSubscribable(frame.previewTerminalState);
   const activePane = useSubscribable(frame.layout.activePane);
   const [ready, setReady] = useState<ReadyWorkspace>();
@@ -559,7 +534,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
 export function Workbench(props: { id: string }) {
   const [frame, setFrame] = useState<FrameState>();
   useEffect(() => {
-    const next = createFrame(props.id);
+    const next = createFrame();
     setFrame(next);
     return () => setFrame(undefined);
   }, [props.id]);
