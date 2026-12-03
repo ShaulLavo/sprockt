@@ -20,21 +20,23 @@ export type SprocktPlatform = "mac" | "windows" | "linux";
 
 function buildSprocktBindings(platform: SprocktPlatform): readonly Binding[] {
   const mac = platform === "mac";
+  // Off macOS, Mod is Control, so these keys belong to the shell (readline history, i-search,
+  // kill ring) while the terminal has focus. Alt+W is the shell's on every platform.
   const outsideTerminal = mac ? undefined : "!Terminal";
   const bindings: Binding[] = [
     { keys: "Mod+B", command: SPROCKT_HOTKEY.toggleExplorer, context: outsideTerminal },
     { keys: "Mod+J", command: SPROCKT_HOTKEY.toggleTerminal, context: outsideTerminal },
     { keys: "Control+`", command: SPROCKT_HOTKEY.toggleTerminal },
     { keys: "Mod+Shift+E", command: SPROCKT_HOTKEY.focusExplorer },
-    { keys: "Mod+1", command: SPROCKT_HOTKEY.focusEditor },
-    { keys: "Mod+2", command: SPROCKT_HOTKEY.focusPreview },
-    { keys: "Mod+3", command: SPROCKT_HOTKEY.focusTerminal },
-    { keys: "Mod+S", command: SPROCKT_HOTKEY.save },
-    { keys: "Mod+P", command: SPROCKT_HOTKEY.quickOpen },
+    { keys: "Mod+1", command: SPROCKT_HOTKEY.focusEditor, context: outsideTerminal },
+    { keys: "Mod+2", command: SPROCKT_HOTKEY.focusPreview, context: outsideTerminal },
+    { keys: "Mod+3", command: SPROCKT_HOTKEY.focusTerminal, context: outsideTerminal },
+    { keys: "Mod+S", command: SPROCKT_HOTKEY.save, context: outsideTerminal },
+    { keys: "Mod+P", command: SPROCKT_HOTKEY.quickOpen, context: outsideTerminal },
     { keys: "Mod+Shift+P", command: SPROCKT_HOTKEY.commandPalette },
     { keys: "F1", command: SPROCKT_HOTKEY.commandPalette },
     { keys: "Mod+Shift+F", command: SPROCKT_HOTKEY.searchInFiles },
-    { keys: "Alt+W", command: SPROCKT_HOTKEY.closeTab },
+    { keys: "Alt+W", command: SPROCKT_HOTKEY.closeTab, context: "!Terminal" },
     {
       keys: mac ? "Mod+Alt+ArrowLeft" : "Control+PageUp",
       command: SPROCKT_HOTKEY.prevTab,
@@ -46,8 +48,8 @@ function buildSprocktBindings(platform: SprocktPlatform): readonly Binding[] {
     { keys: "Mod+F", command: SPROCKT_HOTKEY.find, context: "EditorPane && !EditorSurface" },
   ];
   if (mac) {
-    // macOS also keeps Control+S available for saving in text fields.
-    bindings.push({ keys: "Control+S", command: SPROCKT_HOTKEY.save });
+    // macOS also keeps Control+S available for saving in text fields, but not in the shell.
+    bindings.push({ keys: "Control+S", command: SPROCKT_HOTKEY.save, context: "!Terminal" });
   }
   return bindings;
 }

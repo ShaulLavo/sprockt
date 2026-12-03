@@ -313,14 +313,35 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await assertHomeKeepsPaneOpen("preview", "data-preview");
   await assertHomeKeepsPaneOpen("terminal", "data-terminal");
 
+  // The split layout sizes panes as percentages of a ResizeObserver-measured width and re-renders
+  // after each resize or key press, so read the preview only once its width holds across frames.
+  // Reading right after a key press caught the pre-render width on WebKit in CI.
+  const previewWidth = async () => (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
+  const settledPreviewWidth = async () => {
+    let settled = 0;
+    await expect
+      .poll(async () => {
+        const before = await previewWidth();
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+        );
+        settled = await previewWidth();
+        return settled === before;
+      })
+      .toBe(true);
+    return settled;
+  };
   await page.setViewportSize({ width: 2560, height: 900 });
+  await settledPreviewWidth();
   await page.locator('[data-wb-splitter="preview"]').focus();
   await page.keyboard.press("Home");
-  const previewAtHome = (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
+  const previewAtHome = await settledPreviewWidth();
   expect(previewAtHome).toBeGreaterThanOrEqual(220);
   await page.keyboard.press("ArrowRight");
-  const previewAfterShrink = (await page.locator("#wb-slot-preview").boundingBox())?.width ?? 0;
-  expect(previewAfterShrink).toBeLessThanOrEqual(previewAtHome);
+  expect(await settledPreviewWidth()).toBeLessThanOrEqual(previewAtHome);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   // State 1 -> 3: sidebar terminal button completely hides terminal, tab bar included (0px).
@@ -425,6 +446,61 @@ const editorHasFocus = (page: Page) =>
     const active = document.activeElement;
     return active instanceof HTMLElement && active.closest('[data-testid="editor"]') !== null;
   });
+
+/** Attaches a second view to the focused terminal through the store and returns the text it replays. */
+const replayForNewView = (page: Page) =>
+  page.evaluate(async () => {
+    const terminals = globalThis.sprockt!.workspace!.terminals;
+    const id = terminals.tabs.getSnapshot().focused!;
+    // Attach at the size the shell already has, so the probe does not resize the live PTY.
+    const { columns, rows } = terminals.handle(id)!.size().shell;
+    const decoder = new TextDecoder();
+    let text = "";
+    const abort = new AbortController();
+    const attachment = await terminals.attachView(id, {
+      initialSize: { cols: columns, rows },
+      signal: abort.signal,
+      onEvent: (event) => {
+        if (event.type !== "replay") return;
+        text += typeof event.data === "string" ? event.data : decoder.decode(event.data, { stream: true });
+      },
+    });
+    attachment.detach();
+    abort.abort();
+    return text;
+  });
+
+const usesMacKeymap = (page: Page) =>
+  // Same rule as the app's hotkeys: WebKit on Linux reports a Mac user agent and gets the Mac keymap.
+  page.evaluate(() => /mac/i.test(`${navigator.platform} ${navigator.userAgent}`));
+
+test("the terminal clear key also clears the replay a reattached view would show", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  await runInTerminal(page, "echo SECRET-$((40 + 2))");
+  await expect.poll(() => terminalText(page)).toContain("SECRET-42");
+  expect(await replayForNewView(page)).toContain("SECRET-42");
+
+  const mac = await usesMacKeymap(page);
+  await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.press(mac ? "Meta+K" : "Control+Shift+K");
+  await expect.poll(() => replayForNewView(page)).not.toContain("SECRET-42");
+});
+
+test("off macOS, Ctrl+P in a focused terminal is readline history, not Quick Open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await newWorkspace(page);
+  test.skip(await usesMacKeymap(page), "Ctrl+P belongs to the shell only off macOS");
+  await runInTerminal(page, "echo history-entry");
+  await expect.poll(() => terminalText(page)).toContain("history-entry");
+  await page.locator(".wb-terminal-stage").click();
+  await page.keyboard.press("Control+P");
+  await expect(page.getByTestId("wb-command-palette")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await terminalText(page)).split("history-entry").length - 1)
+    .toBeGreaterThanOrEqual(3);
+});
 
 test("terminal updates its theme live across light and dark toggles, even when hidden or mid-boot", async ({
   page,

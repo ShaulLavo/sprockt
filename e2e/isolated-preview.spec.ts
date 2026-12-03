@@ -316,6 +316,8 @@ test("a workspace deleted and created again under the same id gets a new preview
   browserName,
 }) => {
   test.skip(browserName === "webkit", "Playwright's WebKit can hang in page.goto; run in the other two");
+  // Remove when Sprockt bumps the Waffle pin past the bounded delete; see /work/reports/delete-hang/.
+  test.skip(browserName === "firefox", "Waffle's unbounded IndexedDB deleteDatabase hangs on Firefox");
   const id = await serve(page);
   const before = await frameSrc(page);
   await page.close();
