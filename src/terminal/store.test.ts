@@ -408,7 +408,37 @@ describe("createTerminalStore", () => {
     expect(harness.drivers[0]!.inputs).toEqual(["echo hi"]);
   });
 
-  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
+  test("a shell that exits before its first prompt keeps its exit status when boot then rejects", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    const waitingEvents: TerminalStreamEvent[] = [];
+    const waiting = store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => waitingEvents.push(event),
+    });
+
+    harness.drivers[0]!.emitState("exited", "exit status 129");
+    harness.drivers[0]!.rejectBoot(new Error("Shell session was closed."));
+    await waiting;
+    expect(waitingEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
+    expect(await store.waitForProcess(id)).toEqual({ ok: false, reason: "exited" });
+
+    const reattachEvents: TerminalStreamEvent[] = [];
+    await store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => reattachEvents.push(event),
+    });
+    expect(reattachEvents.at(-1)).toEqual({ type: "exit", exitCode: 129 });
+  });
+
+  test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and reports the exit status", async () => {
     const harness = createFakeSessionHarness();
     const store = createTerminalStore({
       runtime: FAKE_RUNTIME,
@@ -440,7 +470,6 @@ describe("createTerminalStore", () => {
     ]);
 
     // An exited session reports the shell's exit status to live and later views.
-    Object.assign(harness.drivers[0]!.session, { exitStatus: 129 });
     harness.drivers[0]!.emitState("exited", "exit status 129");
     expect(utf8Events.at(-1)).toEqual({ type: "exit", exitCode: 129 });
     utf8Abort.abort();

@@ -51,8 +51,6 @@ type TerminalProcessWaitResult =
 /** Minimal BrowserSession surface required by TerminalStore (allows fast fake sessions in tests). */
 export interface ManagedBrowserSession {
   readonly lastExit: number;
-  /** The shell's own exit status once it has exited: its code, or 128 + the signal that ended it. */
-  readonly exitStatus?: number;
   readonly running: boolean;
   submit(command: string): Promise<void>;
   input(data: string | Uint8Array): void;
@@ -150,6 +148,16 @@ const NOOP_ATTACHMENT: TerminalAttachment = {
   resize: () => {},
   detach: () => {},
 };
+
+/**
+ * The shell's exit status from bash-web's `exited` detail ("exit status N": its code, or 128 + the
+ * signal that ended it). The detail is the one place it is reported when the shell exits before
+ * its first prompt, since boot then rejects and there is no session to read `exitStatus` from.
+ */
+function exitStatusOf(detail: string | undefined): number | undefined {
+  const match = /^exit status (\d+)$/.exec(detail ?? "");
+  return match ? Number(match[1]) : undefined;
+}
 
 function wrapBrowserSession(
   browserSession: ManagedBrowserSession,
@@ -314,7 +322,7 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
     }
     if (nextState === "exited") {
       entry.process = undefined;
-      entry.exitCode = entry.browserSession?.exitStatus;
+      entry.exitCode = exitStatusOf(detail);
       // Kept in the page console, so a test trace shows why a shell ended.
       console.warn(`Terminal ${entry.id} exited: ${detail ?? "no status"}`);
       updateEntryState(entry, "exited");
@@ -382,7 +390,6 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
           browserSession.resize(cols, rows);
         };
         const proc = wrapBrowserSession(browserSession, resize, () => trackDisposal(entry));
-        entry.exitCode ??= browserSession.exitStatus;
         if (entry.state === "exited" || entry.state === "failed") return undefined;
         entry.process = proc;
         if (entry.state === "starting") updateEntryState(entry, "ready");
@@ -390,7 +397,8 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
         return undefined;
       },
       (error: unknown) => {
-        if (entry.closed || abort.signal.aborted) return undefined;
+        // A shell that exits before its first prompt reports `exited`, then boot rejects.
+        if (entry.closed || abort.signal.aborted || entry.state === "exited") return undefined;
         const message = error instanceof Error ? error.message : String(error);
         handleSessionState(entry, "failed", message);
         return undefined;
