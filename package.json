@@ -40,12 +40,17 @@
     "@waffle-os/runtime": "0.0.168",
     "bash-web": "0.0.116",
     "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#30c899e1707183feb0b5cd8eecd0af18aea66834",
+    "fflate": "0.8.3",
     "ghostty-webgpu": "0.3.38",
+    "minimatch": "11.0.10",
+    "modern-tar": "0.8.7",
+    "package-manager-detector": "1.10.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "waffle": "npm:@waffle-os/runtime@0.0.168",
     "waffle-base": "npm:@waffle-os/base@0.0.25",
-    "waffle-git": "npm:@waffle-os/git@0.0.25"
+    "waffle-git": "npm:@waffle-os/git@0.0.25",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
@@ -53,7 +58,6 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
-    "fflate": "0.8.3",
     "jscpd": "5.4.2",
     "knip": "6.41.0",
     "oxfmt": "0.70.0",

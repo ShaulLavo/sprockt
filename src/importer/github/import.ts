@@ -4,7 +4,7 @@ import { decompressionStream, defaultFetch, type Fetch } from "../../lib/bytes.t
 import { GitHubImportError, type ProxyErrorBody, type RepoInfo } from "./errors.ts";
 import { encodeRefPath, isCommitSha, isRefName } from "./names.ts";
 import { chooseSplit, refCandidates, type GitHubSource, type MatchingRefs, type RefSplit } from "./source.ts";
-import { readTar, TarError, type TarHeader } from "./tar.ts";
+import { createTarDecoder, type ParsedTarEntry, type TarHeader } from "modern-tar";
 
 interface ImportLimits {
   /** Compressed archive bytes downloaded. */
@@ -230,7 +230,6 @@ async function unpack(context: Context, split: RefSplit, response: Response): Pr
   const { limits, source } = context;
   if (declared > limits.maxArchiveBytes) throw tooLarge(source, limits.maxArchiveBytes);
   const counter = new UnpackCounter(context, split.subdir);
-  let commit: string | undefined;
   const downloaded = (bytes: number) =>
     context.progress({ stage: "downloading", bytes, files: counter.files.length });
   const stream = response.body
@@ -241,16 +240,11 @@ async function unpack(context: Context, split: RefSplit, response: Response): Pr
     .pipeThrough(
       byteLimit(limits.maxScannedBytes, () => tooLarge(source, limits.maxScannedBytes, "unpacks to")),
     );
+  let commit: string | undefined;
   try {
-    const entries = readTar(stream, {
-      accept: (header) => counter.accept(header),
-      onGlobal: (records) => {
-        commit = records.get("comment") ?? commit;
-      },
-    });
-    for await (const entry of entries) counter.add(entry);
+    commit = await readArchive(stream, counter);
   } catch (error) {
-    throw archiveError(error);
+    throw archiveError(error, context);
   }
   if (split.subdir !== "" && counter.files.length === 0) {
     throw new GitHubImportError(
@@ -269,12 +263,49 @@ async function unpack(context: Context, split: RefSplit, response: Response): Pr
   };
 }
 
-function archiveError(error: unknown): unknown {
-  if (error instanceof GitHubImportError) return error;
-  if (error instanceof TarError)
-    return new GitHubImportError("bad-archive", `The archive is damaged: ${error.message}`);
+/**
+ * Feeds every tar entry to `counter` and returns the commit id `git archive` recorded. Strict mode
+ * checks header checksums, truncation and the end-of-archive marker, and the decoder reads on to
+ * the end of the stream, so gzip validates its trailer before this succeeds.
+ */
+async function readArchive(
+  stream: ReadableStream<Uint8Array>,
+  counter: UnpackCounter,
+): Promise<string | undefined> {
+  const entries = stream.pipeThrough(createTarDecoder({ strict: true })).getReader();
+  let commit: string | undefined;
+  try {
+    // Each body must be consumed before the decoder parses the next header.
+    // oxlint-disable-next-line no-await-in-loop
+    for (let next = await entries.read(); !next.done; next = await entries.read()) {
+      // The commit id is in a pax global header, which modern-tar merges into every later entry.
+      commit = next.value.header.pax?.comment ?? commit;
+      // oxlint-disable-next-line no-await-in-loop
+      counter.add(next.value.header, await readBody(next.value, counter));
+    }
+  } finally {
+    // Stops the download when a limit or a bad entry ends the import early.
+    await entries.cancel().catch(() => undefined);
+  }
+  return commit;
+}
+
+/** Files the counter keeps are read whole; every other body is skipped. */
+async function readBody(entry: ParsedTarEntry, counter: UnpackCounter): Promise<Uint8Array | undefined> {
+  if (entry.header.type !== "file" || !counter.accept(entry.header)) {
+    await entry.body.cancel();
+    return undefined;
+  }
+  return new Response(entry.body).bytes();
+}
+
+/** Our own errors pass through; gzip failures are `TypeError`s; anything else came from the tar decoder. */
+function archiveError(error: unknown, context: Context): unknown {
+  if (error instanceof GitHubImportError || context.signal?.aborted) return error;
   if (error instanceof TypeError)
     return new GitHubImportError("bad-archive", "The archive is not valid gzip data.");
+  if (error instanceof Error)
+    return new GitHubImportError("bad-archive", `The archive is damaged: ${error.message}`);
   return error;
 }
 
@@ -307,8 +338,8 @@ class UnpackCounter {
    * outside the archive's own top-level directory are never accepted.
    */
   relative(header: TarHeader): string | undefined {
-    if (header.path.startsWith("/")) return undefined;
-    const path = normalizePath(header.path);
+    if (header.name.startsWith("/")) return undefined;
+    const path = normalizePath(header.name);
     if (path === undefined || path === "") return undefined;
     this.#root ??= firstSegment(path);
     if (!path.startsWith(`${this.#root}/`)) return undefined;
@@ -331,14 +362,14 @@ class UnpackCounter {
     return true;
   }
 
-  add(entry: TarHeader & { readonly bytes?: Uint8Array }): void {
-    const path = this.relative(entry);
-    if (path === undefined || entry.type === "directory") return;
-    if (!entry.bytes) {
+  add(header: TarHeader, bytes: Uint8Array | undefined): void {
+    const path = this.relative(header);
+    if (path === undefined || header.type === "directory") return;
+    if (!bytes) {
       this.skipped += 1;
       return;
     }
-    this.files.push({ path, bytes: entry.bytes, mode: (entry.mode & 0o111) === 0 ? 0o644 : 0o755 });
+    this.files.push({ path, bytes, mode: ((header.mode ?? 0) & 0o111) === 0 ? 0o644 : 0o755 });
   }
 }
 

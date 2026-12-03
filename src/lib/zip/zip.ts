@@ -1,192 +1,155 @@
-import { collectFiles, DEFAULT_EXCLUDED_DIRS } from "../fs/entries.ts";
-import { normalizePath } from "../fs/path.ts";
-import { DEFAULT_FILE_MODE, type FileEntry, type ProjectFs } from "../fs/types.ts";
-import {
-  arrayBufferBacked,
-  compressBytes,
-  concatBytes,
-  hasCompressionStream,
-  textEncoder,
-} from "../bytes.ts";
-import { crc32 } from "./crc32.ts";
+import { type AsyncTerminable, deflate, type FlateError, deflateSync, Zip, ZipPassThrough } from "fflate";
+import { isPortablePath } from "../fs/path.ts";
+import { DEFAULT_FILE_MODE, type FileEntry } from "../fs/types.ts";
 
-export interface ZipOptions {
-  /** Deflate files where it makes them smaller. Defaults to `true` when `CompressionStream("deflate-raw")` exists. */
-  readonly compress?: boolean;
-  /** Directory names left out at any depth. Defaults to `node_modules` and `.git`. */
-  readonly excludeDirs?: readonly string[];
-  /** Modification time written for every entry. Defaults to now. */
-  readonly date?: Date;
-}
-
-export class ZipError extends Error {}
-
-const LOCAL_SIGNATURE = 0x04034b50;
-const CENTRAL_SIGNATURE = 0x02014b50;
-const END_SIGNATURE = 0x06054b50;
-const VERSION = 20;
-/** "Made by" Unix, so readers honour the permission bits in the external attributes. */
-const MADE_BY_UNIX = (3 << 8) | VERSION;
-const FLAG_UTF8 = 0x0800;
-const STORE = 0;
-const DEFLATE = 8;
-/** Below this, deflate's overhead outweighs any saving. */
+/** Below this, deflate's overhead outweighs any saving, so the file is stored. */
 const MIN_DEFLATE_BYTES = 64;
-/** This writer has no ZIP64 support, so sizes, offsets and the entry count stay under the classic limits. */
-const MAX_UINT32 = 0xffffffff;
+/** fflate's own `zip()` cut-off: smaller files deflate in place, larger ones in a worker. */
+const WORKER_DEFLATE_BYTES = 160_000;
+/** Workers deflating at once; each one is a fresh thread with its own copy of the bytes. */
+const MAX_WORKERS = Math.max(2, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 8));
+const DEFLATE_LEVEL = 6;
+/** "Made by" Unix, so unzip tools honour the permission bits in the external attributes. */
+const MADE_BY_UNIX = 3;
+/** fflate writes classic ZIP without ZIP64, so entry counts, sizes and offsets keep its limits. */
 const MAX_ENTRIES = 0xffff;
-const MAX_NAME_BYTES = 0xffff;
-const LOCAL_HEADER_BYTES = 30;
+const MAX_UINT32 = 0xffffffff;
 
-/** Zips a workspace directory, skipping `node_modules` and `.git` by default. */
-export async function zipWorkspace(fs: ProjectFs, root = "", options: ZipOptions = {}): Promise<Blob> {
-  const entries = await collectFiles(fs, root, { excludeDirs: options.excludeDirs });
-  return createZipBlob(entries, options);
-}
+export class ZipLimitError extends Error {}
 
-/** A ZIP of `entries` as one `Uint8Array`. */
-export async function createZip(
-  entries: Iterable<FileEntry>,
-  options: ZipOptions = {},
-): Promise<Uint8Array<ArrayBuffer>> {
-  return concatBytes(await zipParts(entries, options));
-}
-
-/** A ZIP of `entries` as a `Blob`, built from parts without copying file data into one buffer. */
-export async function createZipBlob(entries: Iterable<FileEntry>, options: ZipOptions = {}): Promise<Blob> {
-  return new Blob(await zipParts(entries, options), { type: "application/zip" });
-}
-
-interface CentralRecord {
-  readonly name: Uint8Array;
-  readonly method: number;
-  readonly crc: number;
-  readonly compressedSize: number;
-  readonly size: number;
-  readonly mode: number;
-}
-
-async function zipParts(
-  entries: Iterable<FileEntry>,
-  options: ZipOptions,
-): Promise<Uint8Array<ArrayBuffer>[]> {
-  const compress = options.compress ?? hasCompressionStream("deflate-raw");
-  const excluded = new Set(options.excludeDirs ?? DEFAULT_EXCLUDED_DIRS);
-  const { time, date } = dosDateTime(options.date ?? new Date());
-  const kept = Array.from(entries).flatMap((entry) => {
-    const path = zipPath(entry.path, excluded);
-    return path === undefined ? [] : [{ entry, path }];
-  });
-  if (kept.length > MAX_ENTRIES) throw new ZipError(`a ZIP without ZIP64 holds at most ${MAX_ENTRIES} files`);
-  // Files compress independently; only the offsets below depend on order.
-  const encoded = await Promise.all(kept.map(({ entry, path }) => encodeEntry(entry, path, compress)));
-  const offsets: number[] = [];
-  let offset = 0;
-  for (const record of encoded) {
-    offsets.push(offset);
-    offset += LOCAL_HEADER_BYTES + record.name.byteLength + record.data.byteLength;
+/**
+ * A file deflated in one piece, from bytes a worker already deflated or in place. `push` it once
+ * with `final` set; it always finishes synchronously. fflate's `Zip` releases entries queued
+ * behind an unfinished one recursively, so a single worker-backed entry ahead of tens of
+ * thousands of files would overflow the stack when it finished.
+ */
+class DeflatedFile extends ZipPassThrough {
+  constructor(
+    filename: string,
+    private readonly deflated: Uint8Array<ArrayBuffer> | undefined,
+  ) {
+    super(filename);
+    this.compression = 8;
   }
-  const parts = encoded.flatMap((record) => [localHeader(record, time, date), record.data]);
-  const central = encoded.map((record, index) => centralHeader(record, offsets[index] ?? 0, time, date));
-  const centralSize = central.reduce((sum, header) => sum + header.byteLength, 0);
-  if (offset + centralSize > MAX_UINT32) throw new ZipError("the ZIP would be larger than 4 GiB");
-  return parts.concat(central, [endRecord(encoded.length, centralSize, offset)]);
+
+  protected override process(chunk: Uint8Array<ArrayBuffer>, final: boolean): void {
+    this.ondata(null, this.deflated ?? deflateSync(chunk, { level: DEFLATE_LEVEL }), final);
+  }
 }
 
-/** The normalized path, or `undefined` when it sits in an excluded directory. */
-function zipPath(path: string, excluded: ReadonlySet<string>): string | undefined {
-  const normalized = normalizePath(path);
-  if (normalized === undefined || normalized === "") throw new ZipError(`"${path}" is not a valid file path`);
-  const dirs = normalized.split("/").slice(0, -1);
-  return dirs.some((dir) => excluded.has(dir)) ? undefined : normalized;
+/**
+ * A ZIP of `entries` with their Unix modes. Each file goes in under its own name through fflate's
+ * streaming `Zip`, so any portable name works, `__proto__` included. Paths must already follow
+ * the portable-path rule (`isPortablePath`); any other is refused instead of writing a name that
+ * could escape on extract. Throws `ZipLimitError` past the classic ZIP limits.
+ */
+export async function createZipBlob(entries: Iterable<FileEntry>, mtime = new Date()): Promise<Blob> {
+  const files = Array.from(entries);
+  checkEntries(files);
+  const deflated = await deflateLargeFiles(files);
+  const parts = zipParts(files, deflated, mtime);
+  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  if (total > MAX_UINT32) throw new ZipLimitError("A ZIP export can be at most 4 GiB.");
+  return new Blob(parts as Uint8Array<ArrayBuffer>[], { type: "application/zip" });
 }
 
-async function encodeEntry(
+function checkEntries(files: readonly FileEntry[]): void {
+  if (files.length > MAX_ENTRIES) {
+    throw new ZipLimitError(
+      `A ZIP export holds at most ${MAX_ENTRIES.toLocaleString("en-US")} files; this project has ${files.length.toLocaleString("en-US")}.`,
+    );
+  }
+  for (const file of files) {
+    if (!isPortablePath(file.path)) throw new Error(`"${file.path}" is not a portable file path`);
+    if (file.bytes.byteLength >= MAX_UINT32) throw new ZipLimitError(`${file.path} is larger than 4 GiB.`);
+  }
+}
+
+/**
+ * Deflates the large files in a few workers at a time. The first failure, whether a worker
+ * reports it or fails to start, stops every worker still running and rejects.
+ */
+function deflateLargeFiles(files: readonly FileEntry[]): Promise<Map<FileEntry, Uint8Array<ArrayBuffer>>> {
+  const large = files.filter((file) => file.bytes.byteLength >= WORKER_DEFLATE_BYTES);
+  const deflated = new Map<FileEntry, Uint8Array<ArrayBuffer>>();
+  const running = new Set<AsyncTerminable>();
+  let next = 0;
+  return new Promise((resolve, reject) => {
+    const fail = (error: unknown): void => {
+      next = large.length;
+      for (const terminate of running) terminate();
+      running.clear();
+      reject(error);
+    };
+    const settle = (
+      task: AsyncTerminable,
+      file: FileEntry,
+      error: FlateError | null,
+      data: Uint8Array<ArrayBuffer>,
+    ): void => {
+      if (!running.delete(task)) return;
+      if (error) {
+        fail(error);
+        return;
+      }
+      deflated.set(file, data);
+      if (running.size === 0 && next >= large.length) resolve(deflated);
+      startNext();
+    };
+    const startNext = (): void => {
+      const file = large[next++];
+      if (!file) return;
+      try {
+        const task: AsyncTerminable = deflate(file.bytes, { level: DEFLATE_LEVEL }, (error, data) =>
+          settle(task, file, error, data),
+        );
+        running.add(task);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    if (large.length === 0) resolve(deflated);
+    for (let i = 0; i < MAX_WORKERS; i++) startNext();
+  });
+}
+
+/** Every entry finishes synchronously, so the archive is complete when this returns. */
+function zipParts(
+  files: readonly FileEntry[],
+  deflated: ReadonlyMap<FileEntry, Uint8Array<ArrayBuffer>>,
+  mtime: Date,
+): Uint8Array[] {
+  const parts: Uint8Array[] = [];
+  let failure: Error | null = null;
+  let done = false;
+  const zip = new Zip((error, chunk, final) => {
+    if (error) {
+      failure ??= error;
+      return;
+    }
+    parts.push(chunk);
+    done ||= final;
+  });
+  for (const file of files) addFile(zip, file, deflated.get(file), mtime);
+  zip.end();
+  if (failure) throw failure;
+  if (!done) throw new Error("The ZIP writer did not finish.");
+  return parts;
+}
+
+function addFile(
+  zip: Zip,
   entry: FileEntry,
-  path: string,
-  compress: boolean,
-): Promise<CentralRecord & { readonly data: Uint8Array<ArrayBuffer> }> {
-  const size = entry.bytes.byteLength;
-  if (size >= MAX_UINT32) throw new ZipError(`${path} is larger than 4 GiB`);
-  const name = textEncoder.encode(path);
-  // Both headers store the name length in 16 bits.
-  if (name.byteLength > MAX_NAME_BYTES)
-    throw new ZipError(`a file path is longer than ${MAX_NAME_BYTES} bytes`);
-  const deflated =
-    compress && size >= MIN_DEFLATE_BYTES ? await compressBytes(entry.bytes, "deflate-raw") : undefined;
-  const useDeflate = deflated !== undefined && deflated.byteLength < size;
-  const data = useDeflate ? deflated : arrayBufferBacked(entry.bytes);
-  return {
-    name,
-    method: useDeflate ? DEFLATE : STORE,
-    crc: crc32(entry.bytes),
-    compressedSize: data.byteLength,
-    size,
-    mode: entry.mode ?? DEFAULT_FILE_MODE,
-    data,
-  };
-}
-
-function localHeader(record: CentralRecord, time: number, date: number): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(LOCAL_HEADER_BYTES + record.name.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, LOCAL_SIGNATURE, true);
-  view.setUint16(4, VERSION, true);
-  view.setUint16(6, FLAG_UTF8, true);
-  view.setUint16(8, record.method, true);
-  view.setUint16(10, time, true);
-  view.setUint16(12, date, true);
-  view.setUint32(14, record.crc, true);
-  view.setUint32(18, record.compressedSize, true);
-  view.setUint32(22, record.size, true);
-  view.setUint16(26, record.name.byteLength, true);
-  view.setUint16(28, 0, true);
-  out.set(record.name, 30);
-  return out;
-}
-
-function centralHeader(
-  record: CentralRecord,
-  offset: number,
-  time: number,
-  date: number,
-): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(46 + record.name.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, CENTRAL_SIGNATURE, true);
-  view.setUint16(4, MADE_BY_UNIX, true);
-  view.setUint16(6, VERSION, true);
-  view.setUint16(8, FLAG_UTF8, true);
-  view.setUint16(10, record.method, true);
-  view.setUint16(12, time, true);
-  view.setUint16(14, date, true);
-  view.setUint32(16, record.crc, true);
-  view.setUint32(20, record.compressedSize, true);
-  view.setUint32(24, record.size, true);
-  view.setUint16(28, record.name.byteLength, true);
-  // Extra length, comment length, disk number start and internal attributes stay 0.
-  view.setUint32(38, ((0o100000 | (record.mode & 0o7777)) << 16) >>> 0, true);
-  view.setUint32(42, offset, true);
-  out.set(record.name, 46);
-  return out;
-}
-
-function endRecord(count: number, centralSize: number, centralOffset: number): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(22);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, END_SIGNATURE, true);
-  view.setUint16(8, count, true);
-  view.setUint16(10, count, true);
-  view.setUint32(12, centralSize, true);
-  view.setUint32(16, centralOffset, true);
-  return out;
-}
-
-/** MS-DOS date and time in local time, which is what unzip tools display. Clamped to 1980..2107. */
-function dosDateTime(when: Date): { time: number; date: number } {
-  const year = Math.min(Math.max(when.getFullYear(), 1980), 2107);
-  return {
-    time: (when.getHours() << 11) | (when.getMinutes() << 5) | Math.floor(when.getSeconds() / 2),
-    date: ((year - 1980) << 9) | ((when.getMonth() + 1) << 5) | when.getDate(),
-  };
+  deflated: Uint8Array<ArrayBuffer> | undefined,
+  mtime: Date,
+): void {
+  const file =
+    entry.bytes.byteLength < MIN_DEFLATE_BYTES
+      ? new ZipPassThrough(entry.path)
+      : new DeflatedFile(entry.path, deflated);
+  file.mtime = mtime;
+  file.os = MADE_BY_UNIX;
+  file.attrs = ((0o100000 | ((entry.mode ?? DEFAULT_FILE_MODE) & 0o7777)) << 16) >>> 0;
+  zip.add(file);
+  file.push(entry.bytes, true);
 }

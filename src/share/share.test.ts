@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FileEntry } from "../lib/fs/types.ts";
-import { compressBytes, textEncoder, toBase64Url } from "../lib/bytes.ts";
+import { compressBytes, textEncoder } from "../lib/bytes.ts";
 import { decodeShareFragment, encodeShareFragment, forkFromGitHubUrl, type ShareFile } from "./share.ts";
 
 const file = (path: string, content: string | Uint8Array, mode?: number): FileEntry => ({
@@ -8,6 +8,8 @@ const file = (path: string, content: string | Uint8Array, mode?: number): FileEn
   bytes: typeof content === "string" ? textEncoder.encode(content) : content,
   ...(mode === undefined ? {} : { mode }),
 });
+
+const toBase64Url = (bytes: Uint8Array) => bytes.toBase64({ alphabet: "base64url", omitPadding: true });
 
 /** A share fragment holding arbitrary text, to feed the decoder hand-made payloads. */
 async function deflatedLink(text: string): Promise<string> {
@@ -67,10 +69,13 @@ describe("share links", () => {
     ["#nothing=here"],
     ["#share=***"],
     ["#share=AAAA"],
+    ["#share=AAAAA"],
+    ["#share=ab+/"],
     ["deflated:not json"],
     [`deflated:${JSON.stringify({ t: 1, f: [] })}`],
     [`deflated:${JSON.stringify({ t: "blank", f: [["../escape", "x"]] })}`],
     [`deflated:${JSON.stringify({ t: "blank", f: [["a", 5]] })}`],
+    [`deflated:${JSON.stringify({ t: "blank", f: [["a", "a+b=", 1]] })}`],
     [`deflated:${JSON.stringify({ t: "vite-react", f: [] })}`],
   ])("rejects the damaged or hostile link %p", async (input) => {
     const link = input.startsWith("deflated:") ? await deflatedLink(input.slice("deflated:".length)) : input;
