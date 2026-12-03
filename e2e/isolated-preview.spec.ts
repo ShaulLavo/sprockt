@@ -504,6 +504,10 @@ test("the Bun.serve + bun:sqlite starter starts automatically and renders", asyn
 test("a starter retries first-open after the dev terminal fails before accepting the job", async ({
   page,
 }) => {
+  // The retry runs the starter's cold `bun install`, like the starter tests around it. Firefox keeps
+  // a Playwright context's IndexedDB on disk, so on a disk with slow fsync that install takes minutes.
+  test.setTimeout(900_000);
+  const patient = { timeout: 600_000 };
   const shell = "**/guests/**/shell-engine.wasm";
   await page.route(shell, (route) => route.fulfill({ status: 503 }));
   await page.goto("/");
@@ -514,7 +518,7 @@ test("a starter retries first-open after the dev terminal fails before accepting
 
   await page.unroute(shell);
   await page.reload();
-  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("5173");
+  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("5173", patient);
   await expect(page.getByTestId("preview-task")).toHaveAttribute("data-status", "running");
 });
 
