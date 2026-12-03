@@ -402,7 +402,8 @@ describe("createTerminalStore", () => {
     const attachment = await attaching;
 
     expect(store.stateOf(id)).toBe("ready");
-    expect(events.map((event) => event.type)).not.toContain("exit");
+    expect(events.map((event) => event.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(events[1]!)).toBe("$ ");
     attachment.write("echo hi");
     expect(harness.drivers[0]!.inputs).toEqual(["echo hi"]);
   });
