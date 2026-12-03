@@ -319,6 +319,10 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
       }
       return;
     }
+    // bash-web reports `ready` from inside boot, before boot hands over the session. Until boot
+    // settles there is no process, and a view attaching to a "ready" entry without one would be
+    // told the shell exited. Boot's own settlement moves the entry to `ready`.
+    if (!entry.process) return;
     updateEntryState(entry, nextState);
   }
 
