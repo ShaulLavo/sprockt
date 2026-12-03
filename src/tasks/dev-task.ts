@@ -85,17 +85,19 @@ export function createDevTask<Command>(options: DevTaskOptions<Command>): DevTas
     for (const listener of listeners) listener(current);
   }
 
+  function markReady(current: Run, ready: boolean): void {
+    if (!ready || current.controller.signal.aborted) return;
+    current.ready = true;
+    emit();
+  }
+
   async function serve(current: Run, command: Command): Promise<void> {
     const { signal } = current.controller;
     const unsubscribe = options.ports.subscribe(emit);
     try {
       const process = await options.spawn(command, signal);
       current.process = process;
-      void process.ready.then((ready) => {
-        if (!ready || signal.aborted) return;
-        current.ready = true;
-        emit();
-      });
+      void process.ready.then((ready) => markReady(current, ready));
       await Promise.race([process.exited, aborted(signal)]);
       process.stop();
       await process.exited;

@@ -5,17 +5,20 @@
 // V2), preflights whole batches, uses conditional and no-replace operations, and tracks what
 // storage holds.
 import { createSubscribable } from "@shaulavo/workbench/core";
-import type { EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
+import type { DurableReceipt, EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
 import { isPortablePath } from "../lib/fs/path";
 import {
+  commit,
   Errno,
   hasErrno,
   isMissing,
   mkdirp,
   publishContent,
   publishFile,
+  readEntries,
   readOrUndefined,
   removeTree,
+  type RootedEntry,
   statOrUndefined,
   type RootedStat,
 } from "../lib/fs/rooted";
@@ -50,6 +53,10 @@ export interface ProjectRoot {
 export interface ProjectWatchCallbacks {
   readonly onUpdate: (update: WatchUpdate) => void;
   readonly onStateChange?: (watching: boolean) => void;
+  /** The volume mutation a batch of watched changes made. */
+  readonly onMutation?: (mutation: bigint) => void;
+  /** Waffle committed every mutation through `throughMutation`. */
+  readonly onDurable?: (throughMutation: bigint) => void;
   /** Binds the project root afresh: the watch calls it again after a terminal gap. */
   readonly acquire: () => Promise<RootedFilesystem>;
 }
@@ -82,6 +89,17 @@ interface Effects {
   readonly removed: string[];
   /** Paths written or created so far: published even if a bulk operation fails partway. */
   readonly partial: string[];
+  /** The latest volume mutation a publication reported. */
+  mutation?: bigint;
+  /**
+   * A folder was made, moved or removed. Waffle does not number those operations for the caller,
+   * so the change ends with one commit, and its watermark covers them.
+   */
+  barrier?: boolean;
+}
+
+function noteMutation(effects: Effects, mutation: bigint): void {
+  if (effects.mutation === undefined || mutation > effects.mutation) effects.mutation = mutation;
 }
 
 type StatCache = (path: string, follow: boolean) => Promise<RootedStat | undefined>;
@@ -94,12 +112,12 @@ interface DestinationPlan {
 const LINK_REFUSAL = "it is a symbolic link, and links are not followed here";
 
 /** An entry version as the opaque revision string editors compare (`FileRevision`). */
-export function encodeRevision(version: EntryVersion): FileRevision {
+function encodeRevision(version: EntryVersion): FileRevision {
   return JSON.stringify([version.file, version.content, version.metadata, version.entry]);
 }
 
 /** The entry version inside a revision string, or undefined when it is not one of ours. */
-export function decodeRevision(revision: FileRevision): EntryVersion | undefined {
+function decodeRevision(revision: FileRevision): EntryVersion | undefined {
   try {
     const parts: unknown = JSON.parse(revision);
     if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) {
@@ -261,18 +279,54 @@ async function writeContent(
   path: string,
   content: string | Uint8Array,
   existing: RootedStat | undefined,
-): Promise<void> {
+): Promise<bigint> {
   if (existing?.kind === "file") {
-    await publishContent(root, path, content, { durability: "visible" });
-    return;
+    return (await publishContent(root, path, content, { durability: "visible" })).mutation;
   }
   try {
-    await publishFile(root, path, content, { condition: { exclusive: true }, durability: "visible" });
+    const created = await publishFile(root, path, content, {
+      condition: { exclusive: true },
+      durability: "visible",
+    });
+    return created.mutation;
   } catch (error) {
     // Created by someone else in between: replace its content like any other write would.
     if (!hasErrno(error, Errno.EEXIST)) throw error;
-    await publishContent(root, path, content, { durability: "visible" });
+    return (await publishContent(root, path, content, { durability: "visible" })).mutation;
   }
+}
+
+/** Every file below the directory at `path`, `node_modules` and `.git` included. */
+async function filesInside(root: RootedFilesystem, path: string): Promise<readonly string[]> {
+  const stat = await createStatCache(root)(path, false);
+  if (stat?.kind !== "directory") return [];
+  return walkFiles(root, path, { prune: false });
+}
+
+/** Writes one planned entry: a file with content, or a directory without. */
+async function writePlanned(
+  root: RootedFilesystem,
+  stat: StatCache,
+  path: string,
+  content: string | Uint8Array | undefined,
+  effects: Effects,
+): Promise<void> {
+  const plan = await preflightDestination(stat, path);
+  const existing = await stat(path, false);
+  await inPlannedFolder(path, async () => {
+    // A folder made here comes before the file's publication, whose mutation covers it.
+    await ensureParent(root, path, plan);
+    if (content !== undefined)
+      return noteMutation(effects, await writeContent(root, path, content, existing));
+    await mkdirp(root, path);
+    effects.barrier = true;
+  });
+}
+
+/** A listing entry as the explorer shows it: sockets are left out, everything else is a file. */
+function dirEntry(name: string, kind: RootedEntry["kind"]): DirEntry[] {
+  if (kind === "directory") return [{ name, kind: "directory" }];
+  return kind === "socket" ? [] : [{ name, kind: "file" }];
 }
 
 /** Outcomes a failed publication reports for certain: anything else may still have committed. */
@@ -295,11 +349,21 @@ export function createProjectFiles(
   const saveState = createSubscribable<SaveState>("saved");
   const writable = createSubscribable(true);
 
-  // A flush is a commit of everything published so far; its receipt is what "saved" means.
-  const persistence = createPersistence(
-    async () => void (await (await project.current()).sync()),
-    (next) => saveState.set(next),
-  );
+  // "saved" follows Waffle's numbers: mutations seen against the durable watermark. Nothing
+  // here flushes on a change; Waffle commits on its own and reports it on the watch.
+  const persistence = createPersistence((next) => saveState.set(next));
+
+  /** One commit, for an action Waffle does not number or a watch gap. Its watermark is returned. */
+  async function barrier(): Promise<bigint | undefined> {
+    try {
+      const through = await commit(await project.current());
+      persistence.clearFailure();
+      return through;
+    } catch (error) {
+      persistence.fail(error);
+      return undefined;
+    }
+  }
 
   async function rootFor(path: string): Promise<RootedFilesystem> {
     projectPath(path);
@@ -340,10 +404,8 @@ export function createProjectFiles(
     effects: Partial<Effects>,
     edited: readonly string[],
     kind: "content" | "structure" = "structure",
-    touchPersistence = true,
   ): void {
     pathIndex.noteLocalMutation(kind, edited);
-    if (touchPersistence) persistence.touch();
     changedProject(effects);
     for (const listener of editListeners) listener(edited);
   }
@@ -359,6 +421,10 @@ export function createProjectFiles(
     try {
       const result = await change(effects);
       publishEffects(effects, effects.paths, kind);
+      if (effects.barrier) {
+        const through = await barrier();
+        if (through !== undefined) persistence.durable(through);
+      }
       return result;
     } catch (error) {
       if (effects.partial.length > 0) {
@@ -366,7 +432,7 @@ export function createProjectFiles(
       }
       throw error;
     } finally {
-      end();
+      end(effects.mutation);
     }
   }
 
@@ -409,32 +475,9 @@ export function createProjectFiles(
     return pathIndex.list(options);
   }
 
-  /** Every file below the directory at `path`, `node_modules` and `.git` included. */
-  async function filesInside(root: RootedFilesystem, path: string): Promise<readonly string[]> {
-    const stat = await createStatCache(root)(path, false);
-    if (stat?.kind !== "directory") return [];
-    return walkFiles(root, path, { prune: false });
-  }
-
-  /** Writes one planned entry: a file with content, or a directory without. */
-  async function writePlanned(
-    root: RootedFilesystem,
-    stat: StatCache,
-    path: string,
-    content: string | Uint8Array | undefined,
-  ): Promise<void> {
-    const plan = await preflightDestination(stat, path);
-    const existing = await stat(path, false);
-    await inPlannedFolder(path, async () => {
-      await ensureParent(root, path, plan);
-      if (content === undefined) await mkdirp(root, path);
-      else await writeContent(root, path, content, existing);
-    });
-  }
-
-  async function writeSingle(path: string, content: string | Uint8Array): Promise<void> {
+  async function writeSingle(path: string, content: string | Uint8Array, effects: Effects): Promise<void> {
     const root = await rootFor(path);
-    await writePlanned(root, createStatCache(root), path, content);
+    await writePlanned(root, createStatCache(root), path, content, effects);
   }
 
   /** Whether a publication that failed with `error` committed anyway, as the volume remembers. */
@@ -442,11 +485,10 @@ export function createProjectFiles(
     root: RootedFilesystem,
     operation: string,
     error: unknown,
-  ): Promise<EntryVersion | undefined> {
+  ): Promise<DurableReceipt | undefined> {
     if (hasErrno(error, ...CERTAIN_FAILURES)) return undefined;
     const outcome = await root.reconcile(operation).catch(() => undefined);
-    if (outcome?.status === "committed" && outcome.receipt.effect === "published")
-      return outcome.receipt.version;
+    if (outcome?.status === "committed" && outcome.receipt.effect === "published") return outcome.receipt;
     // Unknown: the save state stays failed until a later commit succeeds.
     if (outcome?.status !== "not-committed") persistence.fail(error);
     return undefined;
@@ -482,7 +524,8 @@ export function createProjectFiles(
             durability: "durable",
           });
       persistence.clearFailure();
-      publishEffects({ paths: [path] }, [path], kind, false);
+      if (published.receipt) persistence.durable(published.receipt.throughMutation);
+      publishEffects({ paths: [path] }, [path], kind);
       return { written: true, nextRevision: encodeRevision(published.version) };
     } catch (error) {
       if (hasErrno(error, Errno.ESTALE, Errno.EEXIST)) {
@@ -492,8 +535,9 @@ export function createProjectFiles(
       const committed = await committedAnyway(root, operation, error);
       if (committed === undefined) throw mapRootedError(error, path);
       persistence.clearFailure();
-      publishEffects({ paths: [path] }, [path], kind, false);
-      return { written: true, nextRevision: encodeRevision(committed) };
+      persistence.durable(committed.throughMutation);
+      publishEffects({ paths: [path] }, [path], kind);
+      return { written: true, nextRevision: encodeRevision(committed.version) };
     } finally {
       end();
     }
@@ -510,7 +554,7 @@ export function createProjectFiles(
     await inBatches(entries, async ([path, content], isAborted) => {
       if (isAborted()) return;
       effects.partial.push(path);
-      await writePlanned(root, stat, path, content);
+      await writePlanned(root, stat, path, content, effects);
     });
   }
 
@@ -534,7 +578,7 @@ export function createProjectFiles(
           const bytes = item.data && new Uint8Array(await item.data.arrayBuffer());
           if (isAborted()) return;
           effects.partial.push(item.path);
-          await writePlanned(root, stat, item.path, bytes);
+          await writePlanned(root, stat, item.path, bytes, effects);
         });
       },
       accepted.map((item) => item.path),
@@ -561,6 +605,7 @@ export function createProjectFiles(
       if (hasErrno(error, Errno.ENOENT)) throw new Error(`"${from}" does not exist`, { cause: error });
       throw mapRootedError(error, to);
     }
+    effects.barrier = true;
     moveOperations += 1;
     const operation = moveOperations;
     effects.moves.push(
@@ -581,11 +626,18 @@ export function createProjectFiles(
       if (revoked) return;
       pathIndex.setWatchActive(watching);
     },
+    onMutation(mutation) {
+      if (!revoked) persistence.observe(mutation);
+    },
+    onDurable(throughMutation) {
+      if (!revoked) persistence.durable(throughMutation);
+    },
     onUpdate(update) {
       if (revoked) return;
-      // Anything the shell or a program changed is committed with the next flush too.
-      persistence.touch();
       if (update === "resync") {
+        // Changes may have gone unseen: one commit made now covers them, whatever they were.
+        const covered = persistence.unknown();
+        void barrier().then((through) => through !== undefined && covered(through));
         pathIndex.invalidate();
         changedProject({}, true);
         return;
@@ -611,20 +663,14 @@ export function createProjectFiles(
         if (stat?.kind === "symlink") throw new ProjectPathError(path, LINK_REFUSAL);
         if (stat?.kind !== "directory") return undefined;
       }
-      const entries: DirEntry[] = [];
+      let listed: RootedEntry[];
       try {
-        for await (const page of root.readdir(path === "" ? "." : path)) {
-          for (const entry of page) {
-            const name = decoder.decode(entry.name);
-            if (entry.kind === "directory") entries.push({ name, kind: "directory" });
-            else if (entry.kind !== "socket") entries.push({ name, kind: "file" });
-          }
-        }
+        listed = await readEntries(root, path === "" ? "." : path);
       } catch (error) {
         if (isMissing(error)) return undefined;
         throw mapRootedError(error, path);
       }
-      return sortEntries(entries);
+      return sortEntries(listed.flatMap((entry) => dirEntry(decoder.decode(entry.name), entry.kind)));
     },
     read: readText,
     readBytes,
@@ -639,7 +685,7 @@ export function createProjectFiles(
       const root = await rootFor(path);
       return (await createStatCache(root)(path, false)) !== undefined;
     },
-    write: (path, content) => mutate(() => writeSingle(path, content), [path], "content"),
+    write: (path, content) => mutate((effects) => writeSingle(path, content, effects), [path], "content"),
     writeDurable,
     async writeMany(files) {
       const entries = Object.entries(files);
@@ -651,29 +697,40 @@ export function createProjectFiles(
       );
     },
     mkdir: (path) =>
-      mutate(async () => {
-        const root = await rootFor(path);
-        await writePlanned(root, createStatCache(root), path, undefined);
-      }, [path]),
+      mutate(
+        async (effects) => {
+          const root = await rootFor(path);
+          await writePlanned(root, createStatCache(root), path, undefined, effects);
+        },
+        [path],
+      ),
     create: (path, content = "") =>
-      mutate(async () => {
-        const root = await rootFor(path);
-        const plan = await preflightDestination(createStatCache(root), path);
-        await inPlannedFolder(path, async () => {
-          await ensureParent(root, path, plan);
-          try {
-            await publishFile(root, path, content, { condition: { exclusive: true }, durability: "visible" });
-          } catch (error) {
-            if (hasErrno(error, Errno.EEXIST)) throw new DestinationExistsError(path);
-            throw error;
-          }
-        });
-      }, [path]),
+      mutate(
+        async (effects) => {
+          const root = await rootFor(path);
+          const plan = await preflightDestination(createStatCache(root), path);
+          await inPlannedFolder(path, async () => {
+            await ensureParent(root, path, plan);
+            try {
+              const created = await publishFile(root, path, content, {
+                condition: { exclusive: true },
+                durability: "visible",
+              });
+              noteMutation(effects, created.mutation);
+            } catch (error) {
+              if (hasErrno(error, Errno.EEXIST)) throw new DestinationExistsError(path);
+              throw error;
+            }
+          });
+        },
+        [path],
+      ),
     remove: (path) =>
       mutate(
         async (effects) => {
           const root = await rootFor(path);
           const inside = await filesInside(root, path);
+          effects.barrier = true;
           await removeTree(root, path).catch((error: unknown) => {
             throw mapRootedError(error, path);
           });

@@ -1,124 +1,87 @@
 import { expect, test } from "bun:test";
 import { createPersistence, type SaveState } from "./persistence";
 
-/** A flush the test finishes by hand, so the moments before and after it can be observed. */
-function manualFlush() {
-  const pending: PromiseWithResolvers<void>[] = [];
-  return {
-    flush() {
-      const next = Promise.withResolvers<void>();
-      pending.push(next);
-      return next.promise;
-    },
-    get started() {
-      return pending.length;
-    },
-    async finish(index: number, error?: Error) {
-      if (error) pending[index]?.reject(error);
-      else pending[index]?.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    },
-  };
+function tracked() {
+  const states: SaveState[] = [];
+  const persistence = createPersistence((state) => states.push(state));
+  return { persistence, states };
 }
 
-test("a change is `saving` at once and `saved` only after its flush finished", async () => {
-  const storage = manualFlush();
-  const states: SaveState[] = [];
-  const persistence = createPersistence(storage.flush, (state) => states.push(state));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-  persistence.touch();
-  expect(persistence.state).toBe("saving");
-  expect(storage.started).toBe(1);
-
-  await storage.finish(0);
+test("a change is `saving` until the durable watermark reaches its mutation", () => {
+  const { persistence } = tracked();
   expect(persistence.state).toBe("saved");
-  expect(states.at(-1)).toBe("saved");
+  persistence.observe(5n);
+  expect(persistence.state).toBe("saving");
+  persistence.durable(4n);
+  expect(persistence.state).toBe("saving");
+  persistence.durable(5n);
+  expect(persistence.state).toBe("saved");
 });
 
-test("a write in flight is `saving` before it was acknowledged", () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
+test("the watermark never moves back: an older commit reported late changes nothing", () => {
+  const { persistence } = tracked();
+  persistence.observe(9n);
+  persistence.durable(9n);
+  persistence.durable(3n);
+  expect(persistence.state).toBe("saved");
+  persistence.observe(10n);
+  persistence.durable(7n);
+  expect(persistence.state).toBe("saving");
+});
+
+test("a write is `saving` while it runs, and its own mutation holds `saved` back after it ends", () => {
+  const { persistence } = tracked();
+  persistence.durable(2n);
   const end = persistence.begin();
   expect(persistence.state).toBe("saving");
-  end();
-  expect(persistence.state).toBe("saved");
-  expect(storage.started).toBe(0);
-});
-
-test("a change during a flush keeps `saving` until a flush that started after it finished", async () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
-  persistence.touch();
-  persistence.touch();
-  expect(storage.started).toBe(1);
-
-  await storage.finish(0);
+  end(3n);
   expect(persistence.state).toBe("saving");
-  expect(storage.started).toBe(2);
-
-  await storage.finish(1);
+  persistence.durable(3n);
+  expect(persistence.state).toBe("saved");
+  end(99n);
   expect(persistence.state).toBe("saved");
 });
 
-test("settled() resolves with the flush that covers the change, not before", async () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
-  persistence.touch();
-  let settled = false;
-  const waiting = persistence.settled().then(() => (settled = true));
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  await storage.finish(0);
-  await waiting;
-  expect(settled).toBe(true);
-});
-
-test("settled() waits for its own change, not for later ones", async () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
-  persistence.touch();
-  let mine = false;
-  void persistence.settled().then(() => (mine = true));
-
-  // More changes keep arriving, as an install running in the terminal would produce.
-  persistence.touch();
-  await storage.finish(0);
-  expect(mine).toBe(true);
+test("after a gap only a commit made after it can say `saved`, and a newer gap wins", () => {
+  const { persistence } = tracked();
+  persistence.observe(4n);
+  persistence.durable(4n);
+  const first = persistence.unknown();
+  persistence.durable(50n);
   expect(persistence.state).toBe("saving");
-
-  let later = false;
-  void persistence.settled().then(() => (later = true));
-  await Promise.resolve();
-  expect(later).toBe(false);
-  await storage.finish(1);
-  expect(later).toBe(true);
+  const second = persistence.unknown();
+  first(60n);
+  expect(persistence.state).toBe("saving");
+  second(61n);
+  expect(persistence.state).toBe("saved");
 });
 
-test("a failed flush is `failed`, rejects settled(), and the next change tries again", async () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
-  persistence.touch();
-  const waiting = persistence.settled().then(
-    () => "settled",
-    (error: Error) => error.message,
-  );
-  await storage.finish(0, new Error("quota exceeded"));
+test("settled waits for the writes running at the call and their mutations, not later ones", async () => {
+  const { persistence } = tracked();
+  const end = persistence.begin();
+  let done = false;
+  const settled = persistence.settled().then(() => (done = true));
+  end(7n);
+  persistence.observe(20n);
+  persistence.durable(6n);
+  await tick();
+  expect(done).toBe(false);
+  persistence.durable(7n);
+  await settled;
+  expect(done).toBe(true);
+  expect(persistence.state).toBe("saving");
+});
+
+test("a failure is `failed` until cleared, and storage taken away stays failed", async () => {
+  const { persistence } = tracked();
+  persistence.fail(new Error("lost"));
   expect(persistence.state).toBe("failed");
-  expect(await waiting).toBe("quota exceeded");
-
-  persistence.touch();
-  expect(persistence.state).toBe("saving");
-  await storage.finish(1);
+  await expect(persistence.settled()).rejects.toThrow("lost");
+  persistence.clearFailure();
   expect(persistence.state).toBe("saved");
-});
-
-test("after stop() nothing is flushed again and the state stays `failed`", async () => {
-  const storage = manualFlush();
-  const persistence = createPersistence(storage.flush, () => {});
-  persistence.stop(new Error("moved to another tab"));
-  persistence.touch();
+  persistence.stop(new Error("another tab"));
+  persistence.clearFailure();
   expect(persistence.state).toBe("failed");
-  expect(storage.started).toBe(0);
-  await expect(persistence.settled()).rejects.toThrow("moved to another tab");
 });

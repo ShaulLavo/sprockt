@@ -7,9 +7,13 @@ import type { DurableReceipt, EntryVersion, RootedFilesystem } from "@waffle-os/
 export type RootedStat = Awaited<ReturnType<RootedFilesystem["stat"]>>;
 type Durability = "visible" | "durable";
 
-/** A publication's new version, and its durable receipt when it was asked to be durable. */
+/**
+ * A publication's new version, the volume mutation that made it, and its durable receipt when it
+ * was asked to be durable.
+ */
 export interface Published {
   readonly version: EntryVersion;
+  readonly mutation: bigint;
   readonly receipt?: DurableReceipt;
 }
 
@@ -31,7 +35,7 @@ export const Errno = {
 } as const;
 
 /** The errno a Waffle filesystem error carries, or undefined for any other error. */
-export function errnoOf(error: unknown): number | undefined {
+function errnoOf(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("errno" in error)) return undefined;
   const code = (error as { readonly errno?: unknown }).errno;
   return typeof code === "number" ? code : undefined;
@@ -48,13 +52,13 @@ export function isMissing(error: unknown): boolean {
 }
 
 /** Largest file Waffle reads in one call (its `MAX_READ_FILE_MAX_BYTES`). */
-export const MAX_READ_BYTES = 64 * 1024 * 1024;
+const MAX_READ_BYTES = 64 * 1024 * 1024;
 /** Stage chunks stay well under one transport payload. */
 const WRITE_CHUNK = 256 * 1024;
 
 const encoder = new TextEncoder();
 
-export function toBytes(content: string | Uint8Array): Uint8Array {
+function toBytes(content: string | Uint8Array): Uint8Array {
   return typeof content === "string" ? encoder.encode(content) : content;
 }
 
@@ -90,7 +94,7 @@ export async function readOrUndefined(
 }
 
 /** How a publication may replace what is there: anything, only that version, or nothing. */
-export type PublishCondition =
+type PublishCondition =
   | { readonly ifVersion: EntryVersion; readonly exclusive?: never }
   | { readonly exclusive: true; readonly ifVersion?: never }
   | { readonly ifVersion?: never; readonly exclusive?: false };
@@ -169,31 +173,31 @@ export async function publishContent<D extends Durability>(
   }
 }
 
-/**
- * Writes `content` at `path`, creating the file or replacing the content of the one there. An
- * existing file keeps its mode. The parent directory has to exist.
- */
-export async function writeWhole(
-  root: RootedFilesystem,
-  path: string,
-  content: string | Uint8Array,
-): Promise<void> {
-  const existing = await statOrUndefined(root, path, true);
-  if (existing?.kind === "file") {
-    await publishContent(root, path, content, { durability: "visible" });
-    return;
-  }
-  try {
-    await publishFile(root, path, content, { condition: { exclusive: true }, durability: "visible" });
-  } catch (error) {
-    // Created by someone else in between: replace its content like any other write would.
-    if (!hasErrno(error, Errno.EEXIST)) throw error;
-    await publishContent(root, path, content, { durability: "visible" });
-  }
+/** The watermark a sync reported: every mutation through it is durable. Undefined when volatile. */
+export async function commit(root: RootedFilesystem): Promise<bigint | undefined> {
+  const result = await root.sync();
+  return result.kind === "durable" ? result.throughMutation : undefined;
 }
 
 export function mkdirp(root: RootedFilesystem, path: string): Promise<void> {
   return root.mkdir(path, { recursive: true });
+}
+
+/** One entry of a directory listing. */
+export type RootedEntry =
+  ReturnType<RootedFilesystem["readdir"]> extends AsyncIterable<readonly (infer E)[]> ? E : never;
+
+/** Every entry of the directory at `path`, read page by page. */
+export async function readEntries(
+  root: RootedFilesystem,
+  path: string | Uint8Array,
+  pageEntries?: number,
+): Promise<RootedEntry[]> {
+  const entries: RootedEntry[] = [];
+  for await (const page of root.readdir(path, pageEntries ? { pageEntries } : undefined)) {
+    for (const entry of page) entries.push(entry);
+  }
+  return entries;
 }
 
 const nameDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -235,10 +239,7 @@ async function removeEntry(root: RootedFilesystem, path: Uint8Array): Promise<vo
     throw error;
   }
   if (stat.kind !== "directory") return ignoreMissing(root.unlink(path));
-  const names: Uint8Array[] = [];
-  for await (const page of root.readdir(path)) {
-    for (const entry of page) names.push(entry.name);
-  }
+  const names = Array.from(await readEntries(root, path), (entry) => entry.name);
   for (const name of names) {
     // Depth first and one at a time: a directory is empty before it is removed.
     // oxlint-disable-next-line no-await-in-loop

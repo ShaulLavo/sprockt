@@ -6,7 +6,8 @@
 // - `reopened` or `replaced`: the watched root itself went away (an unmount, or the directory
 //   was replaced). The root is acquired again, the watch registered on it, and only then does
 //   the listener resync, so nothing between the old watch's end and the new one is missed.
-// `durable` batches are commit notices, not changes; save status never comes from them.
+// `durable` batches are commit notices, not changes: Waffle committed every mutation through
+// the receipt's `throughMutation`. Save status compares that with the changes' `mutation`.
 import type { RootedFilesystem, Runtime, WatchChange } from "@waffle-os/runtime";
 import { entryName } from "../lib/fs/rooted";
 
@@ -29,6 +30,10 @@ export interface WatchRootOptions {
   onUpdate(update: WatchUpdate): void;
   /** Called when a watch is registered (`true`) and when it ends (`false`). */
   onStateChange?(watching: boolean): void;
+  /** The volume mutation a batch of changes made, before its events are delivered. */
+  onMutation?(mutation: bigint): void;
+  /** Waffle committed every mutation through `throughMutation`. */
+  onDurable?(throughMutation: bigint): void;
   /**
    * Also resync after the first registration, for a listener that takes its first inventory
    * only once the watch is registered and so misses nothing in between.
@@ -46,6 +51,11 @@ function eventsOf(changes: readonly WatchChange[]): WatchEvent[] {
     if (from !== undefined) events.push({ type: "rename", name: from });
   }
   return events;
+}
+
+function deliver(options: WatchRootOptions, mutation: bigint, changes: readonly WatchChange[]): void {
+  options.onMutation?.(mutation);
+  options.onUpdate(eventsOf(changes));
 }
 
 /**
@@ -69,9 +79,10 @@ async function pump(
       const next = await batches.next();
       if (next.done) return false;
       const batch = next.value;
-      if (batch.kind === "changes") options.onUpdate(eventsOf(batch.changes));
-      else if (batch.kind === "gap" && batch.reason === "overflow") options.onUpdate("resync");
-      else if (batch.kind === "gap") return true;
+      if (batch.kind === "durable") options.onDurable?.(batch.receipt.throughMutation);
+      else if (batch.kind === "changes") deliver(options, batch.mutation, batch.changes);
+      else if (batch.reason === "overflow") options.onUpdate("resync");
+      else return true;
     }
     return false;
   } finally {

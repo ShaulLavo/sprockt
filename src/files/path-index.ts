@@ -6,7 +6,7 @@
 // mutation is thrown away (the generation check in `createProjectPathIndex`).
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
 import type { RootedFilesystem } from "@waffle-os/runtime";
-import { entryName, Errno, hasErrno, isMissing } from "../lib/fs/rooted";
+import { entryName, Errno, hasErrno, isMissing, readEntries, type RootedEntry } from "../lib/fs/rooted";
 import { isProjectPath } from "../workspace/paths";
 import { isHeavyName, isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";
@@ -31,22 +31,18 @@ async function listDirectory(
   root: RootedFilesystem,
   directory: string,
 ): Promise<{ readonly name: string; readonly kind: string }[]> {
-  const entries: { name: string; kind: string }[] = [];
+  let listed: RootedEntry[];
   try {
-    for await (const page of root.readdir(directory === "" ? "." : directory, {
-      pageEntries: PAGE_ENTRIES,
-    })) {
-      for (const entry of page) {
-        const name = entryName(entry.name);
-        if (name !== undefined) entries.push({ name, kind: entry.kind });
-      }
-    }
+    listed = await readEntries(root, directory === "" ? "." : directory, PAGE_ENTRIES);
   } catch (error) {
     // Removed while the walk ran, or not readable: what is in it is not listed.
     if (isMissing(error) || hasErrno(error, Errno.EACCES)) return [];
     throw error;
   }
-  return entries;
+  return listed.flatMap((entry) => {
+    const name = entryName(entry.name);
+    return name === undefined ? [] : [{ name, kind: entry.kind }];
+  });
 }
 
 /**

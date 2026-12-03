@@ -9,7 +9,7 @@ import { Errno, hasErrno, mkdirp, publishFile, readOrUndefined } from "../lib/fs
  * touches it. Paths are relative to a `RootedFilesystem` bound at the volume root. Guest
  * programs can write this file too, so it is parsed as untrusted input.
  */
-export const WORKSPACE_META_DIR = ".sprockt";
+const WORKSPACE_META_DIR = ".sprockt";
 export const WORKSPACE_META_PATH = `${WORKSPACE_META_DIR}/workspace.json`;
 const PROJECT_META_DIR = ".sprockt";
 

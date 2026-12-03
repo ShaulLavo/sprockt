@@ -178,6 +178,7 @@ async function fill(
     await writeMeta(writer, { ...complete, state: INCOMPLETE });
     signal?.throwIfAborted();
     await writeProjectFiles(writer.root, files);
+    // The marker goes only once every file is durable: a crash before that leaves it in place.
     await writer.root.sync();
     signal?.throwIfAborted();
     await writeMeta(writer, complete);

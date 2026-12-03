@@ -3,8 +3,9 @@ import { type CatalogApi, removeWorkspace } from "./catalog";
 
 type RemoveResult = Awaited<ReturnType<CatalogApi["remove"]>>;
 
+const unused = () => Promise.reject(new Error("not used"));
+
 function api(remove: CatalogApi["remove"]): CatalogApi {
-  const unused = () => Promise.reject(new Error("not used"));
   return { list: unused, open: unused, remove };
 }
 

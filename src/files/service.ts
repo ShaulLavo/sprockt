@@ -153,11 +153,14 @@ export interface FileService {
   /** Changes only when the set of project file paths may have changed, skipping content-only edits. */
   readonly pathRevision: Subscribable<number>;
   /**
-   * `saved`: everything written so far, by anyone, has reached IndexedDB. `saving` from the
-   * moment a write starts. `failed`: a flush failed, or another tab took the workspace.
+   * `saved`: Waffle's durable watermark covers every change seen, by anyone. `saving` from the
+   * moment a write starts. `failed`: a commit failed, or another tab took the workspace.
    */
   readonly saveState: Subscribable<SaveState>;
-  /** Resolves when everything written so far is saved. Rejects when saving failed. */
+  /**
+   * Resolves when everything written before the call is durable, without forcing a commit: it
+   * waits for Waffle's own. Rejects when saving failed.
+   */
   saved(): Promise<void>;
   /** False once another tab took the workspace over: every write is refused from then on. */
   readonly writable: Subscribable<boolean>;

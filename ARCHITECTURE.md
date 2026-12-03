@@ -86,14 +86,17 @@ WorkspaceSession
   inside the operation (Known gaps, 5).
 - **One change signal.** `FileService.revision` moves when project files change, whatever the
   source: a page write, the shell, Bun, or another tab. It is fed by a recursive Waffle watch
-  (`FilesystemClient.watch`) and coalesced over 50 ms. The explorer re-lists on it; clean
+  (`RootedFilesystem.watch`) and coalesced over 50 ms. The explorer re-lists on it; clean
   editor buffers reload on it (slice 3); `node_modules` and `.git` churn does not move it.
-- **`saved` is a persistence guarantee.** Waffle acknowledges writes from memory.
-  `files/persistence.ts` reports `saving` from the moment a write starts and `saved` only once
-  a flush that started after the last change has finished. Every change counts, including the
-  shell's and Bun's and those inside `node_modules`. A failed flush is `failed`.
-  `FileService.saved()` resolves when every change acknowledged before the call is flushed,
-  however many follow: a caller waits for its own write, not for the workspace to go quiet.
+- **`saved` is a persistence guarantee.** Waffle numbers every change (a publication returns
+  its `mutation`, and the watch reports it) and every commit says through which mutation it is
+  durable (durable watch batches, receipts). `files/persistence.ts` reports `saving` from the
+  moment a write starts and `saved` only once the durable watermark covers every mutation seen.
+  Every change counts, including the shell's and Bun's and those inside `node_modules`. Nothing
+  flushes on a change: Waffle commits shortly after changes go quiet. A commit is asked for only
+  where Waffle does not number the operation (an explorer mkdir, move or delete) and after a
+  watch gap. `FileService.saved()` resolves when every change made before the call is durable,
+  however many follow.
 - **The editor saves what it shows.** `editor/buffers.ts` keeps one Singapore text buffer per
   open tab, with its own undo history, carets and scroll; switching tabs attaches another
   buffer to the one editor. A save writes a buffer's own text under its own path (the file on
@@ -114,11 +117,10 @@ WorkspaceSession
   save is tried, since that save may never finish. Each tab keeps its own keys and holds a Web Lock
   while it can still save them; another tab offers a draft as an unsaved edit when it opens the
   file, and only once the tab that left it is gone. A copy is removed once the text is durable.
-- **Text is recoverable until storage holds it.** A save acknowledged from memory is not
-  durable yet. The editor keeps such text recoverable until the flush that covers it is done
-  (`FileService.saved()`), together with what storage held before it, even after its tab
-  closes. A copy another tab left for a file is removed only after that file's text is durable,
-  or the person reloads from disk or closes the tab.
+- **Text is recoverable until storage holds it.** An editor save is a durable publication and
+  counts as saved only once its receipt arrives; until then the text stays recoverable, even
+  after its tab closes. A copy another tab left for a file is removed only after that file's
+  text is durable, or the person reloads from disk or closes the tab.
 - **A save never overwrites a change it has not seen.** On every `revision` a clean buffer
   reloads the file as one undoable edit; a buffer with unsaved edits gets a conflict at once.
   Saves use `writeDurable(path, text, revision)`, a Waffle publication conditional on the
@@ -175,7 +177,7 @@ takes the version on disk: opening the file, or reloading, does not use it up.
    The memory group limits are bun-wasm's (2 GiB per group, 1 GiB per member, 8 MiB stacks).
 2. `root("/")` on the runtime's filesystem (the session's `volume`), `mkdirp("workspace")`, then `onStorageReady` starts hydrating the workspace display name from metadata or `package.json` in the background without blocking boot.
 3. `installBunSharedObjects`, then `installBunAdapters` (browser engine and pinned guest descriptor, with the guest fetched and compiled on first `bun` use), `installBase` (coreutils, findutils, grep, sed, ripgrep on the program worker), and `installShellCommands` (`/bin/sh`, `/bin/bash`, sharing the shell guest with terminals) run in parallel via `Promise.allSettled`. Waiting for all three before throwing on failure keeps teardown from racing a pending registration. Once they settle, `waffle-git` registers on demand with `/bin/bun` as its interpreter.
-4. `sync()`, then report `ready`. Terminals then start `BrowserSession`s on the same runtime.
+4. Report `ready`. Terminals then start `BrowserSession`s on the same runtime. Nothing forces a commit: Waffle commits shortly after changes go quiet.
 
 Workers are bundled from the installed packages' sources with the app's own Waffle, so every
 realm runs one Waffle version: `bun-wasm/worker`, `bun-wasm/notification-worker`,

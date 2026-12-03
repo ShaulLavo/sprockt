@@ -123,37 +123,6 @@ test("a second tab asks before it takes a workspace over, and unsaved text moves
   await expect.poll(() => recoveryKeys(second)).toEqual([]);
 });
 
-test("a save whose flush never finished is still handed to the tab that takes over", async ({
-  page,
-  context,
-}) => {
-  const id = await newWorkspace(page);
-  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
-  await writeFile(page, "draft.txt", "first\n");
-  await expect(page.getByTestId("save-state")).toHaveText("saved");
-  await openFile(page, "draft.txt");
-
-  // From here on this tab never hears that a flush finished, as while storage is busy or its
-  // checkpoint is cut off by the takeover. The write itself is acknowledged from memory.
-  await page.evaluate(() => {
-    const files = globalThis.sprockt?.workspace?.files;
-    if (files) files.saved = () => new Promise<void>(() => {});
-  });
-  await typeInEditor(page, "acknowledged but not flushed");
-  await page.keyboard.press("ControlOrMeta+s");
-  await expect(page.getByTestId("editor-dirty")).toBeHidden();
-
-  const second = await context.newPage();
-  await second.goto(`/w/${id}`);
-  await second.getByTestId("take-over").click();
-  await expect(page.getByTestId("workbench")).toHaveAttribute("data-stage", "moved");
-  await expect.poll(() => recoveryKeys(second)).toHaveLength(1);
-
-  await expect(second.getByTestId("file-tree")).toContainText("draft.txt");
-  await openFile(second, "draft.txt");
-  await expect.poll(() => editorText(second)).toBe("first\nacknowledged but not flushed");
-});
-
 test("a tab that started opening before another one got the workspace does not take it", async ({
   page,
   context,

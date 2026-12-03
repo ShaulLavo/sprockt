@@ -1,51 +1,71 @@
-// Tracks whether what the workspace holds in memory has reached browser storage. Waffle
-// acknowledges a write from memory; only a flush that started after the write makes it survive
-// a reload. "saved" is reported for exactly that and nothing weaker.
+// Tracks whether what the workspace holds has reached browser storage, from Waffle's own
+// numbers: every change carries the volume's mutation number (a publication returns it, and the
+// watch reports it), and every commit says through which mutation it is durable (a durable watch
+// batch, a durable receipt, a sync result). "saved" means every mutation seen is covered.
+//
+// Nothing here flushes. Waffle commits shortly after the namespace goes quiet and reports it on
+// the watch; the few user actions that need a receipt ask for one themselves (project-files.ts).
 
 export type SaveState = "saved" | "saving" | "failed";
+
+/** A write that is running. End it with the mutation it made, when Waffle reported one. */
+type EndWrite = (mutation?: bigint) => void;
 
 export interface Persistence {
   readonly state: SaveState;
   /** A write is starting. Call the returned function when it ended, whether it worked or not. */
-  begin(): () => void;
-  /** Something changed in memory and needs a flush. */
-  touch(): void;
-  /** Clears any transient failure after a self-committing durable write succeeded. */
+  begin(): EndWrite;
+  /** A change Waffle numbered (a watch batch or a publication) exists in memory. */
+  observe(mutation: bigint): void;
+  /** Waffle committed every mutation through `throughMutation`. Never moves the watermark back. */
+  durable(throughMutation: bigint): void;
+  /**
+   * Changes may have gone unseen (a watch gap): "saved" waits until the caller has a commit made
+   * after this call and passes its watermark to the returned function. A later gap supersedes it.
+   */
+  unknown(): (throughMutation: bigint) => void;
+  /** Clears a failure once a later durable write succeeded. */
   clearFailure(): void;
-  /** Records a durable-write checkpoint failure so `saveState` reports `"failed"` until recovered. */
+  /** A durable write's outcome is lost, so `state` reports `"failed"` until recovered. */
   fail(reason: unknown): void;
   /**
-   * Resolves once every change acknowledged before this call is flushed, however many changes
-   * follow: a caller waits for its own write, not for the workspace to go quiet. Rejects when
-   * a flush fails.
+   * Resolves once every change made before this call is durable, including writes still running
+   * at the call; later changes do not hold it up. Rejects when saving failed. Never flushes.
    */
   settled(): Promise<void>;
-  /** Storage is gone (another tab took the workspace): no more flushes, the state is `failed`. */
+  /** Storage is gone (another tab took the workspace): the state stays `failed`. */
   stop(reason: Error): void;
 }
 
 interface Waiter {
-  /** The change count a flush has to cover before this waiter is done. */
-  readonly target: number;
+  /** The mutation the watermark has to reach. */
+  target: bigint;
+  /** Writes running at the call: their mutations raise `target` when they end. */
+  readonly writes: Set<number>;
   resolve(): void;
   reject(reason: unknown): void;
 }
 
-export function createPersistence(
-  flush: () => Promise<void>,
-  report: (state: SaveState) => void,
-): Persistence {
-  let changes = 0;
-  let flushed = 0;
-  let writing = 0;
-  let running = false;
+export function createPersistence(report: (state: SaveState) => void): Persistence {
+  let observed = 0n;
+  let watermark = 0n;
+  /** Set by a gap until a commit made after it reports in; counts gaps so a stale one cannot clear it. */
+  let blind: number | undefined;
+  let gaps = 0;
+  let nextWrite = 0;
+  const running = new Set<number>();
   let stopped = false;
   let failure: unknown;
   let waiters: Waiter[] = [];
 
   function current(): SaveState {
     if (failure !== undefined) return "failed";
-    return writing > 0 || flushed < changes ? "saving" : "saved";
+    const covered = observed <= watermark && blind === undefined;
+    return running.size > 0 || !covered ? "saving" : "saved";
+  }
+
+  function done(waiter: Waiter): boolean {
+    return waiter.writes.size === 0 && waiter.target <= watermark && blind === undefined;
   }
 
   function publish(): void {
@@ -54,24 +74,13 @@ export function createPersistence(
     waiters = [];
     for (const waiter of waiting) {
       if (failure !== undefined) waiter.reject(failure);
-      else if (waiter.target <= flushed) waiter.resolve();
+      else if (done(waiter)) waiter.resolve();
       else waiters.push(waiter);
     }
   }
 
-  async function pump(): Promise<void> {
-    if (running || failure !== undefined || flushed === changes) return;
-    running = true;
-    const target = changes;
-    try {
-      await flush();
-      flushed = target;
-    } catch (error) {
-      failure ??= error ?? new Error("Flushing to browser storage failed");
-    }
-    running = false;
-    publish();
-    void pump();
+  function observe(mutation: bigint): void {
+    if (mutation > observed) observed = mutation;
   }
 
   return {
@@ -79,38 +88,54 @@ export function createPersistence(
       return current();
     },
     begin() {
-      writing += 1;
+      const id = nextWrite++;
+      running.add(id);
       publish();
-      let ended = false;
-      return () => {
-        if (ended) return;
-        ended = true;
-        writing -= 1;
+      return (mutation) => {
+        if (!running.delete(id)) return;
+        if (mutation !== undefined) observe(mutation);
+        for (const waiter of waiters) {
+          if (!waiter.writes.delete(id) || mutation === undefined) continue;
+          if (mutation > waiter.target) waiter.target = mutation;
+        }
         publish();
       };
     },
-    touch() {
-      changes += 1;
-      // A change after a failed flush is a reason to try again, unless storage is gone for good.
-      if (!stopped) failure = undefined;
+    observe(mutation) {
+      observe(mutation);
       publish();
-      void pump();
+    },
+    durable(throughMutation) {
+      if (throughMutation > watermark) watermark = throughMutation;
+      publish();
+    },
+    unknown() {
+      const gap = ++gaps;
+      blind = gap;
+      publish();
+      return (throughMutation) => {
+        if (throughMutation > watermark) watermark = throughMutation;
+        if (blind === gap) blind = undefined;
+        publish();
+      };
     },
     clearFailure() {
       if (stopped || failure === undefined) return;
       failure = undefined;
       publish();
-      void pump();
     },
     fail(reason) {
-      failure = reason ?? new Error("Flushing to browser storage failed");
+      failure = reason ?? new Error("Saving to browser storage failed");
       publish();
     },
     settled() {
       if (failure !== undefined) return Promise.reject(failure);
-      const target = changes;
-      if (target <= flushed) return Promise.resolve();
-      return new Promise<void>((resolve, reject) => waiters.push({ target, resolve, reject }));
+      const waiter: Omit<Waiter, "resolve" | "reject"> = {
+        target: observed,
+        writes: new Set(running),
+      };
+      if (done({ ...waiter, resolve() {}, reject() {} })) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => waiters.push({ ...waiter, resolve, reject }));
     },
     stop(reason) {
       stopped = true;

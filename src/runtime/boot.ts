@@ -32,7 +32,7 @@ export interface BootOptions {
 }
 
 /** The route names a workspace the catalog does not have (never created, or deleted). */
-export class WorkspaceNotFoundError extends Error {
+class WorkspaceNotFoundError extends Error {
   constructor(readonly id: string) {
     super("This workspace does not exist. It may have been deleted.");
     this.name = "WorkspaceNotFoundError";
@@ -40,7 +40,7 @@ export class WorkspaceNotFoundError extends Error {
 }
 
 /** Another tab has the workspace and did not let go of it when asked to. */
-export class TakeoverRefusedError extends Error {
+class TakeoverRefusedError extends Error {
   constructor(reason: string) {
     super(`The other tab did not hand this workspace over (${reason}).`);
     this.name = "TakeoverRefusedError";
@@ -210,7 +210,6 @@ export async function bootWorkspace(
     options.onStorageReady?.(root);
     onStage("programs");
     const programs = await installPrograms(runtime, options.network);
-    await root.sync();
     return { volume: root, path: programs };
   });
   try {
