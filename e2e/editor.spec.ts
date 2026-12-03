@@ -249,6 +249,7 @@ test("the status bar shows the caret position and the language of the open file"
   await treeRow(page, "src/main.ts").click();
   await expect.poll(() => editorText(page)).toBe("const a = 1;\nconst b = 2;\n");
   await press(page, "Mod+p");
+  await expect(page.getByTestId("wb-command-palette-input")).toBeFocused();
   await page.keyboard.type("main.ts:2:7");
   await page.keyboard.press("Enter");
   const status = page.getByTestId("status-bar");
