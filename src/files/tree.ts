@@ -1,5 +1,3 @@
-import { PROJECT_ROOT } from "../workspace/paths";
-
 export interface TreeNode {
   readonly name: string;
   /** Path relative to the project root, without a leading slash. */
@@ -25,30 +23,17 @@ export function isHeavyPath(path: string): boolean {
   return path.split("/").some(isHeavyName);
 }
 
-const PROJECT_DIRECTORY = PROJECT_ROOT.slice(1);
-
 /**
- * The project-relative path ("" for the project directory itself) a watcher event name (relative
- * to the filesystem root) points at, or undefined when the event cannot change what the project
- * shows: it is outside the project, or inside `node_modules` or `.git`.
- * The heavy directory itself still counts, because its parent's listing gains or loses it.
+ * The project path a watch event name (relative to the project root, "" for the root itself)
+ * points at, or undefined when the event cannot change what the project shows: it is inside
+ * `node_modules` or `.git`. The heavy directory itself still counts, because its parent's
+ * listing gains or loses it.
  */
 export function toProjectPath(name: string): string | undefined {
   const path = name.replace(/^\/+/, "");
-  if (path === PROJECT_DIRECTORY) return "";
-  if (!path.startsWith(`${PROJECT_DIRECTORY}/`)) return undefined;
-  const relative = path.slice(PROJECT_DIRECTORY.length + 1);
-  const parts = relative.split("/");
-  if (parts.slice(0, -1).some(isHeavyName)) return undefined;
-  return relative;
-}
-
-/**
- * Whether a batch of changed paths (relative to the filesystem root) can change what the
- * explorer shows. A null name means "something changed, the watcher cannot say what".
- */
-export function touchesProject(names: readonly (string | null)[]): boolean {
-  return names.some((name) => name === null || toProjectPath(name) !== undefined);
+  if (path === "" || path === ".") return "";
+  if (path.split("/").slice(0, -1).some(isHeavyName)) return undefined;
+  return path;
 }
 
 /** Folders first, then by name, the way the explorer lists a directory. */

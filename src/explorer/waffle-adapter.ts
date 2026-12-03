@@ -235,6 +235,9 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       seenDestinations.add(move.to);
     }
 
+    // Checked up front only so a batch that would collide moves nothing at all. Each move is a
+    // no-replace rename (`FileService.move`), so an entry that appears in between still fails
+    // that move with DestinationExistsError instead of being replaced.
     const sourceSet = new Set(normalized.map((move) => move.from));
     const toCheck = normalized.filter((move) => !sourceSet.has(move.to));
     const occupied = await Promise.all(toCheck.map((move) => files.exists(move.to)));

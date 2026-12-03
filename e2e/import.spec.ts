@@ -2,9 +2,8 @@ import { gzipSync } from "node:zlib";
 import type { Page, Route } from "@playwright/test";
 import { buildTar, paxBody, type TarFixtureEntry } from "../src/importer/github/tar-writer.ts";
 import { encodeShareFragment } from "../src/share/share.ts";
-import { storageName } from "../src/workspace/paths";
 import { createGitHubProxy } from "../worker/github-proxy.ts";
-import { expect, runInTerminal, terminalText, test } from "./helpers";
+import { expect, newWorkspace, runInTerminal, terminalText, test } from "./helpers";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -69,7 +68,7 @@ function workspaceMeta(page: Page): Promise<unknown> {
 }
 
 async function expectWorkspace(page: Page): Promise<string> {
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   return new URL(page.url()).pathname.slice("/w/".length);
 }
@@ -327,8 +326,11 @@ test("when a workspace cannot start, the boot error shows and nothing throws", a
   page,
   pageErrors,
 }) => {
+  const id = await newWorkspace(page);
+  await page.goto("/");
+  // Routing turns the HTTP cache off, so the worker is fetched again and fails.
   await page.route("**/assets/fs-worker-*.js", (route) => route.abort());
-  await page.goto("/w/bootfailcheck");
+  await page.goto(`/w/${id}`);
   await expect(page.getByTestId("boot-error")).toBeVisible();
   await expect(page.getByTestId("share-button")).toHaveCount(0);
   // Leaving the failed workbench tears it down without throwing, and the landing page renders.
@@ -341,12 +343,8 @@ test("when a workspace cannot start, the boot error shows and nothing throws", a
  * A workspace as an import leaves it when a reload cuts it off: its metadata still carries the
  * "importing" marker. Written through the workbench, then the page goes back to the landing list.
  */
-async function leaveUnfinishedImport(
-  page: Page,
-  id: string,
-  files: Record<string, string> = {},
-): Promise<void> {
-  await page.goto(`/w/${id}`);
+async function leaveUnfinishedImport(page: Page, files: Record<string, string> = {}): Promise<string> {
+  const id = await newWorkspace(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await page.evaluate(
     async ({ partial }) => {
@@ -366,52 +364,52 @@ async function leaveUnfinishedImport(
   );
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await page.goto("/");
+  return id;
 }
 
-function storedIn(page: Page, id: string): Promise<boolean> {
-  return page.evaluate(
-    async (name) => (await indexedDB.databases()).some((db) => db.name?.includes(name)),
-    `sprockt-${id}`,
-  );
+/** Whether the landing list shows the workspace after a fresh look at the catalog. */
+async function listed(page: Page, id: string): Promise<boolean> {
+  await page.goto("/");
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
+  return (await page.getByTestId(`workspace-row-${id}`).count()) > 0;
 }
 
 test("an import a reload cut off stays on the landing page until the visitor deletes it", async ({
   page,
 }) => {
-  await leaveUnfinishedImport(page, "cutoffdelete");
+  const id = await leaveUnfinishedImport(page);
   // A finished workspace next to it is never marked.
-  await page.goto("/w/finishedone");
+  const finishedId = await newWorkspace(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await page.goto("/");
 
-  const row = page.getByTestId("workspace-list").locator("li", { hasText: "cutoffdelete" });
+  const row = page.getByTestId(`workspace-row-${id}`);
   await expect(row.getByTestId("incomplete-import")).toContainText("Import did not finish");
-  const finished = page.getByTestId("workspace-list").locator("li", { hasText: "finishedone" });
+  const finished = page.getByTestId(`workspace-row-${finishedId}`);
   await expect(finished).toBeVisible();
   await expect(finished.getByTestId("incomplete-import")).toHaveCount(0);
 
   // Nothing removes it on its own: a reload keeps it.
   await page.reload();
   await expect(row.getByTestId("incomplete-import")).toBeVisible();
-  expect(await storedIn(page, "cutoffdelete")).toBe(true);
 
   // Delete asks first; only the confirmation removes it.
   await row.getByTestId("incomplete-delete").click();
   await expect(row.getByRole("alertdialog")).toContainText("Discard workspace demo?");
   await row.getByTestId("incomplete-confirm-delete").click();
   await expect(row).toHaveCount(0);
-  await expect.poll(() => storedIn(page, "cutoffdelete")).toBe(false);
-  expect(await storedIn(page, "finishedone")).toBe(true);
+  expect(await listed(page, id)).toBe(false);
+  expect(await listed(page, finishedId)).toBe(true);
 });
 
 test("Retry re-imports the recorded source into the same workspace", async ({ page }) => {
   await mockGitHub(page, {
     "/archive/acme/demo/main": { body: archive(DEMO) },
   });
-  await leaveUnfinishedImport(page, "cutoffretry", { "half-written.txt": "stale" });
-  const row = page.getByTestId("workspace-list").locator("li", { hasText: "cutoffretry" });
+  const id = await leaveUnfinishedImport(page, { "half-written.txt": "stale" });
+  const row = page.getByTestId(`workspace-row-${id}`);
   await row.getByTestId("incomplete-retry").click();
-  await expect(page).toHaveURL(/\/w\/cutoffretry$/);
+  await expect(page).toHaveURL(`/w/${id}`);
   await expect(page.getByTestId("file-tree")).toContainText("package.json");
   await expect(page.getByTestId("file-tree")).not.toContainText("half-written.txt");
   expect(await workspaceMeta(page)).toMatchObject({ name: "demo", source: { owner: "acme" } });
@@ -453,10 +451,10 @@ test("Retry clears stale directories so a directory can become a file on a newer
       }),
     },
   });
-  await leaveUnfinishedImport(page, "retrydirtofile", { "assets/logo.svg": "<svg/>" });
-  const row = page.getByTestId("workspace-list").locator("li", { hasText: "retrydirtofile" });
+  const id = await leaveUnfinishedImport(page, { "assets/logo.svg": "<svg/>" });
+  const row = page.getByTestId(`workspace-row-${id}`);
   await row.getByTestId("incomplete-retry").click();
-  await expect(page).toHaveURL(/\/w\/retrydirtofile$/);
+  await expect(page).toHaveURL(`/w/${id}`);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await expect(page.getByTestId("file-tree")).toContainText("assets");
   expect(await page.evaluate(() => globalThis.sprockt?.workspace?.files.read("assets"))).toBe(
@@ -465,89 +463,23 @@ test("Retry clears stale directories so a directory can become a file on a newer
   expect(await workspaceMeta(page)).not.toHaveProperty("state");
 });
 
-test("new import skips existing empty-directory and live workspaces atomically", async ({
-  page,
-  context,
-}) => {
-  // 1. Create an existing idle workspace that contains only an empty directory (no files, no metadata).
-  await page.goto("/w/emptycoll1");
-  await expect(page.getByTestId("save-state")).toHaveText("saved");
-  await page.evaluate(async () => {
-    await globalThis.sprockt?.workspace?.runtime.filesystem.mkdirp("/workspace/only-dir");
-    await globalThis.sprockt?.workspace?.runtime.filesystem.flush();
-  });
-  await expect(page.getByTestId("save-state")).toHaveText("saved");
-  await page.goto("/");
-
-  // 2. Keep a second workspace live in another tab under attach mode.
-  const liveTab = await context.newPage();
-  await liveTab.goto("/w/livecoll22");
-  await expect(liveTab.getByTestId("save-state")).toHaveText("saved");
-
-  // 3. Force the importer's candidate ids to collide with both before landing on a fresh id.
-  // Arm the Math.random queue right before the archive finishes so React module init does not consume it.
-  const importer = await context.newPage();
-  const demoArchive = archive(DEMO);
-  await mockGitHub(importer, {
-    "/repo/acme/demo": repoInfo(),
-  });
-  await importer.route("**/api/github/archive/acme/demo/main", async (route) => {
-    await importer.evaluate(
-      (ids: string[]) => {
-        const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-        const queue = ids.join("").split("");
-        const realRandom = Math.random.bind(Math);
-        Math.random = () => {
-          const next = queue.shift();
-          if (!next) {
-            Math.random = realRandom;
-            return realRandom();
-          }
-          return (alphabet.indexOf(next) + 0.5) / alphabet.length;
-        };
-      },
-      ["emptycoll1", "livecoll22", "freshclaim"],
-    );
-    await route.fulfill({
-      status: 200,
-      body: demoArchive,
-      headers: { "content-type": "application/gzip" },
-    });
-  });
-  await importer.goto("/github/acme/demo");
-  expect(await expectWorkspace(importer)).toBe("freshclaim");
-  await expect(importer.getByTestId("file-tree")).toContainText("package.json");
-
-  // The live tab was never attached to or written into.
-  await expect(liveTab.getByTestId("file-tree")).not.toContainText("package.json");
-  await expect(liveTab.getByTestId("save-state")).toHaveText("saved");
-  await liveTab.close();
-
-  // The empty-directory workspace was never written into either.
-  await page.goto("/w/emptycoll1");
-  await expect(page.getByTestId("save-state")).toHaveText("saved");
-  await expect(page.getByTestId("file-tree")).toContainText("only-dir");
-  await expect(page.getByTestId("file-tree")).not.toContainText("package.json");
-  expect(await workspaceMeta(page)).toBeUndefined();
-});
-
 test("Retry refuses a mismatched source and refuses a workspace open in another tab", async ({
   page,
   context,
 }) => {
-  await leaveUnfinishedImport(page, "retrysafe", { "stale.txt": "keep" });
+  const id = await leaveUnfinishedImport(page, { "stale.txt": "keep" });
 
   // A Retry URL for a different repository must be rejected without clearing stale.txt.
   await mockGitHub(page, {
     "/repo/other/repo": { json: { owner: "other", repo: "repo", defaultBranch: "main", sizeKiB: 1 } },
     "/archive/other/repo/main": { body: archive({ "other.txt": "nope\n" }) },
   });
-  await page.goto("/github/other/repo?into=retrysafe");
+  await page.goto(`/github/other/repo?into=${id}`);
   await expect(page.getByTestId("import-error")).toContainText("does not match");
 
-  // Opening retrysafe in another tab holds it; a matching Retry must refuse without clearing it.
+  // Opening it in another tab holds it; a matching Retry must refuse without clearing it.
   const otherTab = await context.newPage();
-  await otherTab.goto("/w/retrysafe");
+  await otherTab.goto(`/w/${id}`);
   await expect(otherTab.getByTestId("file-tree")).toContainText("stale.txt");
   await expect(otherTab.getByTestId("file-tree")).not.toContainText("other.txt");
   await expect(otherTab.getByTestId("save-state")).toHaveText("saved");
@@ -560,7 +492,7 @@ test("Retry refuses a mismatched source and refuses a workspace open in another 
   await mockGitHub(retryTab, {
     "/archive/acme/demo/main": { body: archive(DEMO) },
   });
-  await retryTab.goto("/github/acme/demo/tree/main?into=retrysafe");
+  await retryTab.goto(`/github/acme/demo/tree/main?into=${id}`);
   await expect(retryTab.getByTestId("import-error")).toContainText("open in another tab");
   await expect(otherTab.getByTestId("file-tree")).toContainText("stale.txt");
   await expect(otherTab.getByTestId("file-tree")).not.toContainText("package.json");
@@ -583,7 +515,7 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   page,
   context,
 }) => {
-  await leaveUnfinishedImport(page, "retryrace", { "stale.txt": "old" });
+  const id = await leaveUnfinishedImport(page, { "stale.txt": "old" });
   await page.close();
 
   const tabA = await context.newPage();
@@ -611,14 +543,11 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   );
 
   await Promise.all([
-    tabA.goto("/github/acme/demo/tree/main?into=retryrace"),
-    tabB.goto("/github/acme/demo/tree/main?into=retryrace"),
+    tabA.goto(`/github/acme/demo/tree/main?into=${id}`),
+    tabB.goto(`/github/acme/demo/tree/main?into=${id}`),
   ]);
 
-  const results = await Promise.all([
-    retryRaceOutcome(tabA, "retryrace"),
-    retryRaceOutcome(tabB, "retryrace"),
-  ]);
+  const results = await Promise.all([retryRaceOutcome(tabA, id), retryRaceOutcome(tabB, id)]);
   expect(results.toSorted()).toEqual(["rejected", "won"]);
 
   const winner = results[0] === "won" ? tabA : tabB;
@@ -631,13 +560,13 @@ test("two concurrent Retry tabs serialize exclusively without clobbering the win
   await tabB.close();
 });
 
-test("Retry and Rename on deleted workspaces refuse without recreating their IndexedDB databases", async ({
+test("Retry and Rename on deleted workspaces refuse, and the workspaces stay gone", async ({
   page,
   context,
 }) => {
-  // 1. Delete an unfinished import, then verify Retry reports missing without recreating its DB.
-  await leaveUnfinishedImport(page, "deletedretry", { "stale.txt": "old" });
-  const incompleteRow = page.getByTestId("workspace-list").locator("li", { hasText: "deletedretry" });
+  // 1. Delete an unfinished import, then Retry into it: it is reported missing, not recreated.
+  const retryId = await leaveUnfinishedImport(page, { "stale.txt": "old" });
+  const incompleteRow = page.getByTestId(`workspace-row-${retryId}`);
   await incompleteRow.getByTestId("incomplete-delete").click();
   await incompleteRow.getByTestId("incomplete-confirm-delete").click();
   await expect(incompleteRow).toHaveCount(0);
@@ -645,25 +574,19 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
   await mockGitHub(page, {
     "/archive/acme/demo/main": { body: archive(DEMO) },
   });
-  await page.goto("/github/acme/demo/tree/main?into=deletedretry");
+  await page.goto(`/github/acme/demo/tree/main?into=${retryId}`);
   await expect(page.getByTestId("import-error")).toContainText("not found");
 
-  // 2. Create a normal workspace, list it in two landing tabs, delete in tab 1, then Rename in tab 2.
-  await page.goto("/w/deletedren");
+  // 2. A workspace listed in two landing tabs is deleted in one, then renamed in the other.
+  const id = await newWorkspace(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
-  // A separate workspace tracks whether both the queued and later discovery refreshes landed.
-  await page.goto("/w/discoverylive");
-  await expectWorkspace(page);
   await page.goto("/");
-  await expect(page.getByTestId("workspace-row-deletedren")).toBeVisible();
-  const activeBadge = page.getByTestId("workspace-live-discoverylive");
-  await expect(page.getByTestId("workspace-row-discoverylive")).toBeVisible();
-  await expect(activeBadge).toHaveCount(0);
+  await expect(page.getByTestId(`workspace-row-${id}`)).toBeVisible();
 
   const renameTab = await context.newPage();
   await renameTab.goto("/");
-  await expect(renameTab.getByTestId("workspace-row-deletedren")).toBeVisible();
-  // Keep this document's list stale through the rename attempts, even if the browser shifts focus.
+  await expect(renameTab.getByTestId(`workspace-row-${id}`)).toBeVisible();
+  // Keep this document's list stale through the rename, even if the browser shifts focus.
   await renameTab.evaluate(() => {
     window.addEventListener(
       "focus",
@@ -674,132 +597,24 @@ test("Retry and Rename on deleted workspaces refuse without recreating their Ind
     );
     document.addEventListener("visibilitychange", (event) => event.stopImmediatePropagation(), true);
   });
-  await renameTab.getByTestId("workspace-row-deletedren").hover();
-  await renameTab.getByTestId("workspace-rename-deletedren").click();
-  const input = renameTab.getByTestId("workspace-rename-input-deletedren");
-  await input.fill("ghost-name");
+  await renameTab.getByTestId(`workspace-row-${id}`).hover();
+  await renameTab.getByTestId(`workspace-rename-${id}`).click();
+  await renameTab.getByTestId(`workspace-rename-input-${id}`).fill("ghost-name");
 
-  await page.getByTestId("workspace-row-deletedren").hover();
-  await page.getByTestId("workspace-delete-deletedren").click();
-  await expect(page.getByTestId("workspace-delete-confirm-deletedren")).toBeVisible();
+  await page.getByTestId(`workspace-row-${id}`).hover();
+  await page.getByTestId(`workspace-delete-${id}`).click();
+  await page.getByTestId(`workspace-delete-confirm-${id}`).click();
+  await expect(page.getByTestId(`workspace-row-${id}`)).toHaveCount(0);
 
-  const databaseName = storageName("deletedren");
-  const maintenanceLock = `bun-wasm:filesystem:indexeddb-maintenance:${databaseName}`;
-  // A landing refresh can still see the old name while an existing-only open holds maintenance.
-  const restoreDiscovery = await page.evaluateHandle((name) => {
-    const original = indexedDB.databases;
-    indexedDB.databases = async () => {
-      const databases = await original.call(indexedDB);
-      if (databases.some((database) => database.name === name)) return databases;
-      return databases.concat({ name, version: 1 });
-    };
-    return () => {
-      indexedDB.databases = original;
-    };
-  }, databaseName);
-  // An open connection blocks deleteDatabase() while Delete holds the maintenance lock.
-  const blocker = await page.evaluateHandle(async (name) => {
-    const opened = Promise.withResolvers<IDBDatabase>();
-    const request = indexedDB.open(name);
-    request.addEventListener("upgradeneeded", () => request.transaction?.abort(), { once: true });
-    request.addEventListener("error", () => opened.reject(request.error), { once: true });
-    request.addEventListener("success", () => opened.resolve(request.result), { once: true });
-    const state = { database: await opened.promise, deleting: false };
-    state.database.addEventListener("versionchange", (event) => {
-      state.deleting = event.newVersion === null;
-    });
-    return state;
-  }, databaseName);
-
-  const pendingMaintenanceLocks = () =>
-    renameTab.evaluate(async (name) => {
-      const snapshot = await navigator.locks.query();
-      return snapshot.pending?.filter((lock) => lock.name === name).length ?? 0;
-    }, maintenanceLock);
-  try {
-    await page.getByTestId("workspace-delete-confirm-deletedren").click();
-    await expect.poll(() => blocker.evaluate((state) => state.deleting)).toBe(true);
-
-    // Submit without focusing the tab so its focus refresh cannot clear the rename form first.
-    // openIdleWorkspace uses non-blocking maintenance claims, so Rename refuses cleanly as busy
-    // while Delete holds the exclusive maintenance lock without recreating or modifying the DB.
-    await renameTab.getByTestId("workspace-rename-save-deletedren").evaluate((button) => {
-      (button as HTMLButtonElement).form?.requestSubmit();
-    });
-    await expect(renameTab.getByTestId("workspace-rename-input-deletedren")).toHaveCount(0);
-    await expect(renameTab.getByTestId("workspace-notice")).toContainText("before renaming");
-
-    // Keep a shared maintenance holder alive so a stale discovery probe sees the name as busy.
-    const releaseDiscoveryLock = await renameTab.evaluateHandle((name) => {
-      const holding = Promise.withResolvers<void>();
-      void navigator.locks.request(name, { mode: "shared" }, () => holding.promise);
-      return holding.resolve;
-    }, maintenanceLock);
-    try {
-      await expect.poll(pendingMaintenanceLocks).toBe(1);
-      const activeTab = await context.newPage();
-      await activeTab.goto("/w/discoverylive");
-      await expectWorkspace(activeTab);
-      await page.bringToFront();
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await blocker.evaluate((state) => state.database.close());
-      await expect(activeBadge).toHaveCount(1);
-      await expect(page.getByTestId("workspace-row-deletedren")).toHaveCount(0);
-
-      await activeTab.close();
-      await expect
-        .poll(() =>
-          page.evaluate(
-            async (name) => {
-              const snapshot = await navigator.locks.query();
-              return snapshot.held?.some((lock) => lock.name === name) ?? false;
-            },
-            `bun-wasm:filesystem:indexeddb:${storageName("discoverylive")}`,
-          ),
-        )
-        .toBe(false);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(activeBadge).toHaveCount(0);
-      await expect(page.getByTestId("workspace-row-deletedren")).toHaveCount(0);
-    } finally {
-      await releaseDiscoveryLock.evaluate((release) => release());
-      await releaseDiscoveryLock.dispose();
-    }
-    // Attempting Rename again after Delete finishes (without focusing renameTab first) must
-    // report missing and remove the stale row without recreating its IndexedDB database.
-    await renameTab.getByTestId("workspace-rename-deletedren").evaluate((button) => {
-      (button as HTMLButtonElement).click();
-    });
-    await renameTab.getByTestId("workspace-rename-save-deletedren").evaluate((button) => {
-      (button as HTMLButtonElement).form?.requestSubmit();
-    });
-    await expect(renameTab.getByTestId("workspace-row-deletedren")).toHaveCount(0);
-  } finally {
-    await blocker.evaluate((state) => state.database.close());
-    await blocker.dispose();
-    await restoreDiscovery.evaluate((restore) => restore());
-    await restoreDiscovery.dispose();
-  }
-
-  // Confirm IndexedDB has neither deleted database recreated.
-  const dbNames = await renameTab.evaluate(async () => {
-    const dbs = await indexedDB.databases();
-    return dbs.map((db) => db.name ?? "");
+  // Submit without focusing the tab, so its focus refresh cannot clear the rename form first.
+  await renameTab.getByTestId(`workspace-rename-save-${id}`).evaluate((button) => {
+    (button as HTMLButtonElement).form?.requestSubmit();
   });
-  expect(dbNames.filter((name) => name.includes("deletedretry") || name.includes("deletedren"))).toEqual([]);
+  await expect(renameTab.getByTestId(`workspace-row-${id}`)).toHaveCount(0);
 
-  // The same landing page can discover an intentional recreation while its workbench is still open.
-  await renameTab.goto("/w/deletedren");
-  await expectWorkspace(renameTab);
-  await page.bringToFront();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByTestId("workspace-live-deletedren")).toHaveText("Active in another tab");
-  await renameTab.goto("/");
-  await expect(renameTab.getByTestId("workspace-row-deletedren")).toBeVisible();
-  await expect(renameTab.getByTestId("workspace-live-deletedren")).toHaveCount(0);
-  await page.bringToFront();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByTestId("workspace-row-deletedren")).toBeVisible();
+  // Neither came back.
+  expect(await listed(renameTab, retryId)).toBe(false);
+  expect(await listed(renameTab, id)).toBe(false);
   await renameTab.close();
 });
 
@@ -891,7 +706,7 @@ test("cancelling a share restore after IndexedDB opens still persists the incomp
   await row.getByTestId("incomplete-delete").click();
   await row.getByTestId("incomplete-confirm-delete").click();
   await expect(row).toHaveCount(0);
-  await expect.poll(() => storedIn(page, id)).toBe(false);
+  expect(await listed(page, id)).toBe(false);
 });
 
 async function recordExclusiveMaintenanceProbes(page: Page): Promise<void> {
@@ -1114,7 +929,7 @@ test("a cancelled share restore settling during a failing starter Retry still re
   await shareRow.getByTestId("incomplete-delete").click();
   await shareRow.getByTestId("incomplete-confirm-delete").click();
   await expect(shareRow).toHaveCount(0);
-  await expect.poll(() => storedIn(page, shareId)).toBe(false);
+  expect(await listed(page, shareId)).toBe(false);
 });
 
 /** Whether GitHub answers from this machine; the real-repository test needs it. */
@@ -1151,7 +966,7 @@ test("imports a small real public repository through the proxy code", async ({ p
   });
   await page.goto("/github/octocat/Hello-World");
   await expect
-    .poll(() => trouble.length > 0 || /\/w\/[a-z0-9]+$/.test(new URL(page.url()).pathname))
+    .poll(() => trouble.length > 0 || /\/w\/[a-z0-9-]+$/.test(new URL(page.url()).pathname))
     .toBe(true);
   test.skip(trouble.length > 0, `GitHub did not serve the import: ${trouble.join(", ")}`);
   await expectWorkspace(page);
@@ -1195,8 +1010,10 @@ test("hydrates project names for existing workspaces without localStorage hints"
   ).toContain("demo");
 
   // An existing workspace with no workspace.json hydrates from its root package.json.
-  await page.goto("/w/legacyproj");
+  await newWorkspace(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
+  await runInTerminal(page, "rm -f /.sprockt/workspace.json && echo meta-gone");
+  await expect.poll(() => terminalText(page)).toMatch(/^meta-gone$/m);
   await page.evaluate(async () => {
     const workspace = globalThis.sprockt?.workspace;
     await workspace?.files.write("package.json", JSON.stringify({ name: "hydrated-pkg" }));
@@ -1277,7 +1094,7 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
     });
   });
 
-  await page.goto("/w/reltgztest");
+  await newWorkspace(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await page.evaluate(async (depUrl) => {
     await globalThis.sprockt?.workspace?.files.write(
@@ -1310,28 +1127,6 @@ test("bun install fetches public GitHub Release .tgz dependencies through the sa
   expect(proxiedRequests).toEqual([]);
 });
 
-async function holdMetaNameLock(page: Page, workspaceId: string): Promise<void> {
-  await page.evaluate(async (id) => {
-    const acquired = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    (globalThis as Record<string, unknown>).releaseMetaLock = released.resolve;
-    void navigator.locks.request(`sprockt:${id}:meta-name`, () => {
-      acquired.resolve();
-      return released.promise;
-    });
-    await acquired.promise;
-  }, workspaceId);
-}
-
-async function releaseMetaNameLock(page: Page): Promise<void> {
-  await page
-    .evaluate(() => {
-      const release = (globalThis as Record<string, unknown>).releaseMetaLock;
-      if (typeof release === "function") release();
-    })
-    .catch(() => undefined);
-}
-
 async function uploadFolderViaInput(page: Page, relativePath: string, content: string): Promise<void> {
   await page.getByTestId("upload-folder-input").evaluate(
     (element: HTMLInputElement, payload) => {
@@ -1347,34 +1142,19 @@ async function uploadFolderViaInput(page: Page, relativePath: string, content: s
   );
 }
 
-test("uploaded folder name survives leaving and reopening even while another tab holds the naming lock", async ({
-  page,
-  context,
-}) => {
+test("uploaded folder name survives leaving and reopening", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("template-blank").click();
   const id = await expectWorkspace(page);
   await expect(page.getByTestId("workspace-name")).toHaveText("workspace");
 
-  // Hold the per-workspace naming Web Lock in a second tab during upload and leave.
-  const locker = await context.newPage();
-  await locker.goto("/");
-  await holdMetaNameLock(locker, id);
+  await uploadFolderViaInput(page, "named-folder/index.ts", "export const ok = 1;\n");
+  await expect(page.getByTestId("file-tree")).toContainText("named-folder");
+  await expect(page.getByTestId("save-state")).toHaveText("saved");
+  await page.goto("/");
+  await expect(page.getByTestId("template-blank")).toBeVisible();
 
-  try {
-    await uploadFolderViaInput(page, "named-folder/index.ts", "export const ok = 1;\n");
-    await expect(page.getByTestId("file-tree")).toContainText("named-folder");
-    await expect(page.getByTestId("save-state")).toHaveText("saved");
-
-    // Leave the workspace while the lock is still held.
-    await page.goto("/");
-    await expect(page.getByTestId("template-blank")).toBeVisible();
-  } finally {
-    await releaseMetaNameLock(locker);
-    await locker.close();
-  }
-
-  // Reopen once the lock is released: the uploaded folder name is applied and persisted.
+  // Reopened: the uploaded folder name is applied and persisted.
   await page.goto(`/w/${id}`);
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await expect(page.getByTestId("workspace-name")).toHaveText("named-folder");

@@ -10,6 +10,7 @@ import {
   type WorkspaceMeta,
 } from "./metadata";
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
+import type { EntryVersion } from "@waffle-os/runtime";
 import {
   deriveUploadFolderName,
   isPlaceholderWorkspaceName,
@@ -177,8 +178,13 @@ export function touchWorkspaceHint(id: string): void {
 }
 
 export interface HydrateWorkspaceNameDeps {
-  readMeta(): Promise<string | Uint8Array | undefined>;
-  writeMeta?(json: string): Promise<void>;
+  /** The metadata file and its version (undefined when there is no file). */
+  readMeta(): Promise<{ readonly raw: string | Uint8Array | undefined; readonly version?: EntryVersion }>;
+  /**
+   * Writes the metadata only over `version` (or only where there is none yet). Resolves false
+   * when someone else changed the file since it was read; nothing was written then.
+   */
+  writeMeta?(json: string, version: EntryVersion | undefined): Promise<boolean>;
   readPackageJson(): Promise<string | undefined>;
   readonly signal?: AbortSignal;
   now?: () => Date;
@@ -203,33 +209,28 @@ function waitUnlessAborted(promise: Promise<unknown>, signal: AbortSignal | unde
   });
 }
 
-function createWorkspaceLock(suffix: string) {
-  const queues = new Map<string, Promise<unknown>>();
-  return function withLock<T>(id: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) return Promise.reject(abortError(signal));
-    const runInBrowserLock = (): Promise<T> => {
-      if (signal?.aborted) return Promise.reject(abortError(signal));
-      if (typeof navigator === "undefined" || !navigator.locks) return task();
-      return signal
-        ? navigator.locks.request(`sprockt:${id}:${suffix}`, { signal }, task)
-        : navigator.locks.request(`sprockt:${id}:${suffix}`, task);
-    };
-    const previous = queues.get(id) ?? Promise.resolve();
-    const next = waitUnlessAborted(previous, signal).then(runInBrowserLock);
-    // Keep the queue tail chained to `previous` too so aborting a queued waiter never lets a
-    // later caller overlap with the still-active holder.
-    const tail = Promise.allSettled([previous, next]).then(() => undefined);
-    queues.set(id, tail);
-    void tail.finally(() => {
-      if (queues.get(id) === tail) queues.delete(id);
-    });
-    return next;
-  };
-}
+const metaQueues = new Map<string, Promise<unknown>>();
 
-/** Serializes metadata read-modify-write per workspace within this tab and across attached tabs. */
-export const withWorkspaceMetaLock = createWorkspaceLock("meta-name");
-export const withFirstOpenLock = createWorkspaceLock("first-open");
+/**
+ * Runs metadata read-modify-writes for one workspace one after another within this tab. Other
+ * writers (the shell, another page) are handled by the conditional write itself (`writeMeta`).
+ */
+function withWorkspaceMetaQueue<T>(id: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  const previous = metaQueues.get(id) ?? Promise.resolve();
+  const next = waitUnlessAborted(previous, signal).then(() => {
+    if (signal?.aborted) throw abortError(signal);
+    return task();
+  });
+  // Keep the queue tail chained to `previous` too so aborting a queued waiter never lets a
+  // later caller overlap with the still-active holder.
+  const tail = Promise.allSettled([previous, next]).then(() => undefined);
+  metaQueues.set(id, tail);
+  void tail.finally(() => {
+    if (metaQueues.get(id) === tail) metaQueues.delete(id);
+  });
+  return next;
+}
 
 /**
  * Merges a landing disk read with a browser hint, preserving adopted names if disk has no
@@ -249,14 +250,19 @@ export function mergeStoredWorkspaceMeta(
 }
 
 type MetaRead =
-  | { readonly ok: true; readonly disk: WorkspaceMeta | undefined; readonly readable: boolean }
+  | {
+      readonly ok: true;
+      readonly disk: WorkspaceMeta | undefined;
+      readonly readable: boolean;
+      readonly version: EntryVersion | undefined;
+    }
   | { readonly ok: false };
 
 async function readMetaStrict(deps: HydrateWorkspaceNameDeps): Promise<MetaRead> {
   try {
-    const raw = await deps.readMeta();
+    const { raw, version } = await deps.readMeta();
     const disk = parseMeta(raw);
-    return { ok: true, disk, readable: raw === undefined || disk !== undefined };
+    return { ok: true, disk, readable: raw === undefined || disk !== undefined, version };
   } catch {
     return { ok: false };
   }
@@ -281,16 +287,15 @@ function newerTimestamp(a: string | undefined, b: string | undefined): string | 
   return aMs >= bMs ? a : b;
 }
 
+/** Persists `meta` over the version it was merged from; a concurrent change wins and is kept. */
 async function persistDerivedMeta(
   id: string,
   deps: HydrateWorkspaceNameDeps,
   meta: WorkspaceMeta,
+  version: EntryVersion | undefined,
 ): Promise<void> {
   if (!deps.writeMeta || meta.state === INCOMPLETE) return;
-  const written = await deps.writeMeta(serializeMeta(meta)).then(
-    () => true,
-    () => false,
-  );
+  const written = await deps.writeMeta(serializeMeta(meta), version).catch(() => false);
   if (written) clearPendingWorkspaceName(id);
 }
 
@@ -331,7 +336,7 @@ async function commitDerivedHydration(
   // `pendingImport`) is never clobbered by a stale snapshot.
   const freshRead = await readMetaStrict(deps);
   if (!freshRead.ok || deps.signal?.aborted) return readWorkspaceHint(id)?.name ?? id;
-  const { disk, readable } = freshRead;
+  const { disk, readable, version } = freshRead;
   if (disk?.name && !isPlaceholderWorkspaceName(disk)) {
     clearPendingWorkspaceName(id);
     rememberOpenedWorkspace(id, disk, latestHint, nowIso);
@@ -339,7 +344,7 @@ async function commitDerivedHydration(
   }
   const meta = mergeDerivedWorkspaceName(disk, derived, now, latestHint);
   saveWorkspaceHint(id, meta);
-  if (readable) await persistDerivedMeta(id, deps, meta);
+  if (readable) await persistDerivedMeta(id, deps, meta, version);
   return derived;
 }
 
@@ -350,7 +355,7 @@ async function commitDerivedHydration(
  * metadata write failed transiently.
  */
 export function hydrateWorkspaceName(id: string, deps: HydrateWorkspaceNameDeps): Promise<string> {
-  return withWorkspaceMetaLock(
+  return withWorkspaceMetaQueue(
     id,
     async () => {
       if (deps.signal?.aborted) return readWorkspaceHint(id)?.name ?? id;
@@ -360,7 +365,7 @@ export function hydrateWorkspaceName(id: string, deps: HydrateWorkspaceNameDeps)
       const hint = readWorkspaceHint(id);
       if (!metaRead.ok || deps.signal?.aborted) return hint?.name ?? id;
 
-      const { disk, readable } = metaRead;
+      const { disk, readable, version } = metaRead;
       if (disk?.name && !isPlaceholderWorkspaceName(disk)) {
         clearPendingWorkspaceName(id);
         rememberOpenedWorkspace(id, disk, hint, nowIso);
@@ -374,7 +379,7 @@ export function hydrateWorkspaceName(id: string, deps: HydrateWorkspaceNameDeps)
         const lastOpened = newerTimestamp(hint?.lastOpened, nowIso) ?? nowIso;
         const meta = mergeDerivedWorkspaceName(disk, hintName, new Date(lastOpened), hint);
         saveWorkspaceHint(id, meta);
-        if (readable) await persistDerivedMeta(id, deps, meta);
+        if (readable) await persistDerivedMeta(id, deps, meta, version);
         return hintName;
       }
 
@@ -427,7 +432,7 @@ export function adoptUploadedWorkspaceName(
   if (!hasRealHint && folderName && !readPendingWorkspaceName(id)) {
     savePendingWorkspaceName(id, folderName);
   }
-  return withWorkspaceMetaLock(
+  return withWorkspaceMetaQueue(
     id,
     async () => {
       if (deps.signal?.aborted) return undefined;
@@ -466,7 +471,7 @@ export function adoptUploadedWorkspaceName(
       const now = deps.now ? deps.now() : new Date();
       const meta = mergeDerivedWorkspaceName(freshRead.disk, derived, now, latestHint);
       saveWorkspaceHint(id, meta);
-      if (freshRead.readable) await persistDerivedMeta(id, deps, meta);
+      if (freshRead.readable) await persistDerivedMeta(id, deps, meta, freshRead.version);
       return derived;
     },
     deps.signal,

@@ -12,7 +12,6 @@ import {
   withoutAutosave,
   writeFile,
 } from "./helpers";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 const readFile = (page: Page, path: string): Promise<string | undefined> =>
   page.evaluate((file) => globalThis.sprockt?.workspace?.files.read(file), path);
@@ -534,15 +533,6 @@ test("the arrow keys walk the tree, right opens a folder and Enter opens a file"
   await expect(page.getByTestId("editor-file")).toHaveAttribute("aria-label", "readme.md");
   await page.keyboard.press("Home");
   await expect(row(page, "src")).toBeFocused();
-});
-
-test("a file created in a second tab appears in the first tab's tree", async ({ page, context }) => {
-  test.skip(TAB_POLICY !== "attach", "tabs share a workspace only with the attach policy");
-  const id = await newWorkspace(page);
-  const second = await context.newPage();
-  await second.goto(`/w/${id}`);
-  await runInTerminal(second, "echo from-the-second-tab > shared.txt");
-  await expect(row(page, "shared.txt")).toBeVisible();
 });
 
 test("filtering finds files in unopened folders, batch drag preflights collisions, and reload restores scroll", async ({

@@ -17,14 +17,14 @@
         "@singapore-editor/highlighting": "0.2.25",
         "@singapore-editor/lsp": "0.2.18",
         "@singapore-editor/react": "0.2.20",
-        "@waffle-os/relay": "0.0.168",
-        "@waffle-os/runtime": "0.0.168",
+        "@waffle-os/relay": "0.0.170",
+        "@waffle-os/runtime": "0.0.170",
         "bash-web": "0.0.115",
         "bun-wasm": "git+https://github.com/ShaulLavo/bun-wasm.git#30c899e1707183feb0b5cd8eecd0af18aea66834",
         "ghostty-webgpu": "0.3.38",
         "react": "19.3.1",
         "react-dom": "19.3.1",
-        "waffle": "npm:@waffle-os/runtime@0.0.168",
+        "waffle": "npm:@waffle-os/runtime@0.0.170",
         "waffle-base": "npm:@waffle-os/base@0.0.25",
         "waffle-git": "npm:@waffle-os/git@0.0.25",
       },
@@ -532,11 +532,11 @@
 
     "@waffle-os/python": ["@waffle-os/python@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-ldO6oHUO40HxciZe0iqpDt9dUNINT821EC9KxZihcBQ4S+UsmSlAa+u1ZqmYiIhNVutZDsis+RvdQUkSLg173Q=="],
 
-    "@waffle-os/relay": ["@waffle-os/relay@0.0.168", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-oKoGVbtojtVGThHYcYUnQgEmvBpFSjZy1oDd29dIb2vPnjFh7njWaRXpxT1FaTpnWkERZxdua74llWEdBBaJPw=="],
+    "@waffle-os/relay": ["@waffle-os/relay@0.0.170", "", { "dependencies": { "ws": "8.22.1" }, "peerDependencies": { "@fails-components/webtransport": "1.6.11", "@fails-components/webtransport-transport-http3-quiche": "1.6.11", "@waffle-os/runtime": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche"], "bin": { "waffle-relay": "dist/cli.js" } }, "sha512-5iaK/kkvhjufz0C3bmr+WF//MAzf40tBxUNV23I8+NXHh9Gny+lwXIIBCEE4H9SDmhek+KvlohdVexOF2i9djg=="],
 
     "@waffle-os/ripgrep": ["@waffle-os/ripgrep@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-5tdWKrMM+YKf6BRuYJLwduCRodT5G1TYXwfEBGucHQUvwavXUzgffbaVBxU0T/jrskCt0kkUxgDy9RG+S39buA=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.170", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-esPcmtkFDV1j66yYHF3XdcEh0U9zsnBaEI3AcbB9HaHZ/NPxkbcEmlzW2TG6VsKIXtwkfvZdjk0FahLyFpv6LA=="],
 
     "@waffle-os/sed": ["@waffle-os/sed@0.0.25", "", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-i6Hyu0KC1/mHR50RN947yTsMoA3KftucXPT804GklrmSjzsxhNycdgi9KDU5dF9c0Q1KDhgINflOP4H3wINHsg=="],
 
@@ -1006,7 +1006,7 @@
 
     "vscode-languageserver-types": ["vscode-languageserver-types@3.18.6", "", {}, "sha512-DEDtik4YupS+nOg4JxqJ2H5ec/m4tTD9a5mGcBVGYkQKZQo1AIF3ZToiP8+A0kUzyhyqX5dMnPDEnhtmzts7GA=="],
 
-    "waffle": ["@waffle-os/runtime@0.0.168", "", {}, "sha512-57zuO4JD6Dp+eygvjbhwuBW9q5eutfBjLQxUtmR/emyskcWhdHHxqQiLEGA3BChMxz5dpuFRF6nvbFsACML+0g=="],
+    "waffle": ["@waffle-os/runtime@0.0.170", "", { "peerDependencies": { "playwright": "^1.64.1" }, "optionalPeers": ["playwright"] }, "sha512-esPcmtkFDV1j66yYHF3XdcEh0U9zsnBaEI3AcbB9HaHZ/NPxkbcEmlzW2TG6VsKIXtwkfvZdjk0FahLyFpv6LA=="],
 
     "waffle-base": ["@waffle-os/base@0.0.25", "", { "dependencies": { "@waffle-os/coreutils": "0.0.25", "@waffle-os/findutils": "0.0.25", "@waffle-os/grep": "0.0.25", "@waffle-os/ripgrep": "0.0.25", "@waffle-os/sed": "0.0.25" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-gcsnW5HPjk/M6YHW0w8oGA6VybvAfH8g6L76BtN+MLn/deMIZb/86/cmcQy3X83/KR8xXFCpom3Zh7vKI9w/dw=="],
 

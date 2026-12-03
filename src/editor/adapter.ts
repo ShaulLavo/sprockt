@@ -28,7 +28,6 @@ import {
   type DocumentDraftEntry,
   type ReconciledMoveState,
 } from "@shaulavo/workbench/editor";
-import type { FilesystemVersion } from "@waffle-os/runtime";
 import type { FileChange, FileService } from "../files/service";
 import { fileTabTone } from "../ui/tab-colors";
 import { createAutosave, loadAutosaveSetting, storeAutosaveSetting, type AutosaveTimers } from "./autosave";
@@ -493,16 +492,7 @@ export function createSprocktEditor(
         known.add(candidate);
         continue;
       }
-      if (result.durable) {
-        return { written: true, nextRevision: result.nextRevision, savedDocumentId: candidate };
-      }
-      return {
-        written: true,
-        nextRevision: result.nextRevision,
-        durable: false,
-        durabilityError: result.durabilityError,
-        savedDocumentId: candidate,
-      };
+      return { written: true, nextRevision: result.nextRevision, savedDocumentId: candidate };
     }
   }
 
@@ -516,11 +506,7 @@ export function createSprocktEditor(
     },
     async saveDocument(id, text, expectedRevision) {
       if (isDetached(id)) return saveDetachedDraft(id, text);
-      const result = await workspace.files.writeDurable(
-        id,
-        text,
-        expectedRevision as FilesystemVersion | undefined,
-      );
+      const result = await workspace.files.writeDurable(id, text, expectedRevision);
       if (!result.written) {
         return {
           written: false,
@@ -528,13 +514,7 @@ export function createSprocktEditor(
           currentRevision: result.currentRevision,
         };
       }
-      if (result.durable) return { written: true, nextRevision: result.nextRevision };
-      return {
-        written: true,
-        nextRevision: result.nextRevision,
-        durable: false,
-        durabilityError: result.durabilityError,
-      };
+      return { written: true, nextRevision: result.nextRevision };
     },
     onDurableSave(id, savedBufferRevision) {
       drafts.settled(id, savedBufferRevision);
@@ -937,7 +917,7 @@ export function createSprocktEditor(
     if (isDraftEntryDirty(entry)) {
       const result = await persistDocumentDraft(documents, entry.documentId);
       if (result.status === "conflict") return EDITOR_COPY.externalChangeConflict;
-      if (result.status === "failed" || (result.status === "saved" && result.durable === false)) {
+      if (result.status === "failed") {
         return entry.error?.message ?? EDITOR_COPY.externalChangeConflict;
       }
     }

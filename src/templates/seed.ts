@@ -1,6 +1,6 @@
-// Workspace seeding (delegated to shared `createWorkspaceWithFiles`) and atomic non-stealing rename.
-// Uses the shared exclusive browser writer (`whenBusy: "ifAvailable"`), so another tab's ownership
-// is never stolen and `waffle/runtime.ts` stays unloaded on `/`.
+// Workspace seeding (delegated to shared `createWorkspaceWithFiles`) and non-stealing rename.
+// Uses the shared exclusive browser writer (`workspaces.open` with `onBusy: "error"`), so another
+// tab's ownership is never stolen and `waffle/runtime.ts` stays unloaded on `/`.
 import { openExistingBrowserWriter, quietBrowserWorkspaceDeps } from "../importer/browser-deps";
 import { detectProject } from "../importer/detect/detect";
 import { planFrom } from "../importer/plan";
@@ -9,21 +9,15 @@ import {
   NotIncompleteError,
   RetrySourceMismatchError,
   WorkspaceBusyError,
-  WorkspaceIdTakenError,
   WorkspaceMissingError,
   type NewWorkspaceDeps,
   type WorkspaceWriter,
 } from "../importer/new-workspace";
 import { BLANK_TEMPLATE, findTemplate, type StarterTemplate, type TemplateId } from "./catalog";
-import {
-  normalizeWorkspaceName,
-  readMetaFile,
-  writeMetaFile,
-  type WorkspaceMeta,
-} from "../workspace/metadata";
+import { normalizeWorkspaceName, updateMetaFile, type WorkspaceMeta } from "../workspace/metadata";
 import { createWorkspaceMeta, updateWorkspaceMetaName } from "../workspace/workspace-meta";
 
-export { RetrySourceMismatchError, WorkspaceIdTakenError };
+export { RetrySourceMismatchError };
 
 export interface OpenRenameOptions {
   readonly requireExisting: boolean;
@@ -112,7 +106,7 @@ export type RenameResult =
   | { readonly status: "busy" | "missing" | "invalid" };
 
 /**
- * Renames an existing idle workspace under a single non-stealing exclusive lock.
+ * Renames an existing idle workspace under its exclusive lease, without taking it from a tab.
  * Never revokes another tab's ownership and never recreates a deleted workspace.
  */
 export async function renameWorkspace(
@@ -127,10 +121,9 @@ export async function renameWorkspace(
   if (opened === "busy" || opened === "missing") return { status: opened };
 
   try {
-    const { filesystem } = opened.runtime;
-    const meta = updateWorkspaceMetaName(await readMetaFile(filesystem), normalized);
-    await writeMetaFile(filesystem, meta);
+    const meta = await updateMetaFile(opened.root, (current) => updateWorkspaceMetaName(current, normalized));
     await opened.dispose();
+    if (!meta) throw new Error(`Workspace ${id} was not renamed`);
     return { status: "renamed", meta };
   } catch (error) {
     await opened.dispose().catch(() => undefined);

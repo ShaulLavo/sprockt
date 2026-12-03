@@ -93,7 +93,7 @@ export async function withoutAutosave(page: Page): Promise<void> {
 export async function newWorkspace(page: Page): Promise<string> {
   await page.goto("/");
   await page.getByTestId("new-workspace").click();
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
   return new URL(page.url()).pathname.slice("/w/".length);
 }
 

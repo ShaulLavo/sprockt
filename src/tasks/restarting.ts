@@ -7,7 +7,7 @@
 // starts would otherwise restart itself for ever. The restarts are also capped, so that nothing
 // else can make a loop of them either.
 import type { FileChange } from "../files/service";
-import type { ServerProcess } from "./dev-server-line";
+import type { ServerProcess } from "./dev-task";
 
 /** One run of the command. */
 export interface Run {

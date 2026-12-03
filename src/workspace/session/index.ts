@@ -2,7 +2,9 @@
 // what they need from here through WorkspaceContext; they never reach into each other.
 import { createContext, useContext } from "react";
 import { createFileService, type FileService } from "../../files/service";
-import { WORKSPACE_META_DIR, WORKSPACE_META_PATH } from "../metadata";
+import type { RootedFilesystem } from "@waffle-os/runtime";
+import { readOrUndefined, statOrUndefined } from "../../lib/fs/rooted";
+import { readStoredMeta, writeMetaIf } from "../metadata";
 import { createPreviewTransport } from "../../preview";
 import type { PreviewTransport } from "../../preview/transport";
 import { bootWorkspace, type BootOptions, type BootStage, type WorkspaceRuntime } from "../../runtime/boot";
@@ -18,53 +20,52 @@ import { runFirstOpenPlan, type FirstOpenOutcome } from "./first-open";
 
 const metaDecoder = new TextDecoder();
 
-async function readBootPackageJson(runtime: WorkspaceRuntime["runtime"]): Promise<string | undefined> {
-  const path = `${PROJECT_ROOT}/package.json`;
-  const entry = await runtime.filesystem.resolvePath(path);
+async function readBootPackageJson(volume: RootedFilesystem): Promise<string | undefined> {
+  const path = `${PROJECT_ROOT.slice(1)}/package.json`;
+  const entry = await statOrUndefined(volume, path);
   if (entry?.kind !== "file") return undefined;
-  const bytes = await runtime.filesystem.readFile(path);
-  return bytes ? metaDecoder.decode(bytes) : undefined;
+  const stored = await readOrUndefined(volume, path);
+  return stored ? metaDecoder.decode(stored.bytes) : undefined;
+}
+
+/** The metadata half of name hydration and adoption, over the workspace volume's root. */
+function metaDeps(
+  volume: RootedFilesystem,
+  mayWrite: () => boolean,
+): Pick<HydrateWorkspaceNameDeps, "readMeta" | "writeMeta"> {
+  return {
+    async readMeta() {
+      const stored = await readStoredMeta(volume);
+      return { raw: stored.raw, version: stored.version };
+    },
+    async writeMeta(json, version) {
+      if (!mayWrite()) return false;
+      return writeMetaIf(volume, json, version);
+    },
+  };
 }
 
 /** Connects workspace name hydration/adoption to a live session's root metadata and `package.json`. */
 export function workspaceNameDeps(
-  runtime: WorkspaceRuntime["runtime"],
+  volume: RootedFilesystem,
   files: Pick<FileService, "read" | "writable">,
   signal?: AbortSignal,
 ): HydrateWorkspaceNameDeps {
   return {
-    async readMeta() {
-      const bytes = await runtime.filesystem.readFile(WORKSPACE_META_PATH);
-      return bytes ? metaDecoder.decode(bytes) : undefined;
-    },
-    async writeMeta(json) {
-      if (signal?.aborted || !files.writable.getSnapshot()) return;
-      await runtime.filesystem.mkdirp(WORKSPACE_META_DIR);
-      await runtime.filesystem.writeFile(WORKSPACE_META_PATH, json);
-      await runtime.filesystem.flush();
-    },
+    ...metaDeps(volume, () => !signal?.aborted && files.writable.getSnapshot()),
     readPackageJson: () => files.read("package.json"),
     signal,
   };
 }
 
 function bootWorkspaceNameDeps(
-  runtime: WorkspaceRuntime["runtime"],
+  volume: RootedFilesystem,
   signal: AbortSignal,
   isMoved: () => boolean,
 ): HydrateWorkspaceNameDeps {
   return {
-    async readMeta() {
-      const bytes = await runtime.filesystem.readFile(WORKSPACE_META_PATH);
-      return bytes ? metaDecoder.decode(bytes) : undefined;
-    },
-    async writeMeta(json) {
-      if (signal.aborted || isMoved()) return;
-      await runtime.filesystem.mkdirp(WORKSPACE_META_DIR);
-      await runtime.filesystem.writeFile(WORKSPACE_META_PATH, json);
-      await runtime.filesystem.flush();
-    },
-    readPackageJson: () => readBootPackageJson(runtime),
+    ...metaDeps(volume, () => !signal.aborted && !isMoved()),
+    readPackageJson: () => readBootPackageJson(volume),
     signal,
   };
 }
@@ -113,12 +114,9 @@ export async function openWorkspace(
   if (options?.signal?.aborted) lifecycle.abort();
   else options?.signal?.addEventListener("abort", forwardBootAbort, { once: true });
 
-  // The transport exists before the runtime it serves, and learns when the storage is open:
-  // only a tab that holds the storage open may claim the workspace's preview identity.
-  const opened = Promise.withResolvers<void>();
-  // A workspace that never opened has no identity to claim; nobody waits for one.
-  opened.promise.catch(() => {});
-  const preview = createPreviewTransport(id, opened.promise);
+  // The transport exists before the runtime it serves. Its preview identity is the Waffle
+  // workspace id, which a recreated workspace never shares with the one it replaces.
+  const preview = createPreviewTransport(id);
   const readiness = createDevProcessReadiness();
   let booted: WorkspaceRuntime;
   try {
@@ -142,29 +140,26 @@ export async function openWorkspace(
         },
         // Start hydrating as soon as workspace storage opens so the boot card shows the real
         // project name during program setup, without ever making boot wait for the naming lock.
-        onStorageReady: (runtime) => {
+        onStorageReady: (volume) => {
           if (options?.hydrateName === false || moved || lifecycle.signal.aborted) return;
           void hydrateWorkspaceName(
             id,
-            bootWorkspaceNameDeps(runtime, lifecycle.signal, () => moved),
+            bootWorkspaceNameDeps(volume, lifecycle.signal, () => moved),
           ).catch(() => undefined);
         },
       },
     );
   } catch (error: unknown) {
     lifecycle.abort();
-    opened.reject(error);
     await preview.dispose();
     throw error;
   } finally {
     options?.signal?.removeEventListener("abort", forwardBootAbort);
   }
-  opened.resolve();
   const files = createFileService(booted.runtime);
   const shell = withServerEnv(booted.shell, preview.serverEnv);
   const terminals = createTerminalStore({ runtime: booted.runtime, shell });
   const devServer = createDevServer({
-    id,
     runtime: booted.runtime,
     shell,
     files,
@@ -174,7 +169,7 @@ export async function openWorkspace(
   });
   const { signal } = lifecycle;
   if (!moved) terminals.create();
-  const firstOpen = runFirstOpenPlan({ id, filesystem: booted.runtime.filesystem, signal }, async (plan) => {
+  const firstOpen = runFirstOpenPlan({ filesystem: booted.volume, signal }, async (plan) => {
     if (plan.dev)
       return (await devServer.startAndWait(signal, plan.install !== undefined)) ? "accepted" : "retry";
     if (!plan.install) return "retry";
@@ -196,7 +191,6 @@ export async function openWorkspace(
   };
   // Revoking saves first leaves the editor's unsaved text for the new owner; then this tab's
   // shells stop and its runtime goes, so nothing here keeps running against storage it lost.
-  // The previews go with them: the preview identity is for a tab that holds the storage.
   revoke = () => {
     moved = true;
     files.revoke(movedError());

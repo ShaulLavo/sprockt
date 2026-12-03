@@ -1,37 +1,26 @@
 // Finding and acting on workspaces whose writing was cut off (marker `state: "importing"` in
-// /.sprockt/workspace.json, see new-workspace.ts). Shared with the landing page and with
+// .sprockt/workspace.json, see new-workspace.ts). Shared with the landing page and with
 // template seeding: anything that writes a new workspace through `createWorkspaceWithFiles`
 // gets the marker, and the landing list shows the result through `IncompleteRow`.
 import { routePath } from "../routing/routes";
-import { storageName } from "../workspace/paths";
-import { INCOMPLETE, readMetaFile, type WorkspaceMeta } from "../workspace/metadata";
+import { INCOMPLETE, parseMeta, type WorkspaceMeta } from "../workspace/metadata";
 
-/** What `readIncomplete` needs from Waffle's idle workspace API (`openIdleWorkspace`). */
-export type OpenIdle = (selection: { readonly mode: "fast"; readonly name: string }) => Promise<
-  | {
-      readonly status?: "open";
-      readFile(path: string): Promise<Uint8Array | undefined>;
-      close(): Promise<void>;
-    }
-  | { readonly status: "unreadable"; readonly error: unknown }
-  | "busy"
-  | "missing"
-  | "exists"
+/** What `readIncomplete` needs: the stored metadata file, read without taking the workspace. */
+export type ReadStoredMeta = (
+  id: string,
+) => Promise<
+  { readonly status: "idle"; readonly rawMeta: Uint8Array | undefined } | { readonly status: string }
 >;
 
 /**
  * The metadata of workspace `id` when its marker is still set, else `undefined`. Reads the
  * stored workspace without booting it; a workspace open in another tab reads as not incomplete.
  */
-export async function readIncomplete(id: string, openIdle: OpenIdle): Promise<WorkspaceMeta | undefined> {
-  const idle = await openIdle({ mode: "fast", name: storageName(id) });
-  if (typeof idle !== "object" || idle.status === "unreadable") return undefined;
-  try {
-    const meta = await readMetaFile(idle);
-    return meta?.state === INCOMPLETE ? meta : undefined;
-  } finally {
-    await idle.close();
-  }
+export async function readIncomplete(id: string, read: ReadStoredMeta): Promise<WorkspaceMeta | undefined> {
+  const outcome = await read(id);
+  if (outcome.status !== "idle" || !("rawMeta" in outcome)) return undefined;
+  const meta = parseMeta(outcome.rawMeta);
+  return meta?.state === INCOMPLETE ? meta : undefined;
 }
 
 /**

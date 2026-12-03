@@ -521,7 +521,7 @@ test("terminal updates its theme live across light and dark toggles, even when h
 
   await page.goto("/");
   await page.getByTestId("template-blank").click();
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
   await expect(page.getByTestId("phone-menu")).toBeVisible();
 
   // Open the terminal pane so TerminalView measures a non-zero host and mounts Ghostty with its

@@ -10,14 +10,14 @@ import {
   withoutAutosave,
   writeFile,
 } from "./helpers";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 /** The keys under which text is waiting to be recovered in this browser profile. */
 const recoveryKeys = (page: Page) =>
   page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("sprockt:recovery:")));
 
 test("leaving a workspace while it boots does not block the next one", async ({ page }) => {
-  await page.goto("/w/left-during-boot");
+  await page.goto("/");
+  await page.getByTestId("new-workspace").click();
   await expect(page.getByTestId("workbench")).toBeVisible();
   // Leave at once: the runtime of this workspace is still starting.
   await page.getByRole("button", { name: "Sprockt" }).click();
@@ -43,7 +43,7 @@ test("returning Home preserves an unsaved workspace edit", async ({ page }) => {
   }
 
   await withoutAutosave(page);
-  await page.goto("/w/home-draft");
+  await newWorkspace(page);
   await writeFile(page, "draft.txt", "saved text\n");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
   await openFile(page, "draft.txt");
@@ -72,8 +72,6 @@ test("a second tab asks before it takes a workspace over, and unsaved text moves
   page,
   context,
 }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
-  // With the attach policy a second tab shares the workspace instead (e2e/tabs.spec.ts).
   await withoutAutosave(page);
   const id = await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
@@ -129,7 +127,6 @@ test("a save whose flush never finished is still handed to the tab that takes ov
   page,
   context,
 }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
   const id = await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
   await writeFile(page, "draft.txt", "first\n");
@@ -161,7 +158,6 @@ test("a tab that started opening before another one got the workspace does not t
   page,
   context,
 }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
   // The first tab finds the workspace free, then its filesystem worker is held up, as on a slow
   // connection. Meanwhile a second tab opens the same workspace and gets it.
   const held = Promise.withResolvers<void>();
@@ -169,7 +165,11 @@ test("a tab that started opening before another one got the workspace does not t
     await held.promise;
     await route.continue();
   });
-  const url = `/w/overlap${Date.now().toString(36)}`;
+  // The workspace exists and nobody has it open.
+  const id = await newWorkspace(page);
+  await page.goto("/");
+  await expect(page.getByTestId("new-workspace")).toBeVisible();
+  const url = `/w/${id}`;
   const workerRequested = page.waitForRequest(/\/assets\/fs-worker-/);
   await page.goto(url);
   await workerRequested;

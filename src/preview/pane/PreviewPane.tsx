@@ -71,16 +71,13 @@ export function PreviewPane() {
   const workspace = useWorkspace();
   const { devServer, preview } = workspace;
   const status = useSubscribable(devServer.status);
-  const owned = useSubscribable(devServer.owned);
   const ended = useSubscribable(devServer.ended);
   const restartHeld = useSubscribable(devServer.restartHeld);
   const startable = useSubscribable(devServer.startable);
-  const remotePorts = useSubscribable(devServer.remotePorts);
   const targets = useSubscribable(devServer.targets);
   const defaultTargetId = useSubscribable(devServer.defaultTargetId);
   const selectedTargetId = useSubscribable(devServer.selectedTargetId);
   const runningTargetId = useSubscribable(devServer.runningTargetId);
-  const remoteTargetId = useSubscribable(devServer.remoteTargetId);
 
   const [mounted, setMounted] = useState<{
     preview: typeof preview;
@@ -96,19 +93,13 @@ export function PreviewPane() {
     return () => next.dispose();
   }, [preview]);
 
-  useEffect(() => {
-    adapter?.setRemotePorts(remotePorts);
-  }, [adapter, remotePorts]);
-
-  const elsewhere = status !== "stopped" && !owned;
-
   // The title bar's dev server pill prints the same port as the picker here.
   useEffect(() => {
     workspace.status.set(
       STATUS_SLOT.devServer,
-      serverStatus({ task: status, owned, stop: devServer.stop, port: activePort }),
+      serverStatus({ task: status, stop: devServer.stop, port: activePort }),
     );
-  }, [workspace, devServer, status, owned, activePort]);
+  }, [workspace, devServer, status, activePort]);
   useEffect(() => () => workspace.status.set(STATUS_SLOT.devServer, undefined), [workspace]);
 
   async function toggleDevServer(): Promise<void> {
@@ -118,7 +109,7 @@ export function PreviewPane() {
 
   function handleTargetChange(nextId: string): void {
     devServer.selectTarget(nextId || undefined);
-    if (devServer.status.getSnapshot() !== "stopped" && devServer.owned.getSnapshot()) {
+    if (devServer.status.getSnapshot() !== "stopped") {
       devServer.stop();
       void devServer.start();
     }
@@ -132,7 +123,7 @@ export function PreviewPane() {
 
   function taskLabel(): string {
     if (status === "stopped") return ui.startServer;
-    return elsewhere ? ui.stopElsewhere : fill(ui.stopServer, { port: activePort ?? "…" });
+    return fill(ui.stopServer, { port: activePort ?? "…" });
   }
 
   const canStart = status === "stopped" && startable;
@@ -140,7 +131,6 @@ export function PreviewPane() {
     id && targets.some((target) => target.id === id) ? id : undefined;
   const activeTargetId =
     validTarget(runningTargetId) ??
-    validTarget(remoteTargetId) ??
     validTarget(selectedTargetId) ??
     validTarget(defaultTargetId) ??
     targets[0]?.id ??
@@ -152,7 +142,6 @@ export function PreviewPane() {
       className="preview-target-select"
       data-testid="preview-target-select"
       aria-label={ui.selectTarget}
-      disabled={elsewhere}
       value={activeTargetId}
       onChange={(event) => handleTargetChange(event.currentTarget.value)}
     >
@@ -193,7 +182,6 @@ export function PreviewPane() {
             data-testid="preview-task"
             data-status={status}
             aria-label={taskLabel()}
-            disabled={elsewhere}
             onClick={() => void toggleDevServer()}
           >
             {status === "stopped" ? <PlayIcon /> : <Icon name="stop" />}

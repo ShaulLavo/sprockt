@@ -6,57 +6,40 @@
 // the marker was cut off; the landing page shows it with Retry and confirmed Delete. Sprockt
 // never deletes a workspace on its own: failure or cancellation closes the writer and leaves
 // the incomplete marker intact so Retry or explicit Delete owns cleanup.
-import { newWorkspaceId, PROJECT_ROOT } from "../workspace/paths";
-import {
-  INCOMPLETE,
-  readMetaFile,
-  writeMetaFile,
-  type MetaFilesystem,
-  type WorkspaceMeta,
-} from "../workspace/metadata";
+import type { RootedFilesystem } from "@waffle-os/runtime";
+import { mkdirp, publishFile, removeTree } from "../lib/fs/rooted";
+import { PROJECT_ROOT } from "../workspace/paths";
+import { INCOMPLETE, readMetaFile, updateMetaFile, type WorkspaceMeta } from "../workspace/metadata";
 
-interface WorkspaceWriterFilesystem extends MetaFilesystem {
-  /** Removes a file or directory subtree at `path`; no-op if absent. */
-  remove(path: string): Promise<unknown>;
-}
+/** The project directory, relative to the workspace volume's root. */
+const PROJECT_DIRECTORY = PROJECT_ROOT.slice(1);
+/** Files written at once, to bound memory and requests in flight. */
+const WRITE_BATCH = 8;
 
 /** An exclusively owned writer for one workspace. */
 export interface WorkspaceWriter {
-  readonly files: {
-    writeMany(files: Readonly<Record<string, string | Uint8Array>>): Promise<void>;
-  };
-  readonly runtime: {
-    readonly filesystem: WorkspaceWriterFilesystem;
-  };
+  /** The workspace volume's root: metadata at `.sprockt/`, the project at `workspace/`. */
+  readonly root: RootedFilesystem;
   dispose(): Promise<void>;
 }
 
 export interface NewWorkspaceDeps {
+  /** Creates a workspace in the catalog under `name` and opens it for writing. */
+  readonly createNew: (
+    name: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly id: string; readonly writer: WorkspaceWriter }>;
   /**
-   * Atomically claims a brand-new workspace id under an exclusive lock, returning an owned writer
-   * or `"taken"` when storage already exists or another tab holds it.
-   */
-  readonly createNew: (id: string, signal?: AbortSignal) => Promise<WorkspaceWriter | "taken">;
-  /**
-   * Opens an existing workspace under an exclusive lock without creating or stealing it.
+   * Opens an existing workspace under an exclusive lease without creating or stealing it.
    * Returns `"busy"` if another tab holds it, or `"missing"` if it does not exist.
    */
   readonly openExisting: (id: string, signal?: AbortSignal) => Promise<WorkspaceWriter | "busy" | "missing">;
-  readonly newId?: () => string;
 }
 
 export interface CreateOptions {
   readonly signal?: AbortSignal;
   /** Rewrite this incomplete workspace (Retry) instead of creating a new one. */
   readonly into?: string;
-}
-
-/** Could not claim an unused workspace id. Nothing was changed. */
-export class WorkspaceIdTakenError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "WorkspaceIdTakenError";
-  }
 }
 
 /** Retry was asked for a workspace that is not an unfinished import. Nothing was changed. */
@@ -91,25 +74,6 @@ export class RetrySourceMismatchError extends Error {
   }
 }
 
-/** Ten random characters rarely collide; this many tries makes it practically impossible. */
-const ID_ATTEMPTS = 8;
-
-async function claimNewWorkspace(
-  deps: NewWorkspaceDeps,
-  signal: AbortSignal | undefined,
-): Promise<{ readonly id: string; readonly writer: WorkspaceWriter }> {
-  const newId = deps.newId ?? newWorkspaceId;
-  for (let attempt = 0; attempt < ID_ATTEMPTS; attempt++) {
-    signal?.throwIfAborted();
-    const id = newId();
-    // Each attempt atomically probes and claims a fresh id; candidates cannot be claimed in parallel.
-    // oxlint-disable-next-line no-await-in-loop
-    const writer = await deps.createNew(id, signal);
-    if (writer !== "taken") return { id, writer };
-  }
-  throw new WorkspaceIdTakenError("Could not find an unused workspace id");
-}
-
 /**
  * Writes `files` and `meta` into a new workspace (or, with `into`, back into an unfinished
  * one) and returns its id once every byte is flushed and the marker is cleared.
@@ -122,7 +86,7 @@ export async function createWorkspaceWithFiles(
 ): Promise<string> {
   options.signal?.throwIfAborted();
   if (options.into) return rewriteIncomplete(options.into, files, meta, deps, options.signal);
-  const { id, writer } = await claimNewWorkspace(deps, options.signal);
+  const { id, writer } = await deps.createNew(meta.name ?? "workspace", options.signal);
   return fill(id, writer, files, meta, options.signal);
 }
 
@@ -144,9 +108,36 @@ function matchesRetryTarget(current: WorkspaceMeta, requested: WorkspaceMeta): b
 
 async function clearProjectSubtree(writer: WorkspaceWriter, signal: AbortSignal | undefined): Promise<void> {
   signal?.throwIfAborted();
-  await writer.runtime.filesystem.remove(PROJECT_ROOT);
-  await writer.runtime.filesystem.mkdirp(PROJECT_ROOT);
+  await removeTree(writer.root, PROJECT_DIRECTORY);
+  await mkdirp(writer.root, PROJECT_DIRECTORY);
   signal?.throwIfAborted();
+}
+
+function parentOf(path: string): string | undefined {
+  const slash = path.lastIndexOf("/");
+  return slash > 0 ? path.slice(0, slash) : undefined;
+}
+
+/** Writes project files (paths relative to the project) below `workspace/`, creating folders. */
+async function writeProjectFiles(
+  root: RootedFilesystem,
+  files: Readonly<Record<string, string | Uint8Array>>,
+): Promise<void> {
+  const entries = Object.entries(files);
+  await mkdirp(root, PROJECT_DIRECTORY);
+  for (let start = 0; start < entries.length; start += WRITE_BATCH) {
+    const batch = entries.slice(start, start + WRITE_BATCH);
+    // Each batch settles before the next starts, to bound what is in flight.
+    // oxlint-disable-next-line no-await-in-loop
+    await Promise.all(
+      batch.map(async ([relative, content]) => {
+        const path = `${PROJECT_DIRECTORY}/${relative}`;
+        const parent = parentOf(path);
+        if (parent) await mkdirp(root, parent);
+        await publishFile(root, path, content, { durability: "visible" });
+      }),
+    );
+  }
 }
 
 async function rewriteIncomplete(
@@ -160,7 +151,7 @@ async function rewriteIncomplete(
   if (writer === "busy") throw new WorkspaceBusyError(id);
   if (writer === "missing") throw new WorkspaceMissingError(id);
   try {
-    const current = await readMetaFile(writer.runtime.filesystem);
+    const current = await readMetaFile(writer.root);
     if (current?.state !== INCOMPLETE) {
       throw new NotIncompleteError(`Workspace ${id} is not an unfinished import`);
     }
@@ -186,8 +177,8 @@ async function fill(
   try {
     await writeMeta(writer, { ...complete, state: INCOMPLETE });
     signal?.throwIfAborted();
-    await writer.files.writeMany(files);
-    await writer.runtime.filesystem.flush();
+    await writeProjectFiles(writer.root, files);
+    await writer.root.sync();
     signal?.throwIfAborted();
     await writeMeta(writer, complete);
   } catch (error) {
@@ -199,8 +190,9 @@ async function fill(
   return id;
 }
 
-function writeMeta(writer: WorkspaceWriter, meta: WorkspaceMeta): Promise<void> {
-  return writeMetaFile(writer.runtime.filesystem, meta);
+async function writeMeta(writer: WorkspaceWriter, meta: WorkspaceMeta): Promise<void> {
+  // The writer holds the workspace exclusively; the write still lands only over what it read.
+  await updateMetaFile(writer.root, () => meta);
 }
 
 async function close(writer: WorkspaceWriter): Promise<void> {

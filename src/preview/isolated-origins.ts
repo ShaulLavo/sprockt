@@ -1,6 +1,6 @@
 // The addresses of isolated previews: every server of a workspace has an origin of its own,
 // `<scheme>://<id>-<port>-pv.<domain>`, where `<id>` is derived from the IDE's origin and the
-// workspace's preview identity (identity.ts). No DOM here: only names and what they mean.
+// workspace's preview identity, its Waffle workspace id (index.ts). No DOM here: only names and what they mean.
 import {
   isPreviewOrigin,
   parsePreviewHost,

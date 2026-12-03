@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 import { editorText, expect, newWorkspace, openFile, test, writeFile } from "./helpers";
 import { expectPreviewText, PROBE } from "./preview-probe";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 // A phone has no Ctrl+S: edits are saved by themselves a moment after typing stops, and the ⋯ menu
 // and quick open offer Save. No test here presses a key combination.
@@ -142,14 +141,9 @@ test("quick open runs Save all, and a matching command shows above the files", a
 });
 
 test("a tab closed before its autosave lands leaves the text for the next tab", async ({ page }) => {
-  test.skip(TAB_POLICY !== "attach", "two tabs share a workspace only with the attach policy");
   const id = await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");
   await writeFile(page, "notes.txt", "kept\n");
-  // The second tab opens before the first opens the file, so it has the file closed until later.
-  const second = await page.context().newPage();
-  await second.goto(`/w/${id}`);
-  await expect(second.getByTestId("terminal-state")).toHaveText("ready");
   await openFile(page, "notes.txt");
 
   // Hold the first tab's durable writes so its autosave cannot finish before pagehide closes it.
@@ -163,14 +157,17 @@ test("a tab closed before its autosave lands leaves the text for the next tab", 
   await page.keyboard.insertText("draft");
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
   await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
+  const next = await page.context().newPage();
   await page.close({ runBeforeUnload: false });
 
-  // The second tab gets the text as an unsaved edit and autosaves it; the stored copy then goes.
-  await openFile(second, "notes.txt");
-  const text = await editorText(second);
+  // The next tab gets the text as an unsaved edit and autosaves it; the stored copy then goes.
+  await next.goto(`/w/${id}`);
+  await expect(next.getByTestId("terminal-state")).toHaveText("ready");
+  await openFile(next, "notes.txt");
+  const text = await editorText(next);
   expect(text).toContain("draft");
-  await expect.poll(() => fileText(second, "notes.txt")).toBe(text);
-  await expect(second.getByTestId("editor-dirty")).toHaveCount(0);
-  await expect(second.getByTestId("save-state")).toHaveText("saved");
-  await expect.poll(() => recoveryKeys(second)).toEqual([]);
+  await expect.poll(() => fileText(next, "notes.txt")).toBe(text);
+  await expect(next.getByTestId("editor-dirty")).toHaveCount(0);
+  await expect(next.getByTestId("save-state")).toHaveText("saved");
+  await expect.poll(() => recoveryKeys(next)).toEqual([]);
 });

@@ -2,21 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { SessionOptions } from "bash-web/session";
 import type { Runtime } from "@waffle-os/runtime";
 import { createTerminalStore, type ManagedBrowserSession } from "../terminal/store";
-import { FakeChannels, FakeLocks } from "../workspace/coordinator-fakes";
 import { createDevServer, type DevServer, type DevServerHost } from "./dev-server";
-
-async function setupTwoTabDevServers(files: Record<string, string>, prefix: string) {
-  const workspaceId = `${prefix}-${crypto.randomUUID()}`;
-  const locks = new FakeLocks();
-  const channels = new FakeChannels();
-  const firstHost = fakeHost(files, { id: workspaceId, tabId: "tab-1", locks, channels });
-  const secondHost = fakeHost(files, { id: workspaceId, tabId: "tab-2", locks, channels });
-  const first = createDevServer(firstHost);
-  const second = createDevServer(secondHost);
-  servers.push(first, second);
-  await tick();
-  return { firstHost, secondHost, first, second };
-}
 
 const servers: DevServer[] = [];
 afterEach(async () => {
@@ -30,10 +16,7 @@ interface FakeShellController {
   exit(): void;
 }
 
-function fakeHost(
-  filesMap: Readonly<Record<string, string>>,
-  shared?: { id: string; tabId: string; locks: FakeLocks; channels: FakeChannels },
-) {
+function fakeHost(filesMap: Readonly<Record<string, string>>) {
   const encoder = new TextEncoder();
   const files: DevServerHost["files"] = {
     async readdir(path) {
@@ -116,10 +99,7 @@ function fakeHost(
       return () => portListeners.delete(listener);
     },
   };
-  const locks = shared?.locks ?? new FakeLocks();
-  const channels = shared?.channels ?? new FakeChannels();
   return {
-    id: shared?.id ?? `test-${crypto.randomUUID()}`,
     runtime,
     shell,
     files,
@@ -132,11 +112,6 @@ function fakeHost(
     },
     terminals,
     shells,
-    coordinator: {
-      tabId: shared?.tabId,
-      locks,
-      openChannel: channels.open,
-    },
     listen(ports: readonly number[]) {
       openPorts = ports;
       for (const listener of portListeners) listener(preview.servers());
@@ -221,7 +196,7 @@ describe("createDevServer terminal lifecycle", () => {
     secondFinish.resolve();
   });
 
-  test("preserves the selected monorepo target when another tab takes over the lease", async () => {
+  test("runs the selected monorepo target and keeps it across stop and start", async () => {
     const files = {
       "package.json": JSON.stringify({ name: "mono", workspaces: ["apps/*"] }),
       "node_modules/.keep": "",
@@ -230,142 +205,47 @@ describe("createDevServer terminal lifecycle", () => {
         scripts: { dev: "vite" },
         devDependencies: { vite: "^6.0.0" },
       }),
-      "apps/api/package.json": JSON.stringify({
-        name: "api",
-        scripts: { dev: "bun server.ts" },
-      }),
+      "apps/api/package.json": JSON.stringify({ name: "api", scripts: { dev: "bun server.ts" } }),
     };
-    const workspaceId = `mono-${crypto.randomUUID()}`;
-    const locks = new FakeLocks();
-    const channels = new FakeChannels();
-    const firstHost = fakeHost(files, { id: workspaceId, tabId: "tab-1", locks, channels });
-    const secondHost = fakeHost(files, { id: workspaceId, tabId: "tab-2", locks, channels });
-
-    const first = createDevServer(firstHost);
-    const second = createDevServer(secondHost);
-    servers.push(first, second);
+    const host = fakeHost(files);
+    const server = createDevServer(host);
+    servers.push(server);
     await tick();
+    expect(server.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
+    server.selectTarget("apps/api:dev");
 
-    expect(first.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
-    expect(second.defaultTargetId.getSnapshot()).toBe("apps/web:dev");
-    second.selectTarget("apps/web:dev");
-    first.selectTarget("apps/api:dev");
-
-    const submittedFirst: string[] = [];
-    const submittedSecond: string[] = [];
+    const submitted: string[] = [];
     const firstFinish = Promise.withResolvers<void>();
-    const secondFinish = Promise.withResolvers<void>();
-
-    await first.start();
+    await server.start();
     await tick();
-    firstHost.shells[0]!.resolve(async (cmd) => {
-      submittedFirst.push(cmd);
+    host.shells[0]!.resolve(async (cmd) => {
+      submitted.push(cmd);
       await firstFinish.promise;
     });
-    firstHost.listen([3102]);
+    host.listen([3102]);
     await tick(25);
+    expect(server.status.getSnapshot()).toBe("running");
+    expect(server.runningTargetId.getSnapshot()).toBe("apps/api:dev");
 
-    expect(submittedFirst).toEqual(["(cd /workspace && (cd apps/api && bun run dev))"]);
-    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:dev");
-    expect(second.remotePorts.getSnapshot()).toEqual([3102]);
-
-    // Closing tab 1 hands the lease to tab 2, which must restart apps/api:dev, not apps/web:dev.
+    server.stop();
     firstFinish.resolve();
-    await first.dispose();
     await tick(25);
+    expect(server.status.getSnapshot()).toBe("stopped");
+    expect(server.runningTargetId.getSnapshot()).toBeUndefined();
+    expect(server.selectedTargetId.getSnapshot()).toBe("apps/api:dev");
 
-    let activeSecondFinish = secondFinish;
-    secondHost.shells[0]!.resolve(async (cmd) => {
-      submittedSecond.push(cmd);
-      await activeSecondFinish.promise;
-    });
-    await tick(25);
-
-    expect(second.owned.getSnapshot()).toBe(true);
-    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:dev");
-    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:dev");
-    expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/api && bun run dev))"]);
-
-    // Stopping and starting again in the successor tab preserves the inherited API app.
-    second.stop();
-    activeSecondFinish.resolve();
-    await tick(25);
-    expect(second.runningTargetId.getSnapshot()).toBeUndefined();
-    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:dev");
-
-    const thirdFinish = Promise.withResolvers<void>();
-    activeSecondFinish = thirdFinish;
-    await second.start();
-    await tick(25);
-    expect(submittedSecond).toEqual([
-      "(cd /workspace && (cd apps/api && bun run dev))",
-      "(cd /workspace && (cd apps/api && bun run dev))",
-    ]);
-    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:dev");
-    second.stop();
-    thirdFinish.resolve();
-  });
-
-  test("canceled takeover lookup never overwrites a user's newly selected target", async () => {
-    const files: Record<string, string> = {
-      "package.json": JSON.stringify({ name: "mono", workspaces: ["apps/*"] }),
-      "node_modules/.keep": "",
-      "apps/web/package.json": JSON.stringify({
-        name: "web",
-        scripts: { dev: "vite" },
-        devDependencies: { vite: "^6.0.0" },
-      }),
-      "apps/api/package.json": JSON.stringify({
-        name: "api",
-        scripts: { dev: "bun server.ts" },
-      }),
-    };
-    const { firstHost, secondHost, first, second } = await setupTwoTabDevServers(files, "mono-race");
-
-    first.selectTarget("apps/api:dev");
-    const firstFinish = Promise.withResolvers<void>();
-    await first.start();
-    await tick();
-    firstHost.shells[0]!.resolve(async () => firstFinish.promise);
-    firstHost.listen([3102]);
-    await tick(25);
-    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:dev");
-
-    const takeoverListGate = Promise.withResolvers<void>();
-    let rootReads = 0;
-    const original = secondHost.files.readdir;
-    secondHost.files.readdir = async (path) => {
-      if (path === "") {
-        rootReads += 1;
-        if (rootReads === 1) await takeoverListGate.promise;
-      }
-      return original(path);
-    };
-
-    firstFinish.resolve();
-    await first.dispose();
-    await tick(15);
-    expect(rootReads).toBe(1);
-
-    second.selectTarget("apps/web:dev");
-    second.stop();
-    const restartPromise = second.start();
-    takeoverListGate.resolve();
-    await restartPromise;
-    await tick(25);
-
-    const submittedSecond: string[] = [];
     const secondFinish = Promise.withResolvers<void>();
-    secondHost.shells[0]!.resolve(async (cmd) => {
-      submittedSecond.push(cmd);
+    await server.start();
+    await tick();
+    host.shells[0]!.resolve(async (cmd) => {
+      submitted.push(cmd);
       await secondFinish.promise;
     });
     await tick(25);
-
-    expect(second.selectedTargetId.getSnapshot()).toBe("apps/web:dev");
-    expect(second.runningTargetId.getSnapshot()).toBe("apps/web:dev");
-    expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/web && bun run dev))"]);
-    second.stop();
+    const api = "(cd /workspace && (cd apps/api && bun run dev))";
+    expect(submitted.at(-1)).toBe(api);
+    expect(new Set(submitted)).toEqual(new Set([api]));
+    server.stop();
     secondFinish.resolve();
   });
 
@@ -434,45 +314,5 @@ describe("createDevServer terminal lifecycle", () => {
 
     expect(submitted).toEqual([]);
     expect(server.status.getSnapshot()).toBe("stopped");
-  });
-
-  test("preserves selected app on takeover even when owner closes during terminal startup", async () => {
-    const files: Record<string, string> = {
-      "package.json": JSON.stringify({ name: "mono", workspaces: ["apps/*"] }),
-      "node_modules/.keep": "",
-      "apps/web/package.json": JSON.stringify({
-        name: "web",
-        scripts: { dev: "vite" },
-        devDependencies: { vite: "^6.0.0" },
-      }),
-      "apps/api/package.json": JSON.stringify({
-        name: "api",
-        scripts: { start: "bun server.ts" },
-      }),
-    };
-    const { first, second, secondHost } = await setupTwoTabDevServers(files, "mono-early-close");
-
-    first.selectTarget("apps/api:start");
-    await first.start();
-    await tick(20);
-
-    expect(second.remoteTargetId.getSnapshot()).toBe("apps/api:start");
-
-    await first.dispose();
-    await tick(25);
-
-    const submittedSecond: string[] = [];
-    const secondFinish = Promise.withResolvers<void>();
-    secondHost.shells[0]!.resolve(async (cmd) => {
-      submittedSecond.push(cmd);
-      await secondFinish.promise;
-    });
-    await tick(25);
-
-    expect(submittedSecond).toEqual(["(cd /workspace && (cd apps/api && bun run start))"]);
-    expect(second.runningTargetId.getSnapshot()).toBe("apps/api:start");
-    expect(second.selectedTargetId.getSnapshot()).toBe("apps/api:start");
-    second.stop();
-    secondFinish.resolve();
   });
 });

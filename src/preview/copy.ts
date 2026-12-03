@@ -9,8 +9,6 @@ export const ui = {
   /** A port, as the picker and the title bar's dev server pill both print it. */
   port: ":{port}",
   serverRunning: "Dev server running on port {port}",
-  serverElsewhere: "Dev server running on port {port} in another tab",
-  stopElsewhere: "Dev server is running in another tab. Stop it there.",
   serverStarting: "Starting",
   stopAction: "Stop dev server",
   viewport: "Preview viewport",

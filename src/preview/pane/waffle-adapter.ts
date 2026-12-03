@@ -8,7 +8,6 @@ import type {
   Subscribable,
 } from "@shaulavo/workbench/core";
 import { normalizePreviewPath } from "../paths";
-import { listedPorts } from "./server-status";
 import type { PreviewLocationReport, PreviewServer, PreviewTransport } from "../transport";
 
 function withoutFragment(path: string): string {
@@ -25,13 +24,11 @@ function sameServerList(a: readonly PreviewServerInfo[], b: readonly PreviewServ
 }
 
 export interface WafflePreviewAdapter extends PreviewAdapter {
-  setRemotePorts(ports: readonly number[]): void;
   dispose(): void;
 }
 
 export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePreviewAdapter {
   let localServers: readonly PreviewServer[] = preview.servers();
-  let remotePorts: readonly number[] = [];
   let usable = preview.kind === "none";
   let snapshot: readonly PreviewServerInfo[] = [];
   const listeners = new Set<() => void>();
@@ -40,13 +37,12 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     if (!usable) return [];
     const labelByPort = new Map<number, string | undefined>();
     for (const srv of localServers) labelByPort.set(srv.port, srv.label);
-    return listedPorts(
-      localServers.map((srv) => srv.port),
-      remotePorts,
-    ).map((port) => {
-      const label = labelByPort.get(port);
-      return label ? { port, label } : { port };
-    });
+    return Array.from(labelByPort.keys())
+      .sort((a, b) => a - b)
+      .map((port) => {
+        const label = labelByPort.get(port);
+        return label ? { port, label } : { port };
+      });
   }
 
   function emitServers(): void {
@@ -178,10 +174,6 @@ export function createWafflePreviewAdapter(preview: PreviewTransport): WafflePre
     tabUrl: (port, path) => preview.tabUrl(port, normalizePreviewPath(path)),
     locate: (href) => preview.locate(href),
     attachFrame,
-    setRemotePorts(next) {
-      remotePorts = next;
-      emitServers();
-    },
     dispose() {
       stopPreviewSub();
       listeners.clear();

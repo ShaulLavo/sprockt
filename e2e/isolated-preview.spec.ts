@@ -2,7 +2,6 @@ import type { Page } from "@playwright/test";
 import { expect, newWorkspace, runInTerminal, test, writeFile } from "./helpers";
 import { E2E_ORIGIN, E2E_PORT } from "./origins";
 import { clickInPreview, expectPreviewText, inPreview, PROBE } from "./preview-probe";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 // Unified isolated preview suite: every dev server of a workspace gets an origin of its own
 // (`<id>-<port>-pv.localhost:<E2E_PORT>`), served through `worker/preview.ts` by Vite's
@@ -194,7 +193,7 @@ test("the toolbar drives a preview on its own origin and switches viewports", as
   expect(await width()).toBeCloseTo(await stage(), 0);
   expect(await width()).not.toBe(768);
 
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
 });
 
 test("reloading or leaving a page closes its WebSockets on the server", async ({ page }) => {
@@ -310,14 +309,7 @@ test("a program in a workspace cannot choose its preview origin", async ({ page,
   await heading(other, "Other workspace");
 });
 
-test("a workspace deleted and created again under the same id gets a new preview origin", async ({
-  page,
-  context,
-  browserName,
-}) => {
-  test.skip(browserName === "webkit", "Playwright's WebKit can hang in page.goto; run in the other two");
-  // Remove when Sprockt bumps the Waffle pin past the bounded delete; see /work/reports/delete-hang/.
-  test.skip(browserName === "firefox", "Waffle's unbounded IndexedDB deleteDatabase hangs on Firefox");
+test("a workspace deleted and created again gets a new preview origin", async ({ page, context }) => {
   const id = await serve(page);
   const before = await frameSrc(page);
   await page.close();
@@ -334,32 +326,18 @@ test("a workspace deleted and created again under the same id gets a new preview
   await landing.getByTestId(`workspace-row-${id}`).hover();
   await landing.getByTestId(`workspace-delete-${id}`).click();
   await landing.getByTestId(`workspace-delete-confirm-${id}`).click();
+  // Waffle may finish removing the storage in the background; the row goes at once either way.
   await expect(landing.getByTestId(`workspace-row-${id}`)).toHaveCount(0);
 
-  await landing.goto(`/w/${id}`);
+  // The same project in a new workspace: a new id, so a new preview origin.
+  const recreated = await newWorkspace(landing);
+  expect(recreated).not.toBe(id);
   await writeSite(landing);
   await runInTerminal(landing, "bun server.ts");
   await heading(landing, "Hello from Bun.serve");
   const after = await frameSrc(landing);
   expect(new URL(after ?? "").host).toMatch(hostOf(3000));
-  expect(after).not.toBe(before);
-});
-
-test("a second tab of the workspace previews the first tab's server on the same origin", async ({ page }) => {
-  test.skip(TAB_POLICY !== "attach", "tabs share a workspace only with the attach policy");
-  const id = await newWorkspace(page);
-  await writeSite(page);
-  await page.getByTestId("preview-task").click();
-  await heading(page, "Hello from Bun.serve");
-
-  const second = await page.context().newPage();
-  await second.goto(`/w/${id}`);
-  await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3000");
-  await heading(second, "Hello from Bun.serve");
-  expect(await frameSrc(second)).toBe(await frameSrc(page));
-  const host = new URL((await frameSrc(second)) ?? "").host;
-  await expectPreviewText(second, "#api", `host ${host} cookie visit=1`);
-  await expectPreviewText(second, "#echo", "echo PING");
+  expect(new URL(after ?? "").origin).not.toBe(new URL(before ?? "").origin);
 });
 
 test("a workspace opened again keeps its preview origin, and so its cookies", async ({ page, context }) => {
@@ -603,7 +581,6 @@ test("a tab that takes the workspace over is not left following the old tab's de
   page,
   context,
 }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
   const id = await newWorkspace(page);
   await writeSite(page);
   await expect(page.getByTestId("save-state")).toHaveText("saved");

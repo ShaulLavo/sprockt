@@ -25,8 +25,8 @@ import type { PreviewBackend, PreviewServer, PreviewTransport } from "./transpor
 export interface IsolatedPreviewOptions {
   /** The domain every preview host ends with: `sprockt.dev`, or `localhost` / `localhost:<port>`. */
   readonly domain: string;
-  /** The workspace's preview identity (identity.ts). Asked for once, when it is first needed. */
-  identity(): Promise<string>;
+  /** The workspace's preview identity: its Waffle workspace id (index.ts). */
+  readonly identity: string;
 }
 
 export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions): PreviewTransport {
@@ -35,23 +35,17 @@ export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions):
   /** Servers of this tab whose origin is attached, so a frame can load them. */
   const listed = new Map<number, PreviewBackend>();
   const listeners = new Set<(servers: readonly PreviewServer[]) => void>();
-  let identity: Promise<string> | undefined;
   let origins: PreviewOrigins | undefined;
   let disposed = false;
 
-  /** Read once and shared by everything that needs it. A read that failed is tried again. */
   function readIdentity(): Promise<string> {
     if (disposed) return Promise.reject(new Error("The previews of this workspace were closed"));
-    const reading = (identity ??= options.identity());
-    reading.catch(() => {
-      if (identity === reading) identity = undefined;
-    });
-    return reading;
+    return Promise.resolve(options.identity);
   }
 
   async function name(): Promise<void> {
     if (origins) return;
-    const id = await previewOriginId(ideOrigin, await readIdentity());
+    const id = await previewOriginId(ideOrigin, options.identity);
     origins = previewOrigins(config, id);
   }
 
@@ -150,9 +144,6 @@ export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions):
       listeners.clear();
       listed.clear();
       await previews.dispose();
-      // A claim that is still out is stored before this resolves, and the tab lets go of the
-      // workspace's storage only after it (session.ts): no claim can land after a deletion.
-      await identity?.catch(() => undefined);
     },
   };
 }

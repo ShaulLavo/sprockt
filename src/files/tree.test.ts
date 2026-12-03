@@ -1,26 +1,18 @@
 import { expect, test } from "bun:test";
-import { buildTree, isHeavyPath, touchesProject } from "./tree";
+import { buildTree, isHeavyPath, toProjectPath } from "./tree";
 
-test("a change inside the project reaches the explorer, with or without a leading slash", () => {
-  expect(touchesProject(["workspace/src/main.ts"])).toBe(true);
-  expect(touchesProject(["/workspace/package.json"])).toBe(true);
-  expect(touchesProject(["workspace"])).toBe(true);
+test("a watch name below the project root is its project path, with or without a leading slash", () => {
+  expect(toProjectPath("src/main.ts")).toBe("src/main.ts");
+  expect(toProjectPath("/package.json")).toBe("package.json");
+  expect(toProjectPath("")).toBe("");
+  expect(toProjectPath(".")).toBe("");
 });
 
-test("a change the watcher cannot name is treated as a project change", () => {
-  expect(touchesProject([null])).toBe(true);
-});
-
-test("changes outside the project, or inside node_modules and .git, are ignored", () => {
-  expect(touchesProject(["bin/bun", "home/guest/.bash_history"])).toBe(false);
-  expect(touchesProject(["workspace/node_modules/react/index.js"])).toBe(false);
-  expect(touchesProject(["workspace/.git/index"])).toBe(false);
-  expect(touchesProject(["workspace-other/file"])).toBe(false);
-  expect(touchesProject([])).toBe(false);
-});
-
-test("one project path among ignored ones is enough", () => {
-  expect(touchesProject(["workspace/node_modules/a", "workspace/src/a.ts"])).toBe(true);
+test("names inside node_modules and .git are no project paths, but the folders themselves are", () => {
+  expect(toProjectPath("node_modules/react/index.js")).toBeUndefined();
+  expect(toProjectPath(".git/index")).toBeUndefined();
+  expect(toProjectPath("apps/web/node_modules/a")).toBeUndefined();
+  expect(toProjectPath("node_modules")).toBe("node_modules");
 });
 
 test("files become a tree with directories first, each level sorted by name", () => {

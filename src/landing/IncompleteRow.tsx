@@ -1,10 +1,10 @@
 // Landing-page row UI for workspaces whose import, share link, or template seed did not finish.
 // Built on PR 4's `readIncomplete`, `retryPath`, `INCOMPLETE`, and `COPY` while keeping
-// `waffle/runtime.ts` unloaded on `/` via runtime-free storage discovery/deletion.
+// `waffle/runtime.ts` unloaded on `/` (the catalog module loads only `waffle/workspaces`).
 import { useEffect, useState } from "react";
 import { COPY, fill } from "../importer/copy";
-import { readIncomplete, retryPath, type OpenIdle } from "../importer/incomplete";
-import { INCOMPLETE, WORKSPACE_META_PATH, type WorkspaceMeta } from "../workspace/metadata";
+import { readIncomplete, retryPath, type ReadStoredMeta } from "../importer/incomplete";
+import { INCOMPLETE, type WorkspaceMeta } from "../workspace/metadata";
 import { LANDING_COPY } from "./copy";
 import { Icon } from "./icons";
 import { deleteStoredWorkspace } from "./workspaces";
@@ -20,21 +20,10 @@ export interface IncompleteRowProps {
   readonly onRetryTemplate?: (meta: WorkspaceMeta) => Promise<void>;
 }
 
-const lightweightOpenIdle: OpenIdle = async (selection) => {
-  const { inspectIdleWorkspaceMeta } = await import("./storage-discovery");
-  const outcome = await inspectIdleWorkspaceMeta(selection.name, WORKSPACE_META_PATH);
-  if (outcome.status === "busy" || outcome.status === "missing") return outcome.status;
-  if (outcome.status === "unreadable") return { status: "unreadable", error: outcome.error };
-  const bytes = outcome.rawMeta;
-  return {
-    async readFile(path: string): Promise<Uint8Array | undefined> {
-      return path === WORKSPACE_META_PATH ? bytes : undefined;
-    },
-    async close(): Promise<void> {
-      // inspectIdleWorkspaceMeta already released the lock and closed the database.
-    },
-  };
-};
+async function probeStoredMeta(id: string): ReturnType<ReadStoredMeta> {
+  const { probeWorkspace } = await import("./catalog");
+  return probeWorkspace(id);
+}
 
 /** Focuses a just-mounted element once the current render settles. */
 function focusOnMount(el: HTMLElement | null): void {
@@ -54,7 +43,7 @@ function useProbe(id: string | undefined): WorkspaceMeta | undefined {
     let live = true;
     const run = async (): Promise<void> => {
       // A failed probe shows no row, as before.
-      const meta = await readIncomplete(id, lightweightOpenIdle).catch(() => undefined);
+      const meta = await readIncomplete(id, probeStoredMeta).catch(() => undefined);
       if (live) setProbe({ id, meta });
     };
     void run();

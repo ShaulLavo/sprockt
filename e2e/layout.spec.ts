@@ -1,6 +1,5 @@
 import type { Page } from "@playwright/test";
 import { expect, newWorkspace, runInTerminal, terminalText, test, writeFile } from "./helpers";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 
 async function width(page: Page, selector: string): Promise<number> {
   const box = await page.locator(selector).boundingBox();
@@ -222,7 +221,6 @@ test("closing a terminal while its command runs raises no page error", async ({ 
 });
 
 test("losing the workspace to another tab stops this tab's shells and runtime", async ({ page, context }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
   const id = await newWorkspace(page);
   await runInTerminal(page, "read -r input");
   await expect(page.getByTestId("terminal-state")).toHaveText("running");
@@ -249,7 +247,6 @@ test.fixme("losing the workspace to another tab ends this tab's filesystem worke
   page,
   context,
 }) => {
-  test.skip(TAB_POLICY === "attach", "a second tab takes over only with the takeover policy");
   const fsWorkers = () => page.workers().filter((worker) => worker.url().includes("fs-worker")).length;
   const id = await newWorkspace(page);
   await expect(page.getByTestId("terminal-state")).toHaveText("ready");

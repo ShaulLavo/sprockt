@@ -24,7 +24,6 @@ import { SprocktEditor } from "../editor/SprocktEditor";
 import { Explorer } from "../explorer/Explorer";
 import { PreviewPane } from "../preview/pane/PreviewPane";
 import { workspaceIsOpenElsewhere, type BootStage } from "../runtime/boot";
-import { TAB_POLICY } from "../runtime/tab-policy";
 import { ShareButton } from "../share/ShareButton";
 import { TerminalPanel } from "../terminal/pane/TerminalPanel";
 import { Icon } from "../ui/icons";
@@ -477,7 +476,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
     [frame],
   );
 
-  const busy = TAB_POLICY !== "attach" && !takeOver && (elsewhere === true || queued);
+  const busy = !takeOver && (elsewhere === true || queued);
   const starts = takeOver || elsewhere === false;
   const session = ready?.session;
 

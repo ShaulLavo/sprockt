@@ -52,14 +52,13 @@ function createFakeTransport() {
 }
 
 describe("createWafflePreviewAdapter", () => {
-  it("gates server emission until whenReady resolves and merges remote ports sorted", async () => {
+  it("gates server emission until whenReady resolves and lists ports sorted", async () => {
     const fake = createFakeTransport();
     const adapter = createWafflePreviewAdapter(fake.transport);
     const changes: number[] = [];
     const unsub = adapter.servers.subscribe(() => changes.push(adapter.servers.getSnapshot().length));
 
-    fake.setServers([{ port: 5173, label: "vite" }]);
-    adapter.setRemotePorts([3000]);
+    fake.setServers([{ port: 5173, label: "vite" }, { port: 3000 }]);
     expect(adapter.servers.getSnapshot()).toEqual([]);
 
     fake.resolveReady();

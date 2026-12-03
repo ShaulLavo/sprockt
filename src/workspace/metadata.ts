@@ -1,12 +1,15 @@
 import type { Command, FrameworkId, PackageManager, ProjectDetection } from "../importer/detect/detect";
+import type { EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
 import { decodeUtf8 } from "../lib/bytes";
+import { Errno, hasErrno, mkdirp, publishFile, readOrUndefined } from "../lib/fs/rooted";
 
 /**
- * Where the metadata lives: on the workspace filesystem's root, outside the project
- * (`/workspace`), so it never appears in the explorer, ZIP exports, share links or git, and
- * FileService never touches it. Read and written through `runtime.filesystem`.
+ * Where the metadata lives: on the workspace volume's root, outside the project (`/workspace`),
+ * so it never appears in the explorer, ZIP exports, share links or git, and FileService never
+ * touches it. Paths are relative to a `RootedFilesystem` bound at the volume root. Guest
+ * programs can write this file too, so it is parsed as untrusted input.
  */
-export const WORKSPACE_META_DIR = "/.sprockt";
+export const WORKSPACE_META_DIR = ".sprockt";
 export const WORKSPACE_META_PATH = `${WORKSPACE_META_DIR}/workspace.json`;
 const PROJECT_META_DIR = ".sprockt";
 
@@ -18,25 +21,69 @@ export function isMetaPath(path: string): boolean {
   return path === PROJECT_META_DIR || path.startsWith(`${PROJECT_META_DIR}/`);
 }
 
-/** The filesystem calls metadata needs; `runtime.filesystem` provides them. */
-export interface MetaFilesystem {
-  readFile(path: string): Promise<Uint8Array | undefined>;
-  writeFile(path: string, content: string | Uint8Array): Promise<unknown>;
-  mkdirp(path: string): Promise<unknown>;
-  flush(): Promise<unknown>;
+/** The metadata file as stored, with the version a conditional write compares against. */
+export interface StoredMeta {
+  readonly raw: Uint8Array | undefined;
+  readonly meta: WorkspaceMeta | undefined;
+  /** Undefined when there is no file: a write then has to create it. */
+  readonly version: EntryVersion | undefined;
 }
 
-export async function readMetaFile(
-  filesystem: Pick<MetaFilesystem, "readFile">,
+export async function readStoredMeta(root: RootedFilesystem): Promise<StoredMeta> {
+  const stored = await readOrUndefined(root, WORKSPACE_META_PATH);
+  return { raw: stored?.bytes, meta: parseMeta(stored?.bytes), version: stored?.version };
+}
+
+export async function readMetaFile(root: RootedFilesystem): Promise<WorkspaceMeta | undefined> {
+  return (await readStoredMeta(root)).meta;
+}
+
+/**
+ * Writes the metadata durably, but only over the version that was read (`expected`), or only
+ * where there is no file yet when `expected` is undefined. False when someone else changed it
+ * in between: nothing was written, and the caller reads again.
+ */
+export async function writeMetaIf(
+  root: RootedFilesystem,
+  content: WorkspaceMeta | string,
+  expected: EntryVersion | undefined,
+): Promise<boolean> {
+  const text = typeof content === "string" ? content : serializeMeta(content);
+  await mkdirp(root, WORKSPACE_META_DIR);
+  try {
+    await publishFile(root, WORKSPACE_META_PATH, text, {
+      condition: expected ? { ifVersion: expected } : { exclusive: true },
+      durability: "durable",
+    });
+    return true;
+  } catch (error) {
+    if (hasErrno(error, Errno.ESTALE, Errno.EEXIST)) return false;
+    throw error;
+  }
+}
+
+/** Gives up on a metadata file that keeps changing under every read, rather than spinning. */
+const UPDATE_ATTEMPTS = 8;
+
+/**
+ * Read-modify-write of the metadata as one step against every other writer, the shell included:
+ * the write lands only over the version `change` saw, and is tried again on a fresh read
+ * otherwise. `change` returns undefined to leave the file alone. Resolves with what was written.
+ */
+export async function updateMetaFile(
+  root: RootedFilesystem,
+  change: (current: WorkspaceMeta | undefined) => WorkspaceMeta | undefined,
 ): Promise<WorkspaceMeta | undefined> {
-  return parseMeta(await filesystem.readFile(WORKSPACE_META_PATH));
-}
-
-/** Writes the metadata and flushes it, so it survives a reload as soon as this returns. */
-export async function writeMetaFile(filesystem: MetaFilesystem, meta: WorkspaceMeta): Promise<void> {
-  await filesystem.mkdirp(WORKSPACE_META_DIR);
-  await filesystem.writeFile(WORKSPACE_META_PATH, serializeMeta(meta));
-  await filesystem.flush();
+  for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+    // Each attempt reads what the previous one lost to.
+    // oxlint-disable-next-line no-await-in-loop
+    const stored = await readStoredMeta(root);
+    const next = change(stored.meta);
+    if (next === undefined) return undefined;
+    // oxlint-disable-next-line no-await-in-loop
+    if (await writeMetaIf(root, next, stored.version)) return next;
+  }
+  throw new Error("The workspace metadata kept changing while it was being updated");
 }
 
 export type WorkspaceSource =

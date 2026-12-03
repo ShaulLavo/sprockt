@@ -1,7 +1,6 @@
 import { gzipSync } from "node:zlib";
 import type { Route } from "@playwright/test";
 import { buildTar, paxBody, type TarFixtureEntry } from "../src/importer/github/tar-writer.ts";
-import { TAB_POLICY } from "../src/runtime/tab-policy";
 import { expect, newWorkspace, runInTerminal, terminalText, test, writeFile } from "./helpers";
 import { expectPreviewText, PROBE } from "./preview-probe";
 
@@ -94,7 +93,7 @@ test("GitHub import auto-starts the dev server once in a visible dev terminal an
   });
 
   await page.goto("/github/acme/auto-app");
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
   await expect(page.locator('[data-wb-term-session] [role="tab"]', { hasText: "dev" })).toBeVisible({
     timeout: 20_000,
   });
@@ -205,67 +204,6 @@ test("dev terminal survives interactive cd and shell exit across restarts", asyn
     timeout: 15_000,
   });
   await expectPreviewText(page, "h1", "Anchored Dev", { timeout: 15_000 });
-});
-
-test("monorepo aligns initial picker with preferred app and preserves chosen app on tab takeover", async ({
-  page,
-}) => {
-  test.skip(TAB_POLICY !== "attach", "tabs share a workspace only with the attach policy");
-
-  const id = await newWorkspace(page);
-  await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace !== undefined)).toBe(true);
-  await page.evaluate((files) => globalThis.sprockt?.workspace?.files.writeMany(files), {
-    "package.json": JSON.stringify({ name: "mono", private: true, workspaces: ["apps/*"] }),
-    "node_modules/.keep": "",
-    "apps/api/package.json": JSON.stringify({ name: "api", scripts: { dev: "bun server.ts -p 3102" } }),
-    "apps/api/server.ts": SERVER("Mono API App", 3102),
-    "apps/web/package.json": JSON.stringify({
-      name: "web",
-      scripts: { dev: "bun server.ts -p 3101" },
-      devDependencies: { vite: "^6.0.0" },
-    }),
-    "apps/web/server.ts": SERVER("Mono Web App", 3101),
-  });
-  await expect(page.getByTestId("save-state")).toHaveText("saved");
-
-  // Options are sorted alphabetically, but Vite web app is preferred so the picker starts on it.
-  const targetSelect = page.getByTestId("preview-target-select");
-  await expect(targetSelect).toBeVisible();
-  await expect(targetSelect.locator("option")).toHaveText(["api · dev", "web · dev"]);
-  await expect(targetSelect).toHaveValue("apps/web:dev");
-
-  // Explicitly choose api · dev and start it in tab 1.
-  await targetSelect.selectOption("apps/api:dev");
-  await page.getByTestId("preview-start").click();
-  await expectPreviewText(page, "h1", "Mono API App", { timeout: 15_000 });
-  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3102");
-
-  // Open tab 2 on the same workspace: it follows api · dev, and keeps it after tab 1 closes.
-  const second = await page.context().newPage();
-  await second.goto(`/w/${id}`);
-  await expect(second.getByTestId("terminal-state")).toHaveText("ready", { timeout: 20_000 });
-  await expect(second.getByTestId("preview-target-select")).toHaveValue("apps/api:dev", {
-    timeout: 15_000,
-  });
-  await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
-  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
-
-  await page.close();
-  await expect(second.getByTestId("preview-task")).toBeEnabled({ timeout: 20_000 });
-  await expect(second.getByTestId("preview-task")).toHaveAttribute("data-status", "running", {
-    timeout: 20_000,
-  });
-  await expect(second.getByTestId("preview-target-select")).toHaveValue("apps/api:dev");
-  await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
-  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
-
-  // Stopping and starting again in the successor tab keeps the inherited api · dev selection.
-  await second.getByTestId("preview-task").click();
-  await expect(second.getByTestId("preview-task")).toHaveAttribute("data-status", "stopped");
-  await expect(second.getByTestId("preview-target-select")).toHaveValue("apps/api:dev");
-  await second.getByTestId("preview-start").click();
-  await expectPreviewText(second, "h1", "Mono API App", { timeout: 15_000 });
-  await expect(second.getByTestId("wb-preview-port-select")).toHaveValue("3102", { timeout: 15_000 });
 });
 
 test("picker stays on the running target when background edits promote another app to default", async ({

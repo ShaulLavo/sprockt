@@ -2,7 +2,7 @@
  * Runs a boot. While it runs, closing (`signal`) disposes what it is building, which also cancels
  * a storage request still queued behind another tab, and the boot fails. Once the boot returns,
  * closing no longer disposes anything: the owner the result is handed to (the session) disposes
- * it, after what depends on its storage (a pending preview identity claim) has settled.
+ * it, after what depends on its storage has settled.
  */
 export async function bootUntilHandedOver<T>(
   signal: AbortSignal | undefined,

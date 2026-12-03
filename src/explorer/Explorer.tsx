@@ -247,7 +247,7 @@ export function Explorer(props: { readonly store: SprocktEditor }) {
       void adoptUploadedWorkspaceName(
         workspace.id,
         acceptedItems,
-        workspaceNameDeps(workspace.runtime, files, workspace.signal),
+        workspaceNameDeps(workspace.volume, files, workspace.signal),
       ).catch(() => undefined);
     },
     [files, workspace.id, workspace.runtime, workspace.signal],

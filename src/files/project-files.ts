@@ -1,27 +1,35 @@
-// FileService on top of Waffle's `RootedFilesystem` and watcher, enforcing project-root
-// confinement, per-destination `requireDir` + `noCreateInSymlink` guards, whole-batch preflight,
-// atomic CAS/exclusive/no-replace operations, and persistence tracking inside Waffle's kernel lock.
+// FileService on top of Waffle's `RootedFilesystem` bound at `/workspace` and its recursive
+// watch. The kernel confines every operation to the project; on top of that the service
+// refuses symbolic links as the entry it reads or writes and as the folder it creates in (a
+// stat before each operation, kept until Waffle has a no-symlinks root option, thin-Sprockt
+// V2), preflights whole batches, uses conditional and no-replace operations, and tracks what
+// storage holds.
 import { createSubscribable } from "@shaulavo/workbench/core";
-import {
-  DurableWriteError,
-  RootedFilesystemError,
-  type FilesystemVersion,
-  type RootedFilesystem,
-  type RootedMutationOptions,
-  type RootedPathStat,
-  type RootedRequireDir,
-} from "@waffle-os/runtime";
+import type { EntryVersion, RootedFilesystem } from "@waffle-os/runtime";
 import { isPortablePath } from "../lib/fs/path";
+import {
+  Errno,
+  hasErrno,
+  isMissing,
+  mkdirp,
+  publishContent,
+  publishFile,
+  readOrUndefined,
+  removeTree,
+  statOrUndefined,
+  type RootedStat,
+} from "../lib/fs/rooted";
 import { createZipBlob } from "../lib/zip/zip";
-import { PROJECT_ROOT, projectPath, ProjectPathError, projectRelative } from "../workspace/paths";
+import { projectPath, ProjectPathError } from "../workspace/paths";
 import { DestinationExistsError, FolderGoneError, MoveIntoItselfError } from "./errors";
 import { isSameOrInside, joinPath, rebase } from "./paths";
-import { createProjectPathIndex, listProjectPaths, type ProjectPathCrawler } from "./path-index";
+import { createProjectPathIndex, walkFiles, type ProjectPathCrawler } from "./path-index";
 import { createPersistence, type SaveState } from "./persistence";
 import type {
   DirEntry,
   DurableWriteResult,
   FileChange,
+  FileRevision,
   FileService,
   UploadItem,
   UploadResult,
@@ -30,22 +38,20 @@ import type {
 import { isHeavyPath, sortEntries, toProjectPath } from "./tree";
 import type { WatchUpdate } from "./watch";
 
-export interface LookedUpEntry {
-  readonly kind: "file" | "dir" | "socket" | "symlink";
-  readonly children?: ReadonlyMap<string, { readonly kind: "file" | "dir" | "socket" | "symlink" }>;
-}
-
-/** The part of Waffle's filesystem the service needs. */
-export interface ProjectFilesystem {
-  bindRoot(path: string): Promise<RootedFilesystem>;
-  listFiles(path: string): Promise<string[]>;
-  lookup(path: string): Promise<LookedUpEntry | undefined>;
-  flush(): Promise<void>;
+/**
+ * The project's rooted filesystem. `current` binds it on first use; `reacquire` drops the
+ * binding after the watched root went away (a terminal watch gap), so the next use binds again.
+ */
+export interface ProjectRoot {
+  current(): Promise<RootedFilesystem>;
+  reacquire(): void;
 }
 
 export interface ProjectWatchCallbacks {
   readonly onUpdate: (update: WatchUpdate) => void;
   readonly onStateChange?: (watching: boolean) => void;
+  /** Binds the project root afresh: the watch calls it again after a terminal gap. */
+  readonly acquire: () => Promise<RootedFilesystem>;
 }
 
 /** Subscribes to filesystem watch updates and session state transitions. Returns the stop function. */
@@ -78,13 +84,32 @@ interface Effects {
   readonly partial: string[];
 }
 
-interface StatCache {
-  stat(path: string, follow: boolean): Promise<RootedPathStat | undefined>;
-}
+type StatCache = (path: string, follow: boolean) => Promise<RootedStat | undefined>;
 
 interface DestinationPlan {
-  readonly requireDir: RootedRequireDir | undefined;
+  /** The deepest part of the destination's folder that exists ("" for the project root). */
   readonly nearestExisting: string;
+}
+
+const LINK_REFUSAL = "it is a symbolic link, and links are not followed here";
+
+/** An entry version as the opaque revision string editors compare (`FileRevision`). */
+export function encodeRevision(version: EntryVersion): FileRevision {
+  return JSON.stringify([version.file, version.content, version.metadata, version.entry]);
+}
+
+/** The entry version inside a revision string, or undefined when it is not one of ours. */
+export function decodeRevision(revision: FileRevision): EntryVersion | undefined {
+  try {
+    const parts: unknown = JSON.parse(revision);
+    if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) {
+      return undefined;
+    }
+    const [file, content, metadata, entry] = parts as [string, string, string, string];
+    return { file, content, metadata, entry };
+  } catch {
+    return undefined;
+  }
 }
 
 const emptyPending = (): Pending => ({ paths: new Set(), moves: [], removed: new Set(), reset: false });
@@ -94,41 +119,25 @@ function parentOfRelative(path: string): string {
   return slash === -1 ? "" : path.slice(0, slash);
 }
 
+/** Waffle's answer for a path the project root does not allow, in the service's terms. */
 function mapRootedError(error: unknown, path: string): unknown {
-  if (!(error instanceof RootedFilesystemError)) return error;
-  if (error.code === "outside-root") {
-    return new ProjectPathError(path, "it leads outside the project");
-  }
-  if (error.code === "symbolic-link") {
-    return new ProjectPathError(path, "it is a symbolic link, and links are not followed here");
-  }
-  if (error.code === "invalid-path") {
-    return new ProjectPathError(path, "it is not a valid project path");
-  }
-  if (error.code === "stale-dir") {
-    return new FolderGoneError(path);
-  }
+  // The root refuses absolute symbolic links: they name places in the guest's namespace.
+  if (hasErrno(error, Errno.EACCES)) return new ProjectPathError(path, "it leads outside the project");
+  if (hasErrno(error, Errno.ELOOP)) return new ProjectPathError(path, LINK_REFUSAL);
   return error;
 }
 
-function mutationOptions(requireDir: RootedRequireDir | undefined): RootedMutationOptions {
-  return requireDir ? { requireDir, noCreateInSymlink: true } : { noCreateInSymlink: true };
-}
-
-function createStatCache(
-  rooted: RootedFilesystem,
-  run: <T>(op: () => Promise<T>, path: string) => Promise<T>,
-): StatCache {
-  const cache = new Map<string, Promise<RootedPathStat | undefined>>();
-  return {
-    stat(path, follow) {
-      const key = `${follow ? "1" : "0"}:${path}`;
-      const existing = cache.get(key);
-      if (existing) return existing;
-      const request = run(() => rooted.stat(path, { follow }), path);
-      cache.set(key, request);
-      return request;
-    },
+function createStatCache(root: RootedFilesystem): StatCache {
+  const cache = new Map<string, Promise<RootedStat | undefined>>();
+  return (path, follow) => {
+    const key = `${follow ? "1" : "0"}:${path}`;
+    const existing = cache.get(key);
+    if (existing) return existing;
+    const request = statOrUndefined(root, path, follow).catch((error: unknown) => {
+      throw mapRootedError(error, path);
+    });
+    cache.set(key, request);
+    return request;
   };
 }
 
@@ -189,12 +198,11 @@ async function mapInBatches<T, R>(items: readonly T[], work: (item: T) => Promis
 }
 
 /**
- * Walks upward from `startParent` (calling `stat(prefix, { follow: false })`) until the first
- * existing ancestor inside `/workspace` is found. Rejects immediately if that nearest existing
- * ancestor is a symlink, and captures `{ path, nodeId }` when it is a real directory.
+ * Walks upward from `startParent` (`stat` without following) to the first existing ancestor.
+ * Refuses when that ancestor is a symbolic link: nothing is created inside a link.
  */
 async function walkNearestAncestor(
-  stats: StatCache,
+  stat: StatCache,
   startParent: string,
   targetPath: string,
 ): Promise<DestinationPlan> {
@@ -202,114 +210,100 @@ async function walkNearestAncestor(
   while (prefix !== "") {
     // Ancestor walk checks each parent sequentially from deepest to shallowest.
     // oxlint-disable-next-line no-await-in-loop
-    const ancestor = await stats.stat(prefix, false);
+    const ancestor = await stat(prefix, false);
     if (ancestor === undefined) {
       prefix = parentOfRelative(prefix);
       continue;
     }
-    if (ancestor.kind === "symlink") {
-      throw new ProjectPathError(targetPath, "it is a symbolic link, and links are not followed here");
-    }
-    if (ancestor.kind === "dir") {
-      return { requireDir: { path: prefix, nodeId: ancestor.nodeId }, nearestExisting: prefix };
-    }
-    return { requireDir: undefined, nearestExisting: prefix };
+    if (ancestor.kind === "symlink") throw new ProjectPathError(targetPath, LINK_REFUSAL);
+    return { nearestExisting: prefix };
   }
-  return { requireDir: undefined, nearestExisting: "" };
+  return { nearestExisting: "" };
 }
 
 /**
- * Read-only preflight for a destination path:
- * - Refuses final symlinks (`follow: false`).
- * - When the destination exists (file or dir), captures `requireDir` on its parent (`follow: true`)
- *   so writing an existing file through an intra-workspace alias (`alias/main.ts`) works while
- *   retargeting or deleting that parent fails closed with `FolderGoneError`.
- * - When the destination is absent, walks upward with `follow: false` to capture the nearest
- *   existing ancestor directory (rejecting if the first existing entry is a symlink).
+ * Read-only preflight for a destination path: refuses a final symbolic link, and when the
+ * destination is absent, a symbolic link as the nearest existing folder on its way. An existing
+ * file may be written through an in-project folder alias (`alias/main.ts`).
  */
-async function preflightDestination(stats: StatCache, relativePath: string): Promise<DestinationPlan> {
+async function preflightDestination(stat: StatCache, relativePath: string): Promise<DestinationPlan> {
   projectPath(relativePath);
-  const existing = await stats.stat(relativePath, false);
+  const existing = await stat(relativePath, false);
   const parent = parentOfRelative(relativePath);
-  if (existing !== undefined) {
-    if (existing.kind === "symlink") {
-      throw new ProjectPathError(relativePath, "it is a symbolic link, and links are not followed here");
-    }
-    if (parent === "") return { requireDir: undefined, nearestExisting: "" };
-    const parentStat = await stats.stat(parent, true);
-    if (parentStat?.kind === "dir") {
-      return { requireDir: { path: parent, nodeId: parentStat.nodeId }, nearestExisting: parent };
-    }
-    return { requireDir: undefined, nearestExisting: parent };
-  }
-  return walkNearestAncestor(stats, parent, relativePath);
+  if (existing === undefined) return walkNearestAncestor(stat, parent, relativePath);
+  if (existing.kind === "symlink") throw new ProjectPathError(relativePath, LINK_REFUSAL);
+  return { nearestExisting: parent };
 }
 
+/**
+ * Creates the destination's missing folders. A folder that existed at preflight is never
+ * created again: if it went away meanwhile, the write fails with `FolderGoneError`.
+ */
+async function ensureParent(root: RootedFilesystem, path: string, plan: DestinationPlan): Promise<void> {
+  const parent = parentOfRelative(path);
+  if (parent === "" || plan.nearestExisting === parent) return;
+  await mkdirp(root, parent);
+}
+
+/** Runs a write whose folder was planned; a folder that vanished is reported as gone. */
+async function inPlannedFolder<T>(path: string, write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (isMissing(error)) throw new FolderGoneError(path);
+    throw mapRootedError(error, path);
+  }
+}
+
+/** Creates the file at `path`, or replaces the content of the file there (keeping its mode). */
+async function writeContent(
+  root: RootedFilesystem,
+  path: string,
+  content: string | Uint8Array,
+  existing: RootedStat | undefined,
+): Promise<void> {
+  if (existing?.kind === "file") {
+    await publishContent(root, path, content, { durability: "visible" });
+    return;
+  }
+  try {
+    await publishFile(root, path, content, { condition: { exclusive: true }, durability: "visible" });
+  } catch (error) {
+    // Created by someone else in between: replace its content like any other write would.
+    if (!hasErrno(error, Errno.EEXIST)) throw error;
+    await publishContent(root, path, content, { durability: "visible" });
+  }
+}
+
+/** Outcomes a failed publication reports for certain: anything else may still have committed. */
+const CERTAIN_FAILURES = [
+  Errno.ENOENT,
+  Errno.ENOTDIR,
+  Errno.EISDIR,
+  Errno.EEXIST,
+  Errno.ESTALE,
+  Errno.EACCES,
+  Errno.ELOOP,
+];
+
 export function createProjectFiles(
-  filesystem: ProjectFilesystem,
+  project: ProjectRoot,
   watch: WatchFiles,
-  crawler?: ProjectPathCrawler,
+  crawler: ProjectPathCrawler,
 ): ProjectFiles {
   const revision = createSubscribable(0);
   const saveState = createSubscribable<SaveState>("saved");
   const writable = createSubscribable(true);
-  // Waffle returns a failed change to its caller and keeps the same error to throw again at the
-  // next flush. An error whose operation already reported it to its own caller is not a fault of
-  // the workspace, so a flush that throws exactly that error is tried again; any other error,
-  // including one that cannot be matched to an operation, still fails the save state.
-  const reported = new WeakSet<object>();
-  const remember = (error: unknown): void => {
-    if (typeof error === "object" && error !== null) reported.add(error);
-  };
-  const isReported = (error: unknown): boolean =>
-    typeof error === "object" && error !== null && reported.has(error);
 
-  async function flushUnlessReported(): Promise<void> {
-    try {
-      await filesystem.flush();
-    } catch (error) {
-      if (!isReported(error)) throw error;
-      await filesystem.flush();
-    }
-  }
+  // A flush is a commit of everything published so far; its receipt is what "saved" means.
+  const persistence = createPersistence(
+    async () => void (await (await project.current()).sync()),
+    (next) => saveState.set(next),
+  );
 
-  const persistence = createPersistence(flushUnlessReported, (next) => saveState.set(next));
-
-  async function pastReported<T>(read: () => Promise<T>): Promise<T> {
-    try {
-      return await read();
-    } catch (error) {
-      if (!isReported(error)) throw error;
-      return read();
-    }
-  }
-
-  let rootedPromise: Promise<RootedFilesystem> | undefined;
-  function getRooted(): Promise<RootedFilesystem> {
-    if (!rootedPromise) {
-      rootedPromise = pastReported(() => filesystem.bindRoot(PROJECT_ROOT)).catch((error: unknown) => {
-        rootedPromise = undefined;
-        throw error;
-      });
-    }
-    return rootedPromise;
-  }
-
-  async function runRooted<T>(op: () => Promise<T>, path: string): Promise<T> {
-    try {
-      return await op();
-    } catch (error) {
-      remember(error);
-      throw mapRootedError(error, path);
-    }
-  }
-
-  async function runRootedRead<T>(op: () => Promise<T>, path: string): Promise<T> {
-    try {
-      return await pastReported(op);
-    } catch (error) {
-      throw mapRootedError(error, path);
-    }
+  async function rootFor(path: string): Promise<RootedFilesystem> {
+    projectPath(path);
+    return project.current();
   }
 
   const decoder = new TextDecoder();
@@ -367,7 +361,6 @@ export function createProjectFiles(
       publishEffects(effects, effects.paths, kind);
       return result;
     } catch (error) {
-      remember(error);
       if (effects.partial.length > 0) {
         publishEffects({ paths: effects.partial }, effects.partial, "structure");
       }
@@ -377,40 +370,32 @@ export function createProjectFiles(
     }
   }
 
-  async function readBytesRaw(rooted: RootedFilesystem, path: string): Promise<Uint8Array | undefined> {
-    projectPath(path);
-    try {
-      const snapshot = await pastReported(() => rooted.readFile(path, { follow: false }));
-      return snapshot?.bytes;
-    } catch (error) {
-      if (error instanceof RootedFilesystemError && error.code === "not-file") return undefined;
+  /** The file at `path` (never through a final symbolic link), or undefined when there is none. */
+  async function readFileAt(path: string): Promise<VersionedFile | undefined> {
+    const root = await rootFor(path);
+    const stat = await createStatCache(root)(path, false);
+    if (stat?.kind === "symlink") throw new ProjectPathError(path, LINK_REFUSAL);
+    if (stat?.kind !== "file") return undefined;
+    const stored = await readOrUndefined(root, path).catch((error: unknown) => {
       throw mapRootedError(error, path);
-    }
-  }
-
-  async function readVersionedRaw(
-    rooted: RootedFilesystem,
-    path: string,
-  ): Promise<VersionedFile | undefined> {
-    projectPath(path);
-    try {
-      const snapshot = await pastReported(() => rooted.readFile(path, { follow: false }));
-      if (!snapshot) return undefined;
-      return {
-        text: decoder.decode(snapshot.bytes),
-        version: snapshot.version,
-        byteLength: snapshot.bytes.byteLength,
-      };
-    } catch (error) {
-      if (error instanceof RootedFilesystemError && error.code === "not-file") return undefined;
-      throw mapRootedError(error, path);
-    }
+    });
+    if (!stored) return undefined;
+    return {
+      text: decoder.decode(stored.bytes),
+      version: encodeRevision(stored.version),
+      byteLength: stored.bytes.byteLength,
+    };
   }
 
   async function readBytes(path: string): Promise<Uint8Array | undefined> {
-    projectPath(path);
-    const rooted = await getRooted();
-    return readBytesRaw(rooted, path);
+    const root = await rootFor(path);
+    const stat = await createStatCache(root)(path, false);
+    if (stat?.kind === "symlink") throw new ProjectPathError(path, LINK_REFUSAL);
+    if (stat?.kind !== "file") return undefined;
+    const stored = await readOrUndefined(root, path).catch((error: unknown) => {
+      throw mapRootedError(error, path);
+    });
+    return stored?.bytes;
   }
 
   async function readText(path: string): Promise<string | undefined> {
@@ -418,86 +403,97 @@ export function createProjectFiles(
     return bytes && decoder.decode(bytes);
   }
 
-  async function readVersioned(path: string): Promise<VersionedFile | undefined> {
-    projectPath(path);
-    const rooted = await getRooted();
-    return readVersionedRaw(rooted, path);
-  }
-
-  const pathIndex = createProjectPathIndex(() =>
-    pastReported(() => (crawler ? crawler.crawl() : listProjectPaths(filesystem))),
-  );
+  const pathIndex = createProjectPathIndex(() => crawler.crawl());
 
   function projectFiles(options?: { readonly signal?: AbortSignal }): Promise<readonly string[]> {
     return pathIndex.list(options);
   }
 
-  async function filesInside(rooted: RootedFilesystem, path: string): Promise<string[]> {
-    const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
-    if (stat?.kind !== "dir") return [];
-    const files = await pastReported(() => filesystem.listFiles(projectPath(path)));
-    return files.flatMap((file) => projectRelative(file) ?? []);
+  /** Every file below the directory at `path`, `node_modules` and `.git` included. */
+  async function filesInside(root: RootedFilesystem, path: string): Promise<readonly string[]> {
+    const stat = await createStatCache(root)(path, false);
+    if (stat?.kind !== "directory") return [];
+    return walkFiles(root, path, { prune: false });
+  }
+
+  /** Writes one planned entry: a file with content, or a directory without. */
+  async function writePlanned(
+    root: RootedFilesystem,
+    stat: StatCache,
+    path: string,
+    content: string | Uint8Array | undefined,
+  ): Promise<void> {
+    const plan = await preflightDestination(stat, path);
+    const existing = await stat(path, false);
+    await inPlannedFolder(path, async () => {
+      await ensureParent(root, path, plan);
+      if (content === undefined) await mkdirp(root, path);
+      else await writeContent(root, path, content, existing);
+    });
   }
 
   async function writeSingle(path: string, content: string | Uint8Array): Promise<void> {
-    projectPath(path);
-    const rooted = await getRooted();
-    const stats = createStatCache(rooted, runRootedRead);
-    const plan = await preflightDestination(stats, path);
-    await runRooted(() => rooted.writeFile(path, content, mutationOptions(plan.requireDir)), path);
+    const root = await rootFor(path);
+    await writePlanned(root, createStatCache(root), path, content);
+  }
+
+  /** Whether a publication that failed with `error` committed anyway, as the volume remembers. */
+  async function committedAnyway(
+    root: RootedFilesystem,
+    operation: string,
+    error: unknown,
+  ): Promise<EntryVersion | undefined> {
+    if (hasErrno(error, ...CERTAIN_FAILURES)) return undefined;
+    const outcome = await root.reconcile(operation).catch(() => undefined);
+    if (outcome?.status === "committed" && outcome.receipt.effect === "published")
+      return outcome.receipt.version;
+    // Unknown: the save state stays failed until a later commit succeeds.
+    if (outcome?.status !== "not-committed") persistence.fail(error);
+    return undefined;
   }
 
   async function writeDurable(
     path: string,
     content: string,
-    expectedVersion: FilesystemVersion | undefined,
+    expectedRevision: FileRevision | undefined,
   ): Promise<DurableWriteResult> {
     if (revoked) throw revoked;
-    projectPath(path);
+    const expectedVersion = expectedRevision === undefined ? undefined : decodeRevision(expectedRevision);
+    if (expectedRevision !== undefined && expectedVersion === undefined) {
+      throw new TypeError(`Not a file revision: ${expectedRevision}`);
+    }
+    const root = await rootFor(path);
     const end = persistence.begin();
+    const operation = crypto.randomUUID();
+    const kind = expectedVersion === undefined ? "structure" : "content";
     try {
-      const rooted = await getRooted();
-      const stats = createStatCache(rooted, runRootedRead);
-      const plan = await preflightDestination(stats, path);
-      const options =
-        expectedVersion !== undefined
-          ? { ifVersion: expectedVersion, ...mutationOptions(plan.requireDir) }
-          : { exclusive: true, ...mutationOptions(plan.requireDir) };
-      const receipt = await rooted.writeFileDurable(path, content, options);
+      const stat = createStatCache(root);
+      const plan = await preflightDestination(stat, path);
+      await inPlannedFolder(path, () => ensureParent(root, path, plan));
+      const published = expectedVersion
+        ? await publishContent(root, path, content, {
+            ifVersion: expectedVersion,
+            operation,
+            durability: "durable",
+          })
+        : await publishFile(root, path, content, {
+            condition: { exclusive: true },
+            operation,
+            durability: "durable",
+          });
       persistence.clearFailure();
-      publishEffects(
-        { paths: [path] },
-        [path],
-        expectedVersion === undefined ? "structure" : "content",
-        false,
-      );
-      return { written: true, nextRevision: receipt.version, durable: true };
+      publishEffects({ paths: [path] }, [path], kind, false);
+      return { written: true, nextRevision: encodeRevision(published.version) };
     } catch (error) {
-      remember(error);
-      if (error instanceof DurableWriteError && error.appliedVersion !== undefined) {
-        publishEffects(
-          { paths: [path] },
-          [path],
-          expectedVersion === undefined ? "structure" : "content",
-          false,
-        );
-        persistence.fail(error);
-        return {
-          written: true,
-          nextRevision: error.appliedVersion,
-          durable: false,
-          durabilityError: error.message,
-        };
-      }
-      if (
-        error instanceof RootedFilesystemError &&
-        (error.code === "conflict" || error.code === "exists" || error.code === "stale-dir")
-      ) {
-        const rooted = await getRooted();
-        const latest = await readVersionedRaw(rooted, path).catch(() => undefined);
+      if (hasErrno(error, Errno.ESTALE, Errno.EEXIST)) {
+        const latest = await readFileAt(path).catch(() => undefined);
         return { written: false, currentText: latest?.text, currentRevision: latest?.version };
       }
-      throw mapRootedError(error, path);
+      const committed = await committedAnyway(root, operation, error);
+      if (committed === undefined) throw mapRootedError(error, path);
+      persistence.clearFailure();
+      publishEffects({ paths: [path] }, [path], kind, false);
+      return { written: true, nextRevision: encodeRevision(committed) };
     } finally {
       end();
     }
@@ -507,41 +503,15 @@ export function createProjectFiles(
     entries: readonly (readonly [string, string | Uint8Array])[],
     effects: Effects,
   ): Promise<void> {
-    const rooted = await getRooted();
-    const stats = createStatCache(rooted, runRootedRead);
-    const planned = await mapInBatches(entries, async ([path, content]) => ({
-      path,
-      content,
-      plan: await preflightDestination(stats, path),
-    }));
-    await inBatches(planned, async (item, isAborted) => {
+    const root = await project.current();
+    const stat = createStatCache(root);
+    // The whole batch is checked before anything is written.
+    await mapInBatches(entries, ([path]) => preflightDestination(stat, path));
+    await inBatches(entries, async ([path, content], isAborted) => {
       if (isAborted()) return;
-      effects.partial.push(item.path);
-      await runRooted(
-        () => rooted.writeFile(item.path, item.content, mutationOptions(item.plan.requireDir)),
-        item.path,
-      );
+      effects.partial.push(path);
+      await writePlanned(root, stat, path, content);
     });
-  }
-
-  async function uploadEntry(
-    rooted: RootedFilesystem,
-    item: { readonly path: string; readonly data?: Blob; readonly plan: DestinationPlan },
-    isAborted: () => boolean,
-    effects: Effects,
-  ): Promise<void> {
-    const bytes = item.data && new Uint8Array(await item.data.arrayBuffer());
-    if (isAborted()) return;
-    if (bytes) {
-      effects.partial.push(item.path);
-      await runRooted(
-        () => rooted.writeFile(item.path, bytes, mutationOptions(item.plan.requireDir)),
-        item.path,
-      );
-      return;
-    }
-    effects.partial.push(item.path);
-    await runRooted(() => rooted.mkdirp(item.path, mutationOptions(item.plan.requireDir)), item.path);
   }
 
   async function upload(items: readonly UploadItem[], directory: string): Promise<UploadResult> {
@@ -557,13 +527,15 @@ export function createProjectFiles(
     if (accepted.length === 0) return { written: [], skipped };
     await mutate(
       async (effects) => {
-        const rooted = await getRooted();
-        const stats = createStatCache(rooted, runRootedRead);
-        const planned = await mapInBatches(accepted, async (item) => ({
-          ...item,
-          plan: await preflightDestination(stats, item.path),
-        }));
-        await inBatches(planned, (item, isAborted) => uploadEntry(rooted, item, isAborted, effects));
+        const root = await project.current();
+        const stat = createStatCache(root);
+        await mapInBatches(accepted, (item) => preflightDestination(stat, item.path));
+        await inBatches(accepted, async (item, isAborted) => {
+          const bytes = item.data && new Uint8Array(await item.data.arrayBuffer());
+          if (isAborted()) return;
+          effects.partial.push(item.path);
+          await writePlanned(root, stat, item.path, bytes);
+        });
       },
       accepted.map((item) => item.path),
     );
@@ -574,33 +546,19 @@ export function createProjectFiles(
     projectPath(from);
     projectPath(to);
     if (isSameOrInside(to, from)) throw new MoveIntoItselfError(from, to);
-    const rooted = await getRooted();
-    const stats = createStatCache(rooted, runRootedRead);
-    const sourceStat = await stats.stat(from, false);
+    const root = await project.current();
+    const stat = createStatCache(root);
+    const sourceStat = await stat(from, false);
     if (!sourceStat) throw new Error(`"${from}" does not exist`);
-    const destStat = await stats.stat(to, false);
-    if (destStat !== undefined) throw new DestinationExistsError(to);
-    const parent = parentOfRelative(to);
-    const parentPlan = await walkNearestAncestor(stats, parent, to);
-    const inside = sourceStat.kind === "dir" ? await filesInside(rooted, from) : [];
-    let moveRequireDir = parentPlan.requireDir;
-    if (parent !== "" && parentPlan.nearestExisting !== parent) {
-      await runRooted(() => rooted.mkdirp(parent, mutationOptions(parentPlan.requireDir)), to);
-      const createdParent = await runRootedRead(() => rooted.stat(parent, { follow: false }), to);
-      if (createdParent?.kind === "dir") {
-        moveRequireDir = { path: parent, nodeId: createdParent.nodeId };
-      }
-    }
+    if ((await stat(to, false)) !== undefined) throw new DestinationExistsError(to);
+    const plan = await walkNearestAncestor(stat, parentOfRelative(to), to);
+    const inside = sourceStat.kind === "directory" ? await filesInside(root, from) : [];
+    await inPlannedFolder(to, () => ensureParent(root, to, plan));
     try {
-      await rooted.move(from, to, mutationOptions(moveRequireDir));
+      await root.rename(from, to, { noReplace: true });
     } catch (error) {
-      remember(error);
-      if (error instanceof RootedFilesystemError && error.code === "exists") {
-        throw new DestinationExistsError(to);
-      }
-      if (error instanceof RootedFilesystemError && error.code === "missing") {
-        throw new Error(`"${from}" does not exist`, { cause: error });
-      }
+      if (hasErrno(error, Errno.EEXIST)) throw new DestinationExistsError(to);
+      if (hasErrno(error, Errno.ENOENT)) throw new Error(`"${from}" does not exist`, { cause: error });
       throw mapRootedError(error, to);
     }
     moveOperations += 1;
@@ -611,13 +569,21 @@ export function createProjectFiles(
     );
   }
 
+  let watchedBefore = false;
   const stopWatching = watch({
+    // After a terminal gap the old binding names a root that went away: bind again.
+    acquire() {
+      if (watchedBefore) project.reacquire();
+      watchedBefore = true;
+      return project.current();
+    },
     onStateChange(watching) {
       if (revoked) return;
       pathIndex.setWatchActive(watching);
     },
     onUpdate(update) {
       if (revoked) return;
+      // Anything the shell or a program changed is committed with the next flush too.
       persistence.touch();
       if (update === "resync") {
         pathIndex.invalidate();
@@ -625,14 +591,8 @@ export function createProjectFiles(
         return;
       }
       pathIndex.noteWatchEvents(update);
-      const paths: string[] = [];
-      let reset = false;
-      for (const event of update) {
-        const path = event.name === null ? undefined : toProjectPath(event.name);
-        if (event.name === null) reset = true;
-        else if (path !== undefined) paths.push(path);
-      }
-      if (reset || paths.length > 0) changedProject({ paths }, reset);
+      const paths = update.flatMap((event) => toProjectPath(event.name) ?? []);
+      if (paths.length > 0) changedProject({ paths });
     },
   });
 
@@ -644,41 +604,40 @@ export function createProjectFiles(
     saved: () => persistence.settled(),
     list: projectFiles,
     async readdir(path) {
-      const absolute = path === "" ? PROJECT_ROOT : projectPath(path);
+      if (path !== "") projectPath(path);
+      const root = await project.current();
       if (path !== "") {
-        const rooted = await getRooted();
-        const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
-        if (stat?.kind === "symlink") {
-          throw new ProjectPathError(path, "it is a symbolic link, and links are not followed here");
-        }
-        if (stat?.kind !== "dir") return undefined;
+        const stat = await createStatCache(root)(path, false);
+        if (stat?.kind === "symlink") throw new ProjectPathError(path, LINK_REFUSAL);
+        if (stat?.kind !== "directory") return undefined;
       }
-      const entry = await pastReported(() => filesystem.lookup(absolute));
-      if (entry?.kind !== "dir") return undefined;
       const entries: DirEntry[] = [];
-      for (const [name, meta] of entry.children ?? []) {
-        if (meta.kind === "dir") entries.push({ name, kind: "directory" });
-        else if (meta.kind !== "socket") entries.push({ name, kind: "file" });
+      try {
+        for await (const page of root.readdir(path === "" ? "." : path)) {
+          for (const entry of page) {
+            const name = decoder.decode(entry.name);
+            if (entry.kind === "directory") entries.push({ name, kind: "directory" });
+            else if (entry.kind !== "socket") entries.push({ name, kind: "file" });
+          }
+        }
+      } catch (error) {
+        if (isMissing(error)) return undefined;
+        throw mapRootedError(error, path);
       }
       return sortEntries(entries);
     },
     read: readText,
     readBytes,
-    readVersioned,
+    readVersioned: readFileAt,
     async size(path) {
-      projectPath(path);
-      const rooted = await getRooted();
-      const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
-      if (stat?.kind === "symlink") {
-        throw new ProjectPathError(path, "it is a symbolic link, and links are not followed here");
-      }
-      return stat?.kind === "file" ? stat.size : undefined;
+      const root = await rootFor(path);
+      const stat = await createStatCache(root)(path, false);
+      if (stat?.kind === "symlink") throw new ProjectPathError(path, LINK_REFUSAL);
+      return stat?.kind === "file" ? Number(stat.size) : undefined;
     },
     async exists(path) {
-      projectPath(path);
-      const rooted = await getRooted();
-      const stat = await runRootedRead(() => rooted.stat(path, { follow: false }), path);
-      return stat !== undefined;
+      const root = await rootFor(path);
+      return (await createStatCache(root)(path, false)) !== undefined;
     },
     write: (path, content) => mutate(() => writeSingle(path, content), [path], "content"),
     writeDurable,
@@ -693,38 +652,31 @@ export function createProjectFiles(
     },
     mkdir: (path) =>
       mutate(async () => {
-        projectPath(path);
-        const rooted = await getRooted();
-        const stats = createStatCache(rooted, runRootedRead);
-        const plan = await preflightDestination(stats, path);
-        await runRooted(() => rooted.mkdirp(path, mutationOptions(plan.requireDir)), path);
+        const root = await rootFor(path);
+        await writePlanned(root, createStatCache(root), path, undefined);
       }, [path]),
     create: (path, content = "") =>
       mutate(async () => {
-        projectPath(path);
-        const rooted = await getRooted();
-        const stats = createStatCache(rooted, runRootedRead);
-        const plan = await preflightDestination(stats, path);
-        try {
-          await rooted.writeFile(path, content, {
-            exclusive: true,
-            ...mutationOptions(plan.requireDir),
-          });
-        } catch (error) {
-          remember(error);
-          if (error instanceof RootedFilesystemError && error.code === "exists") {
-            throw new DestinationExistsError(path);
+        const root = await rootFor(path);
+        const plan = await preflightDestination(createStatCache(root), path);
+        await inPlannedFolder(path, async () => {
+          await ensureParent(root, path, plan);
+          try {
+            await publishFile(root, path, content, { condition: { exclusive: true }, durability: "visible" });
+          } catch (error) {
+            if (hasErrno(error, Errno.EEXIST)) throw new DestinationExistsError(path);
+            throw error;
           }
-          throw mapRootedError(error, path);
-        }
+        });
       }, [path]),
     remove: (path) =>
       mutate(
         async (effects) => {
-          projectPath(path);
-          const rooted = await getRooted();
-          const inside = await filesInside(rooted, path);
-          await runRooted(() => rooted.remove(path), path);
+          const root = await rootFor(path);
+          const inside = await filesInside(root, path);
+          await removeTree(root, path).catch((error: unknown) => {
+            throw mapRootedError(error, path);
+          });
           effects.removed.push(path, ...inside);
         },
         [path],
@@ -761,7 +713,7 @@ export function createProjectFiles(
       listeners.clear();
       editListeners.clear();
       stopWatching();
-      crawler?.dispose();
+      crawler.dispose();
     },
   };
 }

@@ -1,10 +1,12 @@
 // The browser storage dependencies of `createWorkspaceWithFiles` and the hand-off to the
-// workbench once a workspace is written. Uses Waffle's public `openIdleWorkspace({ writable: true })`
-// under an exclusive non-stealing lock, so creation never attaches to another tab's workspace and
-// `waffle/runtime.ts` stays unloaded.
-import { openIdleWorkspace, type WritableIdleWorkspace } from "@waffle-os/runtime/workspaces";
+// workbench once a workspace is written. New workspaces come from Waffle's catalog
+// (`workspaces.create`), and every writer holds the workspace's exclusive lease through
+// `workspaces.open`, which never takes a workspace from another tab. Only `waffle/workspaces`
+// is loaded, so `waffle/runtime.ts` stays unloaded.
+import { workspaces, type WorkspaceSession } from "@waffle-os/runtime/workspaces";
+import { Errno, hasErrno } from "../lib/fs/rooted";
 import { notifyWorkspaceWriterSettled } from "../workspace/hint";
-import { isWorkspaceId, PROJECT_ROOT, projectPath, storageName } from "../workspace/paths";
+import { isWorkspaceId } from "../workspace/paths";
 import { replaceRoute } from "./navigation";
 import type { NewWorkspaceDeps, WorkspaceWriter } from "./new-workspace";
 
@@ -17,78 +19,36 @@ export interface BrowserWriterOptions {
   readonly notifyOnClose?: boolean;
 }
 
-function parentDirectory(path: string): string | undefined {
-  const slash = path.lastIndexOf("/");
-  return slash > 0 ? path.slice(0, slash) : undefined;
-}
-
-async function closeIdle(idle: WritableIdleWorkspace, notifyOnClose: boolean): Promise<void> {
-  try {
-    await idle.close();
-  } finally {
-    if (notifyOnClose) notifyWorkspaceWriterSettled();
-  }
-}
-
-function createIdleWriter(idle: WritableIdleWorkspace, notifyOnClose: boolean): WorkspaceWriter {
+function sessionWriter(session: WorkspaceSession, notifyOnClose: boolean): WorkspaceWriter {
   return {
-    files: {
-      async writeMany(files) {
-        const mapped: Record<string, string | Uint8Array> = {};
-        for (const [relativePath, content] of Object.entries(files)) {
-          mapped[projectPath(relativePath)] = content;
-        }
-        await idle.mkdirp(PROJECT_ROOT);
-        await idle.writeFiles(mapped);
-      },
-    },
-    runtime: {
-      filesystem: {
-        mkdirp: (path: string) => idle.mkdirp(path),
-        readFile: (path: string) => idle.readFile(path),
-        async writeFile(path: string, content: string | Uint8Array): Promise<void> {
-          const parent = parentDirectory(path);
-          if (parent) await idle.mkdirp(parent);
-          await idle.writeFile(path, content);
-        },
-        remove: (path: string) => idle.remove(path),
-        flush: () => idle.flush(),
-      },
-    },
-    dispose(): Promise<void> {
-      return closeIdle(idle, notifyOnClose);
+    root: session.filesystem,
+    async dispose() {
+      try {
+        await session.close();
+      } finally {
+        if (notifyOnClose) notifyWorkspaceWriterSettled();
+      }
     },
   };
 }
 
-// Give foreground workspace creation and retry opens generous headroom over Waffle's 5s default
-// so heavy browser IndexedDB contention never reports a fresh workspace id as "busy"/"taken".
-const FOREGROUND_OPEN_TIMEOUT_MS = 30_000;
-
-/**
- * Atomically creates and claims a brand-new workspace under an exclusive non-stealing lock.
- * Returns `"taken"` if any workspace already exists or is held by another tab.
- */
+/** Creates a workspace in the catalog and opens it exclusively for writing. */
 async function createNewBrowserWriter(
-  id: string,
+  name: string,
   signal?: AbortSignal,
   options: BrowserWriterOptions = {},
-): Promise<WorkspaceWriter | "taken"> {
+): Promise<{ readonly id: string; readonly writer: WorkspaceWriter }> {
   signal?.throwIfAborted();
-  const notifyOnClose = options.notifyOnClose ?? true;
-  // Omit `signal` from the handle so cancelling after database creation still lets
-  // `createWorkspaceWithFiles` persist the incomplete marker before closing.
-  const opened = await openIdleWorkspace(
-    { mode: "fast", name: storageName(id) },
-    { writable: true, create: "new", scope: "indexeddb", openTimeoutMs: FOREGROUND_OPEN_TIMEOUT_MS },
-  );
-  if (typeof opened !== "object" || opened.status !== "open") return "taken";
-  return createIdleWriter(opened, notifyOnClose);
+  const info = await workspaces.create({ name });
+  // Not `signal`: cancelling after creation still lets `createWorkspaceWithFiles` persist the
+  // incomplete marker before closing.
+  const session = await workspaces.open(info.id, { writable: true, onBusy: "error" });
+  return { id: info.id, writer: sessionWriter(session, options.notifyOnClose ?? true) };
 }
 
 /**
- * Opens an existing workspace under a single non-stealing exclusive lock without creating a
- * missing database. Returns `"busy"` if another tab holds it, or `"missing"` if absent/unreadable.
+ * Opens an existing workspace under its exclusive lease without creating it. Returns `"busy"`
+ * if another tab holds it, or `"missing"` if the catalog has no such workspace.
  */
 export async function openExistingBrowserWriter(
   id: string,
@@ -96,19 +56,19 @@ export async function openExistingBrowserWriter(
   options: BrowserWriterOptions = {},
 ): Promise<WorkspaceWriter | "busy" | "missing"> {
   signal?.throwIfAborted();
-  const notifyOnClose = options.notifyOnClose ?? true;
-  const opened = await openIdleWorkspace(
-    { mode: "fast", name: storageName(id) },
-    { writable: true, create: false, scope: "indexeddb", openTimeoutMs: FOREGROUND_OPEN_TIMEOUT_MS },
-  );
-  if (opened === "busy") return "busy";
-  if (typeof opened !== "object" || opened.status !== "open") return "missing";
-  return createIdleWriter(opened, notifyOnClose);
+  try {
+    const session = await workspaces.open(id, { writable: true, onBusy: "error" });
+    return sessionWriter(session, options.notifyOnClose ?? true);
+  } catch (error) {
+    if (hasErrno(error, Errno.EBUSY)) return "busy";
+    if (hasErrno(error, Errno.ENOENT)) return "missing";
+    throw error;
+  }
 }
 
 function createBrowserWorkspaceDeps(options: BrowserWriterOptions = {}): NewWorkspaceDeps {
   return {
-    createNew: (id, signal) => createNewBrowserWriter(id, signal, options),
+    createNew: (name, signal) => createNewBrowserWriter(name, signal, options),
     openExisting: (id, signal) => openExistingBrowserWriter(id, signal, options),
   };
 }

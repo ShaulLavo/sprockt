@@ -1,17 +1,18 @@
-// Boots one workspace: a Waffle runtime on its persistent IndexedDB filesystem, with Bun, the
-// everyday command-line programs and the shell registered on it. Nothing here knows about UI.
+// Boots one workspace: a Waffle runtime with the workspace's catalog volume mounted at `/`, with
+// Bun, the everyday command-line programs and the shell registered on it. Nothing here knows
+// about UI.
 import { installShellCommands } from "bash-web";
 import { installBunAdapters, installBunSharedObjects, type BunNetworkOptions } from "bun-wasm";
-import { createRuntime, type Runtime } from "@waffle-os/runtime";
+import { createRuntime, type MountSpec, type RootedFilesystem, type Runtime } from "@waffle-os/runtime";
 import type { GuestLauncher } from "@waffle-os/runtime/programs";
-import { openIdleWorkspace } from "@waffle-os/runtime/workspaces";
+import { workspaces } from "@waffle-os/runtime/workspaces";
 import { installBase } from "waffle-base";
 import { createGitPackage } from "waffle-git/program";
-import { PROJECT_ROOT, storageName } from "../workspace/paths";
+import { Errno, hasErrno, mkdirp } from "../lib/fs/rooted";
+import { PROJECT_ROOT } from "../workspace/paths";
 import { runtimeAssets } from "./assets";
 import { bootUntilHandedOver } from "./handover";
 import { rewriteGitHubReleaseTarballUrl } from "./release-fetch";
-import { TAB_POLICY } from "./tab-policy";
 
 /**
  * `waiting`: another tab holds this workspace's storage, and this tab waits for it.
@@ -27,7 +28,23 @@ export interface BootOptions {
   /** Observes Bun process launches and listening ports. */
   readonly network?: Pick<BunNetworkOptions, "started" | "listening" | "stopped">;
   /** Called as soon as workspace storage is open, before program installation starts. */
-  readonly onStorageReady?: (runtime: Runtime) => void;
+  readonly onStorageReady?: (volume: RootedFilesystem) => void;
+}
+
+/** The route names a workspace the catalog does not have (never created, or deleted). */
+export class WorkspaceNotFoundError extends Error {
+  constructor(readonly id: string) {
+    super("This workspace does not exist. It may have been deleted.");
+    this.name = "WorkspaceNotFoundError";
+  }
+}
+
+/** Another tab has the workspace and did not let go of it when asked to. */
+export class TakeoverRefusedError extends Error {
+  constructor(reason: string) {
+    super(`The other tab did not hand this workspace over (${reason}).`);
+    this.name = "TakeoverRefusedError";
+  }
 }
 
 /**
@@ -48,6 +65,8 @@ export interface ShellSettings {
 export interface WorkspaceRuntime {
   readonly id: string;
   readonly runtime: Runtime;
+  /** The workspace volume's root (`/`), where its metadata lives outside the project. */
+  readonly volume: RootedFilesystem;
   readonly shell: ShellSettings;
   /** Stops every process and releases the filesystem. Safe to call more than once. */
   dispose(): Promise<void>;
@@ -68,22 +87,32 @@ export function programLauncher(workerUrl: URL): GuestLauncher {
 }
 
 /**
- * What a tab does when another one has the workspace (`TAB_POLICY`, `./tab-policy.ts`). With
- * `"attach"` every tab shares one live filesystem. Otherwise an ordinary open never takes
- * storage from another tab: it waits in line (`"wait"`), and only an open the person confirmed
- * uses `"takeover"`.
+ * The workspace's catalog volume at `/`, and the volatile mounts every runtime has. Guests see
+ * only this workspace's volume: no other workspace's disk is mounted.
  */
-function busyPolicy(takeOver: boolean): "attach" | "takeover" | "wait" {
-  if (TAB_POLICY === "attach") return "attach";
-  return takeOver ? "takeover" : "wait";
+function workspaceMounts(id: string): readonly MountSpec[] {
+  return [
+    { at: "/", type: "diskfs", workspace: id },
+    { at: "/tmp", type: "tmpfs", rootMode: 0o1777, createMountPoint: true },
+    { at: "/run", type: "tmpfs", rootMode: 0o755, createMountPoint: true, allowSharedMapping: true },
+    { at: "/proc", type: "procfs", createMountPoint: true },
+    { at: "/dev", type: "devfs", createMountPoint: true },
+  ];
 }
 
-function createWorkspaceRuntime(id: string, takeOver: boolean, onStage: (stage: BootStage) => void): Runtime {
+/**
+ * An ordinary open never takes storage from another tab: it waits in line until that tab lets
+ * go (or the workspace is closed), and the workbench asks the person meanwhile.
+ */
+function createWorkspaceRuntime(
+  id: string,
+  signal: AbortSignal | undefined,
+  onStage: (stage: BootStage) => void,
+): Runtime {
   return createRuntime({
+    mounts: workspaceMounts(id),
+    workspaceOwnership: { onBusy: "wait", ...(signal ? { signal } : {}) },
     filesystem: {
-      mode: "fast",
-      name: storageName(id),
-      whenBusy: busyPolicy(takeOver),
       onStateChange: (state) => {
         if (state.status === "waiting") onStage("waiting");
       },
@@ -93,6 +122,22 @@ function createWorkspaceRuntime(id: string, takeOver: boolean, onStage: (stage: 
     },
     memoryGroups: MEMORY_GROUPS,
   });
+}
+
+/** Refuses a route to a workspace the catalog does not have, before anything is mounted. */
+async function requireCatalogued(id: string): Promise<void> {
+  try {
+    await workspaces.inspect(id);
+  } catch (error) {
+    if (hasErrno(error, Errno.ENOENT)) throw new WorkspaceNotFoundError(id);
+    throw error;
+  }
+}
+
+/** Asks the tab that has the workspace to commit and let go of it. Only after the person said so. */
+async function takeOverWorkspace(id: string, signal: AbortSignal | undefined): Promise<void> {
+  const result = await workspaces.requestTakeover(id, signal ? { signal } : {});
+  if (result.status === "busy") throw new TakeoverRefusedError(result.reason);
 }
 
 async function installPrograms(runtime: Runtime, network: BootOptions["network"]): Promise<string> {
@@ -132,12 +177,15 @@ function phoneEnv(): Record<string, string> {
  * from that tab, so the workbench asks before it does.
  */
 export async function workspaceIsOpenElsewhere(id: string): Promise<boolean> {
-  // Attaching shares the files with the other tab and takes nothing away from it.
-  if (TAB_POLICY === "attach") return false;
-  const idle = await openIdleWorkspace({ mode: "fast", name: storageName(id) });
-  if (idle === "busy") return true;
-  if (typeof idle === "object" && idle.status === "open") await idle.close();
-  return false;
+  try {
+    const session = await workspaces.open(id, { writable: false, onBusy: "error" });
+    await session.close();
+    return false;
+  } catch (error) {
+    if (hasErrno(error, Errno.EBUSY)) return true;
+    // Missing or unreadable: the boot itself reports it.
+    return false;
+  }
 }
 
 export async function bootWorkspace(
@@ -148,18 +196,22 @@ export async function bootWorkspace(
   // Reported before the runtime exists: the runtime may report `waiting` as soon as it is
   // created, and that must not be overwritten.
   onStage("storage");
-  const runtime = createWorkspaceRuntime(id, options.takeOver === true, onStage);
+  await requireCatalogued(id);
+  if (options.takeOver === true) await takeOverWorkspace(id, options.signal);
+  options.signal?.throwIfAborted();
+  const runtime = createWorkspaceRuntime(id, options.signal, onStage);
   let disposal: Promise<void> | undefined;
   const dispose = () => (disposal ??= runtime.dispose());
   // A close while booting disposes at once; after boot, the session owns disposal.
-  const path = await bootUntilHandedOver(options.signal, dispose, async () => {
+  const { volume, path } = await bootUntilHandedOver(options.signal, dispose, async () => {
     runtime.filesystem.onOwnershipLost = () => onStage("moved");
-    await runtime.filesystem.mkdirp(PROJECT_ROOT);
-    options.onStorageReady?.(runtime);
+    const root = await runtime.filesystem.root("/");
+    await mkdirp(root, PROJECT_ROOT.slice(1));
+    options.onStorageReady?.(root);
     onStage("programs");
     const programs = await installPrograms(runtime, options.network);
-    await runtime.filesystem.flush();
-    return programs;
+    await root.sync();
+    return { volume: root, path: programs };
   });
   try {
     onStage("ready");
@@ -171,6 +223,7 @@ export async function bootWorkspace(
   return {
     id,
     runtime,
+    volume,
     shell: {
       wasmUrl: runtimeAssets.shellGuest,
       workerUrl: runtimeAssets.shellWorker,

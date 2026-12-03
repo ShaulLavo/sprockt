@@ -60,7 +60,7 @@ test("landing renders cleanly without loading workbench or Waffle runtime code a
 test("clicking a template creates a workspace whose files exist and survive reload", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("template-vite-react").click();
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
 
   const tree = page.getByTestId("file-tree");
   await expect(tree).toContainText("package.json");
@@ -87,7 +87,7 @@ test("workspace switcher lists without runtime JS, preserves other tab on busy r
 }) => {
   await page.goto("/");
   await page.getByTestId("template-bun-sqlite").click();
-  await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+  await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
   const id = new URL(page.url()).pathname.slice("/w/".length);
   await expect(page.getByTestId("file-tree")).toContainText("server.ts");
   await expect(page.getByTestId("save-state")).toHaveText("saved");
@@ -381,7 +381,7 @@ test("theme choice persists in the same tab across landing and workbench in both
     await expect.poll(themeColors).toEqual([otherHex, otherHex]);
 
     await page.getByTestId("template-bun-sqlite").click();
-    await expect(page).toHaveURL(/\/w\/[a-z0-9]+$/);
+    await expect(page).toHaveURL(/\/w\/[a-z0-9-]+$/);
     await expect(page.getByTestId("workbench")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", other);
     await expect(page.getByRole("button", { name: otherLabel, exact: false })).toHaveAttribute(

@@ -1,70 +1,95 @@
-// Shared pruned project path index shared by Quick Open, project search, explorer filtering,
-// and ZIP export. Walks `/workspace` through Waffle's kernel `WalkTable` (`walkOpen` / `walkPage`)
-// so directory pruning (`node_modules`, `.git`) and inode-verified confinement happen inside the
-// filesystem worker with zero symlink traversal, caches results only while a recursive watch
-// session is actively open, and discards any in-flight crawl that straddles watch loss or mutation.
+// Shared pruned project path index for Quick Open, project search, explorer filtering, and
+// ZIP export. Walks the project through the `RootedFilesystem` bound at `/workspace` with paged
+// `readdir`, so it never leaves the project and never follows a symbolic link. Hidden paths are
+// kept; `node_modules` and `.git` are pruned before they are descended into. Results are cached
+// only while a recursive watch is registered, and a crawl that straddles a watch gap or a
+// mutation is thrown away (the generation check in `createProjectPathIndex`).
 import { createSubscribable, type Subscribable } from "@shaulavo/workbench/core";
-import type { Runtime } from "@waffle-os/runtime";
-import { FilesystemClient } from "@waffle-os/runtime/adapter/host";
-import { isProjectPath, PROJECT_ROOT, projectRelative } from "../workspace/paths";
-import { isHeavyPath, toProjectPath } from "./tree";
+import type { RootedFilesystem } from "@waffle-os/runtime";
+import { entryName, Errno, hasErrno, isMissing } from "../lib/fs/rooted";
+import { isProjectPath } from "../workspace/paths";
+import { isHeavyName, isHeavyPath, toProjectPath } from "./tree";
 import type { WatchEvent } from "./watch";
 
-const PROJECT_DIRECTORY = PROJECT_ROOT.slice(1);
-const WALK_PAGE_SIZE = 128;
-const WALK_SKIP_ERRNOS = new Set([44, 54]);
-const WALK_FALLBACK_ERRNOS = new Set([2, 6, 37, 58]);
-const WALK_RECONNECT_ERRNOS = new Set([11]);
-
-interface WalkGlobPattern {
-  readonly kind: "basename" | "path";
-  readonly glob: string;
-}
-
-interface WalkPlan {
-  readonly include: readonly WalkGlobPattern[];
-  readonly exclude: readonly WalkGlobPattern[];
-  readonly excludeDirectories: readonly WalkGlobPattern[];
-  readonly hidden: boolean;
-  readonly maxDepth: number | null;
-}
-
-interface WalkCursor {
-  readonly id: number;
-  readonly sequence: number;
-}
-
-type WalkEntry =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "error"; readonly path: string; readonly errno: number };
-
-interface WalkPage {
-  readonly entries: readonly WalkEntry[];
-  readonly next: WalkCursor | null;
-}
-
-const PROJECT_WALK_PLAN: WalkPlan = {
-  include: [],
-  exclude: [
-    { kind: "basename", glob: "node_modules" },
-    { kind: "basename", glob: ".git" },
-  ],
-  excludeDirectories: [
-    { kind: "basename", glob: "node_modules" },
-    { kind: "basename", glob: ".git" },
-  ],
-  hidden: true,
-  maxDepth: null,
-};
-
-export interface WalkClient {
-  asyncCall(operation: string, args?: unknown[]): Promise<unknown>;
-  dispose(): void;
-}
+/** Directory entries asked for per `readdir` page. */
+const PAGE_ENTRIES = 512;
+/** Directories listed at once: hides the round trip to the filesystem worker. */
+const WALK_CONCURRENCY = 8;
 
 export interface ProjectPathCrawler {
   crawl(): Promise<readonly string[]>;
   dispose(): void;
+}
+
+export interface WalkOptions {
+  /** Skip `node_modules` and `.git` (and everything under them). */
+  readonly prune: boolean;
+}
+
+/** The entries of one directory, or none when it went away or may not be listed. */
+async function listDirectory(
+  root: RootedFilesystem,
+  directory: string,
+): Promise<{ readonly name: string; readonly kind: string }[]> {
+  const entries: { name: string; kind: string }[] = [];
+  try {
+    for await (const page of root.readdir(directory === "" ? "." : directory, {
+      pageEntries: PAGE_ENTRIES,
+    })) {
+      for (const entry of page) {
+        const name = entryName(entry.name);
+        if (name !== undefined) entries.push({ name, kind: entry.kind });
+      }
+    }
+  } catch (error) {
+    // Removed while the walk ran, or not readable: what is in it is not listed.
+    if (isMissing(error) || hasErrno(error, Errno.EACCES)) return [];
+    throw error;
+  }
+  return entries;
+}
+
+/**
+ * Every regular file below `start` ("" for the root), as paths relative to the root, sorted.
+ * Symbolic links, sockets and devices are neither listed nor followed.
+ */
+export async function walkFiles(
+  root: RootedFilesystem,
+  start: string,
+  options: WalkOptions,
+): Promise<readonly string[]> {
+  const files: string[] = [];
+  const pending: string[] = [start];
+  const workers = Array.from({ length: WALK_CONCURRENCY }, async () => {
+    let directory = pending.pop();
+    while (directory !== undefined) {
+      // Each worker lists one directory at a time; the workers run side by side.
+      // oxlint-disable-next-line no-await-in-loop
+      const entries = await listDirectory(root, directory);
+      for (const entry of entries) {
+        const path = directory === "" ? entry.name : `${directory}/${entry.name}`;
+        if (entry.kind === "file" && isProjectPath(path)) files.push(path);
+        if (entry.kind === "directory" && !(options.prune && isHeavyName(entry.name))) pending.push(path);
+      }
+      directory = pending.pop();
+    }
+  });
+  await Promise.all(workers);
+  return Object.freeze(files.sort());
+}
+
+/** The pruned project listing behind `FileService.list()`, over the project's rooted filesystem. */
+export function createRootedPathCrawler(acquire: () => Promise<RootedFilesystem>): ProjectPathCrawler {
+  let disposed = false;
+  return {
+    async crawl() {
+      if (disposed) throw new Error("Project path crawler has been disposed");
+      return walkFiles(await acquire(), "", { prune: true });
+    },
+    dispose() {
+      disposed = true;
+    },
+  };
 }
 
 export interface ProjectPathIndex {
@@ -91,30 +116,6 @@ function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("Aborted", "AbortError");
 }
 
-function affectsIndex(paths: readonly string[]): boolean {
-  return paths.some((path) => path === "" || !isHeavyPath(path));
-}
-
-function errorCode(error: unknown): number | undefined {
-  if (typeof error !== "object" || error === null || !("errno" in error)) return undefined;
-  const code = (error as { readonly errno?: unknown }).errno;
-  return typeof code === "number" ? code : undefined;
-}
-
-function isWalkFallbackError(error: unknown): boolean {
-  const code = errorCode(error);
-  return code !== undefined && WALK_FALLBACK_ERRNOS.has(code);
-}
-
-function isWalkReconnectError(error: unknown): boolean {
-  const code = errorCode(error);
-  return code !== undefined && WALK_RECONNECT_ERRNOS.has(code);
-}
-
-function makeWalkErrnoError(errno: number, path: string): Error & { readonly errno: number } {
-  return Object.assign(new Error(`Waffle walk failed on "${path}" with errno ${errno}`), { errno });
-}
-
 async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) throw abortError(signal);
@@ -130,141 +131,8 @@ async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pro
   }
 }
 
-function collectWalkEntries(entries: readonly WalkEntry[], files: string[]): void {
-  for (const entry of entries) {
-    if (entry.kind === "file") {
-      if (isProjectPath(entry.path)) files.push(entry.path);
-      continue;
-    }
-    if (!WALK_SKIP_ERRNOS.has(entry.errno)) throw makeWalkErrnoError(entry.errno, entry.path);
-  }
-}
-
-async function resolveProjectDirectory(client: WalkClient, fsRoot: number): Promise<number | undefined> {
-  const resolved = (await client.asyncCall("resolve", [fsRoot, PROJECT_DIRECTORY, false, false])) as
-    | { readonly node?: number }
-    | number;
-  if (typeof resolved === "number" || resolved.node === undefined) return undefined;
-  const stat = (await client.asyncCall("stat", [resolved.node])) as { readonly kind?: string };
-  return stat.kind === "directory" ? resolved.node : undefined;
-}
-
-/**
- * Walks `/workspace` via Waffle's kernel `WalkTable` (`walkOpen` / `walkPage` / `walkClose`).
- * Prunes `node_modules` and `.git` inside the filesystem worker before descending, never follows
- * symlinks (neither final nor intermediate, via inode-pinned steps), and skips sockets.
- */
-export async function walkPrunedProjectPaths(client: WalkClient, fsRoot: number): Promise<readonly string[]> {
-  const projectHandle = await resolveProjectDirectory(client, fsRoot);
-  if (projectHandle === undefined) return Object.freeze([]);
-  const files: string[] = [];
-  let cursor: WalkCursor | null = (await client.asyncCall("walkOpen", [
-    projectHandle,
-    PROJECT_WALK_PLAN,
-  ])) as WalkCursor;
-  try {
-    while (cursor !== null) {
-      // Pages from one walk cursor are strictly sequential.
-      // oxlint-disable-next-line no-await-in-loop
-      const page = (await client.asyncCall("walkPage", [
-        cursor,
-        { grant: false, maxEntries: WALK_PAGE_SIZE },
-      ])) as WalkPage;
-      cursor = page.next;
-      collectWalkEntries(page.entries, files);
-    }
-  } finally {
-    if (cursor !== null) void client.asyncCall("walkClose", [cursor]).catch(() => {});
-  }
-  return Object.freeze(files.sort());
-}
-
-/** Single-operation fallback using `listFiles(PROJECT_ROOT)` (direct node walk, no symlink traversal). */
-export async function listProjectPaths(filesystem: {
-  listFiles(path: string): Promise<string[]>;
-}): Promise<readonly string[]> {
-  const raw = await filesystem.listFiles(PROJECT_ROOT);
-  const files: string[] = [];
-  for (const absolute of raw) {
-    const relative = projectRelative(absolute);
-    if (relative && !isHeavyPath(relative) && isProjectPath(relative)) files.push(relative);
-  }
-  return Object.freeze(files.sort());
-}
-
-export interface WafflePathCrawlerHost {
-  readonly filesystem: Pick<Runtime["filesystem"], "drain" | "fork" | "listFiles">;
-}
-
-/**
- * Kernel-confined project path crawler backed by a forked Waffle `FilesystemClient`.
- * Falls back to `listFiles` only if the backend does not support walks, hits a walk bound,
- * or encounters a permission-checked entry (e.g. a mode `0200` file) whose name `listFiles` still lists.
- */
-export function createWafflePathCrawler(
-  runtime: WafflePathCrawlerHost,
-  openClient: (connection: ReturnType<Runtime["filesystem"]["fork"]>) => WalkClient = (connection) =>
-    new FilesystemClient(connection),
-): ProjectPathCrawler {
-  let disposed = false;
-  let client: WalkClient | undefined;
-  let rootHandle: Promise<number> | undefined;
-
-  function resetClient(target?: WalkClient): void {
-    if (target && client !== target) return;
-    client?.dispose();
-    client = undefined;
-    rootHandle = undefined;
-  }
-
-  function assertAlive(): void {
-    if (disposed) throw new Error("Project path crawler has been disposed");
-  }
-
-  async function ensureRoot(): Promise<{ readonly client: WalkClient; readonly root: number }> {
-    assertAlive();
-    const connection = (client ??= openClient(runtime.filesystem.fork()));
-    if (!rootHandle) {
-      let tracked: Promise<number>;
-      tracked = (connection.asyncCall("preopen", ["/"]) as Promise<number>).catch((error: unknown) => {
-        if (rootHandle === tracked) rootHandle = undefined;
-        resetClient(connection);
-        throw error;
-      });
-      rootHandle = tracked;
-    }
-    const root = await rootHandle;
-    assertAlive();
-    return { client: connection, root };
-  }
-
-  return {
-    async crawl() {
-      assertAlive();
-      await runtime.filesystem.drain();
-      assertAlive();
-      let activeClient: WalkClient | undefined;
-      try {
-        const opened = await ensureRoot();
-        activeClient = opened.client;
-        const paths = await walkPrunedProjectPaths(opened.client, opened.root);
-        assertAlive();
-        return paths;
-      } catch (error) {
-        if (isWalkReconnectError(error)) resetClient(activeClient);
-        if (!disposed && isWalkFallbackError(error)) {
-          const paths = await listProjectPaths(runtime.filesystem);
-          assertAlive();
-          return paths;
-        }
-        throw error;
-      }
-    },
-    dispose() {
-      disposed = true;
-      resetClient();
-    },
-  };
+function affectsIndex(paths: readonly string[]): boolean {
+  return paths.some((path) => path === "" || !isHeavyPath(path));
 }
 
 export function createProjectPathIndex(crawl: () => Promise<readonly string[]>): ProjectPathIndex {
@@ -323,7 +191,6 @@ export function createProjectPathIndex(crawl: () => Promise<readonly string[]>):
   }
 
   function watchEventInvalidates(event: WatchEvent): boolean {
-    if (event.name === null) return true;
     const relative = toProjectPath(event.name);
     if (relative === undefined) return false;
     if (relative === "") return true;
