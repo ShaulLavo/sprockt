@@ -1,85 +1,55 @@
-// Thin `@shaulavo/workbench/core` LayoutAdapter backed by localStorage (global geometry) and
-// Sprockt's 3-state terminal visibility (`open` | `collapsed` | `hidden`).
+// `@shaulavo/workbench/core`'s LayoutAdapter over localStorage, plus the pane a phone shows.
 import {
   createDerivedSubscribable,
   createSubscribable,
+  loadGlobalPaneGeometry,
+  saveGlobalPaneGeometry,
   type GlobalPaneGeometry,
   type LayoutAdapter,
   type Subscribable,
+  type TerminalPaneState,
   type WorkbenchPaneId,
 } from "@shaulavo/workbench/core";
-import type { SplitterChangeMeta } from "@shaulavo/workbench";
-import {
-  applyGlobalPaneGeometry,
-  GLOBAL_LAYOUT_KEY,
-  isPhonePane,
-  parseLayout,
-  serializeLayout,
-  toGlobalPaneGeometry,
-  type PaneLayout,
-  type PhonePane,
-  type Splitter,
-  type TerminalState,
-} from "./layout";
+import { isPhonePane, type PhonePane } from "./layout";
 
 export interface LayoutStore extends LayoutAdapter {
-  readonly layout: Subscribable<PaneLayout>;
-  /** The terminal's visibility state alone, so readers skip drag commits that do not change it. */
-  readonly terminalState: Subscribable<TerminalState>;
+  /** The terminal's state alone, so readers skip drag commits that do not change it. */
+  readonly terminalState: Subscribable<TerminalPaneState>;
   readonly activePane: Subscribable<PhonePane>;
   /** Shows and saves a layout. */
-  set(next: PaneLayout): void;
-  /** Commits a splitter interaction with full drag/keyboard metadata and persists the result. */
-  commitPaneGeometry(pane: Splitter, next: GlobalPaneGeometry, meta: SplitterChangeMeta): void;
+  set(next: GlobalPaneGeometry): void;
   setActivePane(pane: PhonePane): void;
 }
 
-function load(): PaneLayout {
+/** Reading `localStorage` throws where storage is blocked; the layout then lasts the session. */
+function storage(): Storage | undefined {
   try {
-    return parseLayout(localStorage.getItem(GLOBAL_LAYOUT_KEY));
+    return localStorage;
   } catch {
-    return parseLayout(null);
-  }
-}
-
-function save(layout: PaneLayout): void {
-  try {
-    localStorage.setItem(GLOBAL_LAYOUT_KEY, serializeLayout(layout));
-  } catch {
-    // Storage blocked or full: the layout still works, it just is not remembered.
+    return undefined;
   }
 }
 
 export function createLayoutStore(): LayoutStore {
-  const layout = createSubscribable<PaneLayout>(load());
-  const geometry = createDerivedSubscribable<PaneLayout, GlobalPaneGeometry>(layout, toGlobalPaneGeometry);
-  const terminalState = createDerivedSubscribable<PaneLayout, TerminalState>(
-    layout,
-    (current) => current.terminalState,
-  );
+  const geometry = createSubscribable<GlobalPaneGeometry>(loadGlobalPaneGeometry(storage()));
+  const terminalState = createDerivedSubscribable(geometry, (current) => current.terminalState);
   const activePane = createSubscribable<PhonePane>("files");
   const mobileActivePane: Subscribable<WorkbenchPaneId> = activePane;
 
   return {
-    layout,
     geometry,
     terminalState,
     activePane,
     mobileActivePane,
     set(next) {
-      layout.set(next);
-      save(next);
+      geometry.set(next);
+      saveGlobalPaneGeometry(next, storage());
     },
     setGeometry(next) {
-      layout.set(applyGlobalPaneGeometry(layout.getSnapshot(), next));
+      geometry.set(next);
     },
     commitGeometry() {
-      save(layout.getSnapshot());
-    },
-    commitPaneGeometry(pane, next, meta) {
-      const updated = applyGlobalPaneGeometry(layout.getSnapshot(), next, pane, meta);
-      layout.set(updated);
-      save(updated);
+      saveGlobalPaneGeometry(geometry.getSnapshot(), storage());
     },
     setActivePane(pane) {
       activePane.set(pane);

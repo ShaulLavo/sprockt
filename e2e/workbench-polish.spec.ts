@@ -294,7 +294,7 @@ test("terminal supports 3-state visibility, paired split tabs, and intact workbe
   await expect(page.getByTestId("workbench")).toHaveAttribute("data-terminal", "hidden");
   await expect(page.locator(".wb-terminal-header")).toBeHidden();
   expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem("sprockt:layout:v1") ?? "{}").terminalState),
+    await page.evaluate(() => JSON.parse(localStorage.getItem("wb:layout:v1") ?? "{}").terminalState),
   ).toBe("hidden");
 
   await page.getByTestId("activity-terminal").click();

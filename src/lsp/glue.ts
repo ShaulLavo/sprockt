@@ -1,6 +1,5 @@
 // The page-side wiring between the Singapore editor and a language server process on Waffle,
 // bridged onto @shaulavo/workbench/editor/lsp's createWorkbenchLspPlugin.
-import type { LspServerStatus, Subscribable } from "@shaulavo/workbench/core";
 import { createWorkbenchLspPlugin, type SingaporeLspAdapter } from "@shaulavo/workbench/editor/lsp";
 import {
   LspServerExitedError,
@@ -27,12 +26,6 @@ export type GuestServer = {
 };
 
 const STDERR_TAIL_BYTES = 4096;
-
-const idleStatus: LspServerStatus = { state: "idle", errorCount: 0, warningCount: 0 };
-const IDLE_LSP_STATUS: Subscribable<LspServerStatus> = {
-  getSnapshot: () => idleStatus,
-  subscribe: () => () => {},
-};
 
 /** Keeps the end of the server's stderr, for the message shown when it exits. */
 function createStderrTail() {
@@ -97,7 +90,6 @@ function createSprocktLspAdapter(
   host: LanguageServerHost,
 ): SingaporeLspAdapter {
   return {
-    status: IDLE_LSP_STATUS,
     pathToUri: pathToFileUri,
     uriToPath: fileUriToPath,
     createTransport: () => connectLanguageServer(runtime, server, host.onStart),
@@ -126,11 +118,11 @@ export function createGuestLanguageServerPlugin(
     rootUri: pathToFileUri(server.rootPath),
     reconnect: { delaysMs: [250, 1000, 4000] },
     connectionProvider: pool.provider(`${name}:${server.rootPath}`),
-    // Document ids are project-relative paths (or NUL-prefixed detached drafts, which LSP skips).
+    // Document ids are project-relative paths; the plugin never asks for a detached draft's URI.
     documentSync: {
       uriForDocument: (snapshot) => {
         const id = snapshot.documentId;
-        if (!id || id.startsWith("\0")) return null;
+        if (!id) return null;
         return pathToFileUri(id.startsWith("/") ? id : `${server.rootPath}/${id}`);
       },
     },

@@ -1,6 +1,7 @@
 // Autosave: unsaved edits are saved about a second after the last keystroke, and at once when the
 // page is hidden, the editor loses focus or another file is shown. A phone with no keyboard has no
 // Ctrl+S, so without this an edit would never reach the disk or the preview.
+import { isDetachedDocumentId } from "@shaulavo/workbench/core";
 
 /** How long after the last edit autosave waits, in milliseconds. */
 const AUTOSAVE_DELAY = 1000;
@@ -31,8 +32,6 @@ export interface AutosaveOptions {
   enabled(): boolean;
   /** False once another tab owns the workspace: nothing can be written then. */
   writable(): boolean;
-  /** A detached draft (moved aside) has no file of its own to save to. */
-  isDetached(path: string): boolean;
   readonly delay?: number;
   readonly timers?: AutosaveTimers;
   /** A save that threw (storage refused it). The draft stays unsaved. */
@@ -54,11 +53,12 @@ const browserTimers: AutosaveTimers = {
 
 /**
  * Unsaved, with no conflict waiting for the person and a file to write to. A deleted file is not
- * written again behind the person's back: they save it on purpose if they want it back.
+ * written again behind the person's back: they save it on purpose if they want it back. A detached
+ * draft (moved aside) has no file of its own to save to.
  */
-function autosavable(entry: AutosaveEntry, isDetached: (path: string) => boolean): boolean {
+function autosavable(entry: AutosaveEntry): boolean {
   if (!entry.dirty || entry.conflict || entry.missing) return false;
-  return !isDetached(entry.path);
+  return !isDetachedDocumentId(entry.path);
 }
 
 export function createAutosave(options: AutosaveOptions): Autosave {
@@ -78,13 +78,13 @@ export function createAutosave(options: AutosaveOptions): Autosave {
   const stillWanted = (path: string) => {
     if (!allowed()) return false;
     const entry = options.buffers.get(path);
-    return entry !== undefined && autosavable(entry, options.isDetached);
+    return entry !== undefined && autosavable(entry);
   };
 
   function savablePaths(): string[] {
     return options.buffers.paths().filter((path) => {
       const entry = options.buffers.get(path);
-      return entry !== undefined && autosavable(entry, options.isDetached);
+      return entry !== undefined && autosavable(entry);
     });
   }
 

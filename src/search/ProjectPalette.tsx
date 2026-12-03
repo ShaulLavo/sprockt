@@ -37,7 +37,7 @@ function emptyQueryResults(paths: readonly string[], recent: readonly string[]):
   const firstSet = new Set(first);
   const rest = rankPaths("", paths, LIMIT).filter((match) => !firstSet.has(match.path));
   return first
-    .map((path): FuzzyMatch => ({ path, score: 0, positions: [] }))
+    .map((path): FuzzyMatch => ({ path, score: 0 }))
     .concat(rest)
     .slice(0, LIMIT);
 }
