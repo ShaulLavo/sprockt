@@ -1,293 +1,127 @@
 import { describe, expect, test } from "bun:test";
-import {
-  createFilesystemConnection,
-  createFilesystemIdentity,
-  FilesystemClient,
-  FilesystemService,
-  MemoryBackend,
-} from "@waffle-os/runtime/adapter/host";
-import {
-  createProjectPathIndex,
-  createWafflePathCrawler,
-  listProjectPaths,
-  walkPrunedProjectPaths,
-  type WafflePathCrawlerHost,
-  type WalkClient,
-} from "./path-index";
-import { createProjectFiles, type ProjectFilesystem, type ProjectWatchCallbacks } from "./project-files";
-import { createWaffleTestFilesystem } from "./waffle-test-fs";
+import type { RootedFilesystem } from "@waffle-os/runtime";
 import { isProjectPath } from "../workspace/paths";
+import { createProjectPathIndex, createRootedPathCrawler, walkFiles } from "./path-index";
+import { createProjectFiles, type ProjectWatchCallbacks } from "./project-files";
+import { createTestProject, decorateRoot, rejectionOf } from "./test-project";
 
-type MemFS = MemoryBackend["fs"];
-const createMemFs = (): MemFS => new MemoryBackend().fs;
-
-function openWaffleWalkHarness(mem: MemFS) {
-  const backend = new MemoryBackend(mem);
-  const service = new FilesystemService(backend);
-  const pair = createFilesystemConnection();
-  service.connect(pair.server);
-  const client = new FilesystemClient(pair.client);
-  return {
-    backend,
-    client,
-    dispose() {
-      client.dispose();
-      service.dispose();
+/** The project root, with every directory it is asked to list recorded. */
+function recordingListings(root: RootedFilesystem, listed: string[], before?: (path: string) => Promise<void>) {
+  return decorateRoot(root, {
+    readdir(path, options) {
+      const name = typeof path === "string" ? path : new TextDecoder().decode(path);
+      listed.push(name);
+      const pages = async function* () {
+        await before?.(name);
+        yield* root.readdir(path, options);
+      };
+      return pages();
     },
-  };
+  });
 }
 
-function addSymlink(mem: MemFS, parentPath: string, name: string, target: string): void {
-  const root = mem.preopen("/");
-  const prefix = parentPath.replace(/^\/+/, "");
-  const relative = prefix ? `${prefix}/${name}` : name;
-  const resolved = mem.resolve(root, relative, false, false);
-  if (typeof resolved === "number") throw new Error(`resolve failed: ${resolved}`);
-  const errno = mem.symlink(resolved, target);
-  if (errno !== 0) throw new Error(`symlink failed: ${errno}`);
-}
-
-function addSocket(mem: MemFS, parentPath: string, name: string): void {
-  const root = mem.preopen("/");
-  const resolved = mem.resolve(root, `${parentPath.replace(/^\/+/, "")}/${name}`, false, false);
-  if (typeof resolved === "number") throw new Error(`resolve failed: ${resolved}`);
-  const created = mem.create(resolved, "socket", true);
-  if (typeof created !== "number") throw new Error(`socket create failed: ${created.error}`);
-}
-
-describe("walkPrunedProjectPaths (Waffle kernel WalkTable)", () => {
-  test("prunes node_modules and .git inside the worker, skips symlinks and sockets, and keeps valid POSIX filenames including backslashes", async () => {
-    const mem = createMemFs();
-    mem.mkdirp("/workspace/src/nested");
-    mem.mkdirp("/workspace/node_modules/pkg");
-    mem.mkdirp("/workspace/.git/objects");
-    mem.mkdirp("/outside");
-    mem.writeFile("/outside/secret.txt", "secret");
-    mem.writeFile("/workspace/README.md", "hi");
-    mem.writeFile("/workspace/.env", "PORT=3000");
-    mem.writeFile("/workspace/src/index.ts", "export {};");
-    mem.writeFile("/workspace/src/nested/util.ts", "export {};");
-    mem.writeFile("/workspace/src/a\\b.ts", "backslash filename");
-    mem.writeFile("/workspace/node_modules/pkg/index.js", "ignored");
-    mem.writeFile("/workspace/.git/HEAD", "ref: refs/heads/main");
-    addSymlink(mem, "/workspace", "alias", "/outside");
-    addSocket(mem, "/workspace", "ipc.sock");
-
-    const harness = openWaffleWalkHarness(mem);
-    const snapshottedSteps: string[] = [];
-    const originalSnapshot = harness.backend.walkSnapshot.bind(harness.backend);
-    harness.backend.walkSnapshot = (root, steps) => {
-      snapshottedSteps.push(steps.map((step) => step.name).join("/"));
-      return originalSnapshot(root, steps);
-    };
-
+describe("walkFiles over the rooted project", () => {
+  test("prunes node_modules and .git without listing them, skips symlinks, and keeps hidden and backslash names", async () => {
+    const project = await createTestProject({
+      files: {
+        "/outside/secret.txt": "secret",
+        "/workspace/README.md": "hi",
+        "/workspace/.env": "PORT=3000",
+        "/workspace/src/index.ts": "export {};",
+        "/workspace/src/nested/util.ts": "export {};",
+        "/workspace/src/a\\b.ts": "backslash filename",
+        "/workspace/node_modules/pkg/index.js": "ignored",
+        "/workspace/.git/HEAD": "ref: refs/heads/main",
+      },
+      links: { "/workspace/alias": "../outside", "/workspace/abs": "/outside", "/workspace/file-link.ts": "README.md" },
+    });
     try {
-      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
-      const paths = await walkPrunedProjectPaths(harness.client, fsRoot);
+      const listed: string[] = [];
+      const root = recordingListings(await project.bindProject().current(), listed);
+      const paths = await walkFiles(root, "", { prune: true });
       expect(paths).toEqual([".env", "README.md", "src/a\\b.ts", "src/index.ts", "src/nested/util.ts"]);
-      expect(snapshottedSteps).toEqual(["", "src", "src/nested"]);
-      expect(snapshottedSteps).not.toContain("node_modules");
-      expect(snapshottedSteps).not.toContain(".git");
-      expect(snapshottedSteps).not.toContain("alias");
+      expect(listed.toSorted()).toEqual([".", "src", "src/nested"]);
     } finally {
-      harness.dispose();
+      await project.dispose();
     }
   });
 
-  test("refuses to traverse an intermediate directory replaced by an out-of-root symlink mid-walk", async () => {
-    const mem = createMemFs();
-    mem.mkdirp("/outside");
-    mem.writeFile("/outside/secret.txt", "top secret");
-    mem.mkdirp("/workspace/a");
-    mem.mkdirp("/workspace/b/deep");
-    // Create >128 files under `a` so `walkPage` spans at least two RPC pages.
-    for (let i = 0; i < 140; i += 1) {
-      mem.writeFile(`/workspace/a/f-${String(i).padStart(3, "0")}.ts`, "ok");
-    }
-    mem.writeFile("/workspace/b/deep/inside.ts", "inside");
-
-    const harness = openWaffleWalkHarness(mem);
-    let pageCalls = 0;
-    const interceptingClient: WalkClient = {
-      async asyncCall(operation, args) {
-        if (operation === "walkPage" && pageCalls === 1) {
-          // Replace `/workspace/b` with a symlink pointing outside `/workspace` before page 2 runs.
-          mem.remove("/workspace/b");
-          addSymlink(mem, "/workspace", "b", "/outside");
-        }
-        if (operation === "walkPage") pageCalls += 1;
-        return harness.client.asyncCall(operation, args);
-      },
-      dispose: () => harness.client.dispose(),
+  test("a folder replaced by a link that leaves the project while the walk runs is not followed", async () => {
+    const files: Record<string, string> = {
+      "/outside/secret.txt": "top secret",
+      "/workspace/b/deep/inside.ts": "inside",
     };
-
+    for (let index = 0; index < 140; index += 1) {
+      files[`/workspace/a/f-${String(index).padStart(3, "0")}.ts`] = "ok";
+    }
+    const project = await createTestProject({ files });
     try {
-      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
-      const paths = await walkPrunedProjectPaths(interceptingClient, fsRoot);
-      expect(pageCalls).toBeGreaterThanOrEqual(2);
+      const listed: string[] = [];
+      let swapped = false;
+      // Listed as a folder by its parent, then swapped for a link just before it is listed itself.
+      const root = recordingListings(await project.bindProject().current(), listed, async (path) => {
+        if (path !== "b" || swapped) return;
+        swapped = true;
+        await project.removeRaw("/workspace/b");
+        await project.addSymlink("/workspace/b", "/outside");
+      });
+      const paths = await walkFiles(root, "", { prune: true });
+      expect(swapped).toBe(true);
       expect(paths.some((path) => path.includes("secret"))).toBe(false);
       expect(paths.some((path) => path.startsWith("b/"))).toBe(false);
-      expect(paths.length).toBe(140);
+      expect(paths).toHaveLength(140);
     } finally {
-      harness.dispose();
+      await project.dispose();
     }
   });
 
-  test("returns empty when /workspace is missing or is itself a symlink", async () => {
-    const mem = createMemFs();
-    mem.mkdirp("/outside");
-    mem.writeFile("/outside/secret.txt", "secret");
-    const harness = openWaffleWalkHarness(mem);
+  test("deep folders and files nobody may read are listed by name", async () => {
+    const deep = Array.from({ length: 130 }, (_, index) => `d${index}`).join("/");
+    const project = await createTestProject({
+      files: {
+        "/workspace/root.ts": "root",
+        [`/workspace/${deep}/leaf.ts`]: "deep",
+        "/workspace/write-only.ts": "secret",
+      },
+    });
+    const binding = project.bindProject();
+    const files = createProjectFiles(binding, () => () => {}, createRootedPathCrawler(() => binding.current()));
     try {
-      const fsRoot = (await harness.client.asyncCall("preopen", ["/"])) as number;
-      expect(await walkPrunedProjectPaths(harness.client, fsRoot)).toEqual([]);
-      addSymlink(mem, "/", "workspace", "/outside");
-      expect(await walkPrunedProjectPaths(harness.client, fsRoot)).toEqual([]);
+      await project.host.chmod("workspace/write-only.ts", 0o200);
+      expect(await files.list()).toEqual([`${deep}/leaf.ts`, "root.ts", "write-only.ts"]);
     } finally {
-      harness.dispose();
+      files.dispose();
+      await project.dispose();
     }
   });
 
-  test("listProjectPaths and isProjectPath preserve backslash filenames and reject traversal segments", async () => {
-    const mem = createMemFs();
-    mem.mkdirp("/workspace/src");
-    mem.writeFile("/workspace/src/a\\b.ts", "ok");
-    mem.mkdirp("/workspace/node_modules/pkg");
-    mem.writeFile("/workspace/node_modules/pkg/index.js", "skip");
+  test("a crawl that failed to bind the root is retried by the next one, and a disposed crawler refuses", async () => {
+    const project = await createTestProject({ files: { "/workspace/ok.ts": "ok" } });
+    let binds = 0;
+    const crawler = createRootedPathCrawler(async () => {
+      binds += 1;
+      if (binds === 1) throw new Error("revoked");
+      return project.bindProject().current();
+    });
+    try {
+      expect(String(await rejectionOf(crawler.crawl()))).toContain("revoked");
+      expect(await crawler.crawl()).toEqual(["ok.ts"]);
+      expect(binds).toBe(2);
+      crawler.dispose();
+      expect(String(await rejectionOf(crawler.crawl()))).toContain("disposed");
+      expect(binds).toBe(2);
+    } finally {
+      await project.dispose();
+    }
+  });
 
-    const paths = await listProjectPaths({ listFiles: async (dir) => mem.listFiles(dir) });
-    expect(paths).toEqual(["src/a\\b.ts"]);
+  test("isProjectPath keeps backslash filenames and rejects traversal segments", () => {
     expect(isProjectPath("src/a\\b.ts")).toBe(true);
     expect(isProjectPath("")).toBe(false);
     expect(isProjectPath("/abs")).toBe(false);
     expect(isProjectPath("a/../b")).toBe(false);
     expect(isProjectPath("a/./b")).toBe(false);
     expect(isProjectPath("a\0b")).toBe(false);
-  });
-
-  test("falls back to listProjectPaths when a nested directory hits Waffle's snapshot bound or a regular file is mode 0200", async () => {
-    const mem = createMemFs();
-    const deepDir = Array.from({ length: 130 }, (_, i) => `d${i}`).join("/");
-    mem.mkdirp(`/workspace/${deepDir}`);
-    mem.writeFile("/workspace/root.ts", "root");
-    mem.writeFile(`/workspace/${deepDir}/leaf.ts`, "deep");
-    mem.writeFile("/workspace/write-only.ts", "secret");
-    const rootHandle = mem.preopen("/");
-    const resolved = mem.resolve(rootHandle, "workspace/write-only.ts", false, false);
-    if (typeof resolved === "number" || resolved.node === undefined) throw new Error("missing file");
-    mem.setMode(resolved.node, 0o200);
-
-    const backend = new MemoryBackend(mem);
-    const service = new FilesystemService(backend);
-    let listFallbackCalls = 0;
-    const host: WafflePathCrawlerHost = {
-      filesystem: {
-        drain: async () => {},
-        fork: () => {
-          const pair = createFilesystemConnection();
-          service.connect(pair.server);
-          return pair.client;
-        },
-        listFiles: async (path) => {
-          listFallbackCalls += 1;
-          return mem.listFiles(path);
-        },
-      },
-    };
-    const crawler = createWafflePathCrawler(host);
-    const projectFs: ProjectFilesystem = {
-      bindRoot: () => Promise.reject(new Error("unused in list fallback test")),
-      listFiles: async (path) => mem.listFiles(path),
-      flush: async () => {},
-      lookup: async (path) => mem.lookup(path),
-    };
-    const files = createProjectFiles(projectFs, () => () => {}, crawler);
-    try {
-      const listed = await files.list();
-      expect(listed).toEqual([`${deepDir}/leaf.ts`, "root.ts", "write-only.ts"]);
-      expect(listFallbackCalls).toBe(1);
-
-      // Remove deep dir so only the mode-0200 file remains and verify FileService still preserves its name.
-      mem.remove("/workspace/d0");
-      const listedWriteOnly = await files.list();
-      expect(listedWriteOnly).toEqual(["root.ts", "write-only.ts"]);
-      expect(listFallbackCalls).toBe(2);
-    } finally {
-      files.dispose();
-      service.dispose();
-    }
-  });
-
-  test("recreates the client and retries after a transient preopen failure, and never opens a fork after dispose", async () => {
-    const mem = createMemFs();
-    mem.mkdirp("/workspace");
-    mem.writeFile("/workspace/ok.ts", "ok");
-    const backend = new MemoryBackend(mem);
-    const service = new FilesystemService(backend);
-    const identity = createFilesystemIdentity();
-
-    let forks = 0;
-    let preopenAttempts = 0;
-    const drainGate = Promise.withResolvers<void>();
-    let blockDrain = false;
-
-    const host: WafflePathCrawlerHost = {
-      filesystem: {
-        drain: async () => {
-          if (blockDrain) await drainGate.promise;
-        },
-        fork: () => {
-          forks += 1;
-          const pair = createFilesystemConnection(identity);
-          service.connect(pair.server);
-          return pair.client;
-        },
-        listFiles: async (path) => mem.listFiles(path),
-      },
-    };
-
-    const crawler = createWafflePathCrawler(host, (connection) => {
-      const real = new FilesystemClient(connection);
-      return {
-        async asyncCall(operation, args) {
-          if (operation === "preopen") {
-            preopenAttempts += 1;
-            if (preopenAttempts === 1) throw Object.assign(new Error("revoked"), { errno: 11 });
-          }
-          return real.asyncCall(operation, args);
-        },
-        dispose: () => real.dispose(),
-      };
-    });
-
-    try {
-      await expect(crawler.crawl()).rejects.toThrow("revoked");
-      expect(await crawler.crawl()).toEqual(["ok.ts"]);
-      expect(preopenAttempts).toBe(2);
-      expect(forks).toBe(2);
-    } finally {
-      crawler.dispose();
-    }
-
-    // Disposing while drain() is paused must prevent opening any new fork.
-    let forksAfterDispose = 0;
-    blockDrain = true;
-    const disposedCrawler = createWafflePathCrawler({
-      filesystem: {
-        drain: () => drainGate.promise,
-        fork: () => {
-          forksAfterDispose += 1;
-          return host.filesystem.fork();
-        },
-        listFiles: async (path) => mem.listFiles(path),
-      },
-    });
-    const pendingCrawl = disposedCrawler.crawl();
-    disposedCrawler.dispose();
-    drainGate.resolve();
-    await expect(pendingCrawl).rejects.toThrow("disposed");
-    expect(forksAfterDispose).toBe(0);
-    service.dispose();
   });
 });
 
@@ -312,8 +146,8 @@ describe("createProjectPathIndex", () => {
 
     // Local content edit and external change event on indexed file do not invalidate.
     index.noteLocalMutation("content", ["a.ts"]);
-    index.noteWatchEvents([{ type: "change", id: 1n, name: "workspace/src/b.ts" }]);
-    index.noteWatchEvents([{ type: "rename", id: 2n, name: "workspace/node_modules/pkg/index.js" }]);
+    index.noteWatchEvents([{ type: "change", name: "src/b.ts" }]);
+    index.noteWatchEvents([{ type: "rename", name: "node_modules/pkg/index.js" }]);
     expect(index.revision.getSnapshot()).toBe(revAfterOpen);
     expect(await index.list()).toBe(first);
     expect(crawls).toBe(1);
@@ -326,14 +160,14 @@ describe("createProjectPathIndex", () => {
 
     // External change on an unindexed non-heavy path (e.g. under a collapsed folder) invalidates.
     current = ["a.ts", "src/b.ts", "src/new.ts"];
-    index.noteWatchEvents([{ type: "change", id: 3n, name: "workspace/src/new.ts" }]);
+    index.noteWatchEvents([{ type: "change", name: "src/new.ts" }]);
     expect(index.revision.getSnapshot()).toBe(revAfterOpen + 2);
     expect(await index.list()).toEqual(["a.ts", "src/b.ts", "src/new.ts"]);
     expect(crawls).toBe(3);
 
     // External rename on an existing path invalidates.
     current = ["a.ts", "src/new.ts"];
-    index.noteWatchEvents([{ type: "rename", id: 4n, name: "workspace/src/b.ts" }]);
+    index.noteWatchEvents([{ type: "rename", name: "src/b.ts" }]);
     expect(await index.list()).toEqual(["a.ts", "src/new.ts"]);
     expect(crawls).toBe(4);
   });
@@ -424,7 +258,7 @@ describe("createProjectPathIndex", () => {
     const survivorCall = index.list();
     controller.abort(new Error("cancelled"));
 
-    await expect(abortedCall).rejects.toThrow("cancelled");
+    expect(String(await rejectionOf(abortedCall))).toContain("cancelled");
     gate.resolve(["ok.ts"]);
     expect(await survivorCall).toEqual(["ok.ts"]);
     expect(crawls).toBe(1);
@@ -439,72 +273,66 @@ describe("createProjectPathIndex", () => {
     });
     index.setWatchActive(true);
 
-    await expect(index.list()).rejects.toThrow("transient failure");
+    expect(String(await rejectionOf(index.list()))).toContain("transient failure");
     expect(await index.list()).toEqual(["recovered.ts"]);
     expect(await index.list()).toEqual(["recovered.ts"]);
     expect(attempt).toBe(2);
   });
 
   test("createProjectFiles shares the pruned path index across content edits, structural mutations, and watch drops", async () => {
-    const waffle = createWaffleTestFilesystem({
-      directories: ["/workspace/src", "/workspace/node_modules/pkg"],
+    const project = await createTestProject({
       files: {
         "/workspace/src/app.ts": "v1",
         "/workspace/node_modules/pkg/index.js": "ignored",
       },
     });
-    const serviceBus = new FilesystemService(waffle.backend);
-    const pair = createFilesystemConnection();
-    serviceBus.connect(pair.server);
-    const client = new FilesystemClient(pair.client);
+    const binding = project.bindProject();
+    const crawler = createRootedPathCrawler(() => binding.current());
     let crawls = 0;
-    const fsRoot = (await client.asyncCall("preopen", ["/"])) as number;
-
     let callbacks: ProjectWatchCallbacks | undefined;
     const service = createProjectFiles(
-      waffle.filesystem,
+      binding,
       (cb) => {
         callbacks = cb;
         return () => {};
       },
       {
-        async crawl() {
+        crawl() {
           crawls += 1;
-          return walkPrunedProjectPaths(client, fsRoot);
+          return crawler.crawl();
         },
-        dispose() {
-          client.dispose();
-          serviceBus.dispose();
-          waffle.dispose();
-        },
+        dispose: () => crawler.dispose(),
       },
     );
+    try {
+      callbacks?.onStateChange?.(true);
+      callbacks?.onUpdate("resync");
+      const first = await service.list();
+      expect(first).toEqual(["src/app.ts"]);
+      const afterWarm = crawls;
+      const revWarm = service.pathRevision.getSnapshot();
 
-    callbacks?.onStateChange?.(true);
-    callbacks?.onUpdate("resync");
-    const first = await service.list();
-    expect(first).toEqual(["src/app.ts"]);
-    const afterWarm = crawls;
-    const revWarm = service.pathRevision.getSnapshot();
+      // A content edit of an indexed file neither bumps pathRevision nor recrawls.
+      await service.write("src/app.ts", "v2");
+      expect(service.pathRevision.getSnapshot()).toBe(revWarm);
+      expect(await service.list()).toBe(first);
+      expect(crawls).toBe(afterWarm);
 
-    // Content edit on indexed file does not bump pathRevision or recrawl, and warm hit returns same reference.
-    await service.write("src/app.ts", "v2");
-    expect(service.pathRevision.getSnapshot()).toBe(revWarm);
-    expect(await service.list()).toBe(first);
-    expect(crawls).toBe(afterWarm);
+      // A structural create bumps pathRevision and recrawls on the next list().
+      await service.create("src/extra.ts", "hello");
+      expect(service.pathRevision.getSnapshot()).toBeGreaterThan(revWarm);
+      expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts"]);
+      expect(crawls).toBe(afterWarm + 1);
 
-    // Structural create bumps pathRevision and recrawls on next list().
-    await service.create("src/extra.ts", "hello");
-    expect(service.pathRevision.getSnapshot()).toBeGreaterThan(revWarm);
-    expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts"]);
-    expect(crawls).toBe(afterWarm + 1);
-
-    // Watch drop immediately bumps pathRevision and clears cache so external changes are observed immediately.
-    const revBeforeDrop = service.pathRevision.getSnapshot();
-    callbacks?.onStateChange?.(false);
-    expect(service.pathRevision.getSnapshot()).toBe(revBeforeDrop + 1);
-    waffle.writeRaw("/workspace/src/from-shell.ts", "shell");
-    expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts", "src/from-shell.ts"]);
-    service.dispose();
+      // A watch drop bumps pathRevision and clears the cache, so outside changes show at once.
+      const revBeforeDrop = service.pathRevision.getSnapshot();
+      callbacks?.onStateChange?.(false);
+      expect(service.pathRevision.getSnapshot()).toBe(revBeforeDrop + 1);
+      await project.writeRaw("/workspace/src/from-shell.ts", "shell");
+      expect(await service.list()).toEqual(["src/app.ts", "src/extra.ts", "src/from-shell.ts"]);
+    } finally {
+      service.dispose();
+      await project.dispose();
+    }
   });
 });

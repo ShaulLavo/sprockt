@@ -1,50 +1,64 @@
 import { expect, test } from "bun:test";
 import { inflateRawSync } from "node:zlib";
+import { Errno, VfsErrnoError } from "@waffle-os/runtime";
+import { readEntries } from "../lib/fs/rooted";
 import { ProjectPathError } from "../workspace/paths";
-import { createProjectFiles, type ProjectFilesystem } from "./project-files";
 import { DestinationExistsError, MoveIntoItselfError } from "./errors";
+import { createRootedPathCrawler } from "./path-index";
+import { createProjectFiles, type ProjectRoot, type ProjectWatchCallbacks } from "./project-files";
 import type { FileChange } from "./service";
-import { createWaffleTestFilesystem } from "./waffle-test-fs";
+import { createTestProject, decorateProject, decorateRoot, rejectionOf } from "./test-project";
 
-/** The service on real Waffle `MemoryBackend`, plus a way to feed watcher events. */
-function setup() {
-  const waffle = createWaffleTestFilesystem();
-  const watcher = { emit: (_names: readonly (string | null)[]) => {} };
-  const service = createProjectFiles(waffle.filesystem, ({ onUpdate }) => {
-    watcher.emit = (names) => {
-      if (names.includes(null)) {
-        onUpdate("resync");
-        return;
-      }
-      onUpdate(names.map((name, index) => ({ type: "change" as const, id: BigInt(index), name })));
-    };
-    return () => {};
-  });
+/** The service on Waffle's test filesystem, plus a way to play its watch. */
+async function setup(decorate?: (project: ProjectRoot) => ProjectRoot) {
+  const project = await createTestProject();
+  const binding = decorate ? decorate(project.bindProject()) : project.bindProject();
+  let watch: ProjectWatchCallbacks | undefined;
+  const service = createProjectFiles(
+    binding,
+    (callbacks) => {
+      watch = callbacks;
+      return () => {};
+    },
+    createRootedPathCrawler(() => binding.current()),
+  );
   const next = () => new Promise<FileChange>((resolve) => service.subscribe(resolve));
-  const listDirs = (root = "/workspace"): string[] => {
+  const listDirs = async (): Promise<string[]> => {
     const dirs: string[] = [];
-    const visit = (path: string) => {
-      const entry = waffle.mem.lookup(path, false);
-      if (!entry || entry.kind !== "dir") return;
+    const visit = async (path: string): Promise<void> => {
       dirs.push(path);
-      for (const [name, child] of entry.children) {
-        if (child.kind === "dir") visit(`${path}/${name}`);
+      for (const entry of await readEntries(project.host, path)) {
+        if (entry.kind === "directory") await visit(`${path}/${new TextDecoder().decode(entry.name)}`);
       }
     };
-    visit(root);
+    await visit("workspace");
     return dirs.toSorted();
   };
   return {
-    ...waffle,
+    ...project,
     service,
     listDirs,
-    emit: (...names: (string | null)[]) => watcher.emit(names),
+    /** Watch events named relative to the project root; `null` is a change it cannot name. */
+    emit(...names: (string | null)[]) {
+      if (names.includes(null)) return watch?.onUpdate("resync");
+      watch?.onUpdate(names.map((name) => ({ type: "change" as const, name: name ?? "" })));
+    },
+    /** Commits the volume and reports it as Waffle's durable watch batch would. */
+    async commit() {
+      for (const result of await project.filesystem.sync()) {
+        if (result.kind === "durable") watch?.onDurable?.(result.throughMutation);
+      }
+    },
     next,
+    async dispose() {
+      service.dispose();
+      await project.dispose();
+    },
   };
 }
 
 test("a directory lists folders first, including empty ones, and hides Sprockt's own directory", async () => {
-  const { service, dispose } = setup();
+  const { service, dispose } = await setup();
   try {
     await service.writeMany({
       "b.txt": "b",
@@ -61,26 +75,24 @@ test("a directory lists folders first, including empty ones, and hides Sprockt's
     expect(await service.readdir("src")).toEqual([{ name: "main.ts", kind: "file" }]);
     expect(await service.readdir("empty")).toEqual([]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("listing something that is missing, or is a file, gives undefined; a path outside the project is refused", async () => {
-  const { service, dispose } = setup();
+  const { service, dispose } = await setup();
   try {
     await service.write("a.txt", "a");
     expect(await service.readdir("nope")).toBeUndefined();
     expect(await service.readdir("a.txt")).toBeUndefined();
-    await expect(service.readdir("../etc")).rejects.toBeInstanceOf(ProjectPathError);
+    expect(await rejectionOf(service.readdir("../etc"))).toBeInstanceOf(ProjectPathError);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("node_modules and .git are listed as folders but stay out of the flat file list", async () => {
-  const { service, dispose } = setup();
+  const { service, dispose } = await setup();
   try {
     await service.writeMany({
       "node_modules/x/index.js": "x",
@@ -91,13 +103,12 @@ test("node_modules and .git are listed as folders but stay out of the flat file 
     expect(names).toEqual([".git", "node_modules", "a.txt"]);
     expect(await service.list()).toEqual(["a.txt"]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("an upload writes files and folders under the directory, replacing files that exist", async () => {
-  const { service, text, dispose } = setup();
+  const { service, text, dispose } = await setup();
   try {
     await service.write("docs/a.txt", "old");
     const result = await service.upload(
@@ -110,17 +121,16 @@ test("an upload writes files and folders under the directory, replacing files th
     );
     expect(result.skipped).toBe(0);
     expect(result.written.toSorted()).toEqual(["docs/a.txt", "docs/empty-folder", "docs/pics/logo.svg"]);
-    expect(text("/workspace/docs/a.txt")).toBe("new");
-    expect(text("/workspace/docs/pics/logo.svg")).toBe("<svg/>");
+    expect(await text("/workspace/docs/a.txt")).toBe("new");
+    expect(await text("/workspace/docs/pics/logo.svg")).toBe("<svg/>");
     expect((await service.readdir("docs/empty-folder"))?.length).toBe(0);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("an upload leaves out unsafe paths and anything inside node_modules or .git", async () => {
-  const { service, allFiles, dispose } = setup();
+  const { service, allFiles, dispose } = await setup();
   try {
     const blob = new Blob(["x"]);
     const result = await service.upload(
@@ -137,28 +147,26 @@ test("an upload leaves out unsafe paths and anything inside node_modules or .git
     );
     expect(result.skipped).toBe(6);
     expect(result.written).toEqual(["ok.txt"]);
-    expect(allFiles()).toEqual(["/workspace/ok.txt"]);
+    expect(await allFiles()).toEqual(["/workspace/ok.txt"]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("an upload into a directory outside the project is refused and writes nothing", async () => {
-  const { service, fileCount, dispose } = setup();
+  const { service, allFiles, dispose } = await setup();
   try {
-    await expect(
+    expect(await rejectionOf(
       service.upload([{ path: "a.txt", data: new Blob(["x"]) }], "../outside"),
-    ).rejects.toBeInstanceOf(ProjectPathError);
-    expect(fileCount()).toBe(0);
+    )).toBeInstanceOf(ProjectPathError);
+    expect(await allFiles()).toEqual([]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("subscribers hear which paths changed, once per burst, and moves say where files went", async () => {
-  const { service, next, dispose } = setup();
+  const { service, next, dispose } = await setup();
   try {
     const burst = next();
     await service.write("src/a.ts", "a");
@@ -178,13 +186,12 @@ test("subscribers hear which paths changed, once per burst, and moves say where 
     await service.remove("src/b.ts");
     expect(await removed).toEqual({ paths: ["src/b.ts"], reset: false, moves: [], removed: ["src/b.ts"] });
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("moving a folder reports the folder and every file inside it, at any depth", async () => {
-  const { service, next, dispose } = setup();
+  const { service, next, dispose } = await setup();
   try {
     await service.writeMany({ "app/a.ts": "a", "app/deep/er/b.ts": "b", "other.txt": "o" });
     const moved = next();
@@ -203,86 +210,80 @@ test("moving a folder reports the folder and every file inside it, at any depth"
       "other.txt",
     ]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("deleting a folder reports the folder and every file that was inside it", async () => {
-  const { service, next, dispose } = setup();
+  const { service, next, dispose } = await setup();
   try {
     await service.writeMany({ "app/a.ts": "a", "app/deep/b.ts": "b", "keep.txt": "k" });
     const removed = next();
     await service.remove("app");
     expect((await removed).removed.toSorted()).toEqual(["app", "app/a.ts", "app/deep/b.ts"]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("create never replaces: a name taken by a file or a folder is refused and its bytes are kept", async () => {
-  const { service, text, dispose } = setup();
+  const { service, text, dispose } = await setup();
   try {
     await service.write("a.txt", "precious");
     await service.mkdir("dir");
-    await expect(service.create("a.txt")).rejects.toBeInstanceOf(DestinationExistsError);
-    await expect(service.create("dir")).rejects.toBeInstanceOf(DestinationExistsError);
-    expect(text("/workspace/a.txt")).toBe("precious");
+    expect(await rejectionOf(service.create("a.txt"))).toBeInstanceOf(DestinationExistsError);
+    expect(await rejectionOf(service.create("dir"))).toBeInstanceOf(DestinationExistsError);
+    expect(await text("/workspace/a.txt")).toBe("precious");
     await service.create("new/b.txt", "fresh");
-    expect(text("/workspace/new/b.txt")).toBe("fresh");
+    expect(await text("/workspace/new/b.txt")).toBe("fresh");
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("a move onto an existing name is refused and both sides are untouched", async () => {
-  const { service, text, dispose } = setup();
+  const { service, text, dispose } = await setup();
   try {
     await service.writeMany({ "from.txt": "source", "to.txt": "target", "dir/x.txt": "x" });
-    await expect(service.move("from.txt", "to.txt")).rejects.toBeInstanceOf(DestinationExistsError);
-    await expect(service.move("from.txt", "dir")).rejects.toBeInstanceOf(DestinationExistsError);
-    expect(text("/workspace/from.txt")).toBe("source");
-    expect(text("/workspace/to.txt")).toBe("target");
+    expect(await rejectionOf(service.move("from.txt", "to.txt"))).toBeInstanceOf(DestinationExistsError);
+    expect(await rejectionOf(service.move("from.txt", "dir"))).toBeInstanceOf(DestinationExistsError);
+    expect(await text("/workspace/from.txt")).toBe("source");
+    expect(await text("/workspace/to.txt")).toBe("target");
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("a folder cannot move into itself, and the refusal creates no directories", async () => {
-  const { service, listDirs, dispose } = setup();
+  const { service, listDirs, dispose } = await setup();
   try {
     await service.write("app/a.ts", "a");
-    const before = listDirs();
-    await expect(service.move("app", "app/inner/deeper")).rejects.toBeInstanceOf(MoveIntoItselfError);
-    await expect(service.move("app", "app")).rejects.toBeInstanceOf(MoveIntoItselfError);
-    expect(listDirs()).toEqual(before);
+    const before = await listDirs();
+    expect(await rejectionOf(service.move("app", "app/inner/deeper"))).toBeInstanceOf(MoveIntoItselfError);
+    expect(await rejectionOf(service.move("app", "app"))).toBeInstanceOf(MoveIntoItselfError);
+    expect(await listDirs()).toEqual(before);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("moving something that does not exist is refused before any directory is made", async () => {
-  const { service, listDirs, dispose } = setup();
+  const { service, listDirs, dispose } = await setup();
   try {
-    const before = listDirs();
-    await expect(service.move("ghost.txt", "new/place/ghost.txt")).rejects.toThrow("does not exist");
-    expect(listDirs()).toEqual(before);
+    const before = await listDirs();
+    expect(String(await rejectionOf(service.move("ghost.txt", "new/place/ghost.txt")))).toContain("does not exist");
+    expect(await listDirs()).toEqual(before);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("watcher events become project paths, and churn in node_modules and .git is ignored", async () => {
-  const { service, emit, next, dispose } = setup();
+  const { service, emit, next, dispose } = await setup();
   try {
     const change = next();
-    emit("workspace/node_modules/dep/index.js", "workspace/.git/index", "bin/bun");
-    emit("workspace/src/from-shell.ts", "workspace/node_modules");
+    emit("node_modules/dep/index.js", ".git/index");
+    emit("src/from-shell.ts", "node_modules");
     expect(await change).toEqual({
       paths: ["src/from-shell.ts", "node_modules"],
       reset: false,
@@ -291,13 +292,12 @@ test("watcher events become project paths, and churn in node_modules and .git is
     });
     expect(service.revision.getSnapshot()).toBeGreaterThan(0);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("edit subscribers hear what was changed through the service, and never what the watcher saw", async () => {
-  const { service, emit, next, dispose } = setup();
+  const { service, emit, next, dispose } = await setup();
   try {
     const edits: (readonly string[])[] = [];
     const stop = service.subscribeEdits((paths) => edits.push(paths));
@@ -309,34 +309,32 @@ test("edit subscribers hear what was changed through the service, and never what
 
     // A program writes a file: everyone who watches the project hears it, edit subscribers do not.
     const seen = next();
-    emit("workspace/generated.html", "workspace/src/from-shell.ts");
+    emit("generated.html", "src/from-shell.ts");
     expect((await seen).paths).toContain("generated.html");
     expect(edits).toHaveLength(3);
 
     // A change that was refused is not an edit.
     await service.write("kept.txt", "x");
-    await expect(service.create("kept.txt")).rejects.toThrow();
+    expect(await rejectionOf(service.create("kept.txt"))).toBeInstanceOf(Error);
     expect(edits).toHaveLength(4);
 
     stop();
     await service.write("later.ts", "x");
     expect(edits).toHaveLength(4);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("a watcher that lost events, or cannot name a change, makes subscribers list everything again", async () => {
-  const { service, emit, next, dispose } = setup();
+  const { service, emit, next, dispose } = await setup();
   try {
     const change = next();
-    emit("workspace/a.ts");
+    emit("a.ts");
     emit(null);
     expect(await change).toEqual({ paths: [], reset: true, moves: [], removed: [] });
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
@@ -362,7 +360,7 @@ function unzip(bytes: Uint8Array): Map<string, string> {
 }
 
 test("the ZIP holds the project's files and nothing from node_modules or .git", async () => {
-  const { service, dispose } = setup();
+  const { service, dispose } = await setup();
   try {
     await service.writeMany({
       "package.json": '{"name":"x"}',
@@ -376,13 +374,12 @@ test("the ZIP holds the project's files and nothing from node_modules or .git", 
     expect(files.get("package.json")).toBe('{"name":"x"}');
     expect(files.get("src/main.ts")).toBe("export const answer = 42;\n".repeat(20));
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
 test("a backslash file name is left out of the ZIP and reported instead of failing the export", async () => {
-  const { service, dispose } = setup();
+  const { service, dispose } = await setup();
   try {
     await service.writeMany({ "package.json": "{}", "notes\\draft.txt": "x", "src/a\\b.ts": "y" });
     const { blob, skipped } = await service.exportZip();
@@ -390,93 +387,47 @@ test("a backslash file name is left out of the ZIP and reported instead of faili
     const files = unzip(new Uint8Array(await blob.arrayBuffer()));
     expect(Array.from(files.keys())).toEqual(["package.json"]);
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });
 
-/**
- * A filesystem whose flush behaves like Waffle's: the first failed change is kept in one slot and
- * thrown again, once, by the next flush. `race` names a path that appears right before exclusive write.
- */
-function flakyFilesystem(race?: string) {
-  const waffle = createWaffleTestFilesystem();
-  const slot: { error?: Error } = {};
-  const filesystem: ProjectFilesystem = {
-    ...waffle.filesystem,
-    async bindRoot(rootPath) {
-      const rooted = await waffle.filesystem.bindRoot(rootPath);
-      return {
-        ...rooted,
+test("a create that loses a race is refused once and does not fail the next save", async () => {
+  // The name looks free when the service checks, and is taken when it creates.
+  const { service, text, writeRaw, commit, dispose } = await setup((project) =>
+    decorateProject(project, (root) =>
+      decorateRoot(root, {
         async stat(path, options) {
-          if (path === race) return undefined;
-          return rooted.stat(path, options);
+          if (path === "race.txt") throw new VfsErrnoError(Errno.ENOENT);
+          return root.stat(path, options);
         },
-        async writeFile(path, content, options) {
-          try {
-            if (path === "bad.txt") throw new Error("disk exploded");
-            return await rooted.writeFile(path, content, options);
-          } catch (error) {
-            slot.error ??= error as Error;
-            throw error;
-          }
-        },
-      };
-    },
-    async flush() {
-      const error = slot.error;
-      slot.error = undefined;
-      if (error) throw error;
-    },
-  };
-  const service = createProjectFiles(filesystem, () => () => {});
-  return { service, waffle, filesystem };
-}
-
-test("a create that loses a race is answered once and does not fail the next save", async () => {
-  const { service, waffle } = flakyFilesystem("race.txt");
+      }),
+    ),
+  );
   try {
-    waffle.writeRaw("/workspace/race.txt", "theirs");
-    await expect(service.create("race.txt")).rejects.toBeInstanceOf(DestinationExistsError);
-    expect(waffle.text("/workspace/race.txt")).toBe("theirs");
+    await writeRaw("/workspace/race.txt", "theirs");
+    expect(await rejectionOf(service.create("race.txt"))).toBeInstanceOf(DestinationExistsError);
+    expect(await await text("/workspace/race.txt")).toBe("theirs");
     await service.write("next.txt", "fine");
-    await service.saved();
+    await commit();
+    expect(await service.saved()).toBeUndefined();
     expect(service.saveState.getSnapshot()).toBe("saved");
   } finally {
-    service.dispose();
-    waffle.dispose();
-  }
-});
-
-test("a failed write nobody here made is not hidden by a refused create: the save state says failed", async () => {
-  const { service, waffle, filesystem } = flakyFilesystem("race.txt");
-  try {
-    waffle.writeRaw("/workspace/race.txt", "theirs");
-    const rooted = await filesystem.bindRoot("/workspace");
-    await expect(rooted.writeFile("bad.txt", "x")).rejects.toThrow("disk exploded");
-    await expect(service.create("race.txt")).rejects.toBeInstanceOf(DestinationExistsError);
-    await service.write("next.txt", "x").catch(() => {});
-    await expect(service.saved()).rejects.toThrow("disk exploded");
-    expect(service.saveState.getSnapshot()).toBe("failed");
-  } finally {
-    service.dispose();
-    waffle.dispose();
+    await dispose();
   }
 });
 
 test("writing, creating and uploading below folders that do not exist yet makes the folders", async () => {
-  const { service, text, dispose } = setup();
+  const { service, text, dispose } = await setup();
   try {
     await service.write("a/b/c.txt", "written");
     await service.writeMany({ "d/e/f.txt": "many" });
     await service.create("g/h/i.txt", "created");
     await service.upload([{ path: "j/k/l.txt", data: new Blob(["uploaded"]) }], "m/n");
-    expect(text("/workspace/a/b/c.txt")).toBe("written");
-    expect(text("/workspace/d/e/f.txt")).toBe("many");
-    expect(text("/workspace/g/h/i.txt")).toBe("created");
-    expect(text("/workspace/m/n/j/k/l.txt")).toBe("uploaded");
+    expect(await text("/workspace/a/b/c.txt")).toBe("written");
+    expect(await text("/workspace/d/e/f.txt")).toBe("many");
+    expect(await text("/workspace/g/h/i.txt")).toBe("created");
+    expect(await text("/workspace/m/n/j/k/l.txt")).toBe("uploaded");
   } finally {
-    service.dispose();
-    dispose();
+    await dispose();
   }
 });

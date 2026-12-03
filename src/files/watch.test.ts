@@ -1,143 +1,152 @@
 import { expect, test } from "bun:test";
-import type { WatchBatch } from "@waffle-os/runtime/adapter/host";
-import { runWatchLoop, type WatchSession } from "./watch";
+import type { RootedFilesystem, WatchBatch, WatchChange } from "@waffle-os/runtime";
+import { createTestProject } from "./test-project";
+import { watchRoot, type WatchUpdate } from "./watch";
 
-type Step = WatchBatch | Error;
+const encoder = new TextEncoder();
 
-const events = (...names: (string | null)[]): WatchBatch => ({
-  kind: "events",
-  events: names.map((name, index) => ({ type: "change", id: BigInt(index), name })),
-});
-const closed: WatchBatch = { kind: "closed", events: [] };
-const overflow: WatchBatch = { kind: "overflow", events: [] };
-
-/** A session that plays `steps`, then stops the loop. Reading past an overflow is recorded. */
-function session(steps: Step[], log: string[], stop: () => void): WatchSession {
-  let overflowed = false;
+function change(kind: WatchChange["kind"], path: string, from?: string): WatchChange {
   return {
-    async next() {
-      if (overflowed) log.push("read after overflow");
-      const step = steps.shift();
-      if (step === undefined) {
-        stop();
-        return closed;
-      }
-      if (step instanceof Error) throw step;
-      overflowed = step.kind === "overflow";
-      return step;
-    },
-    close: () => void log.push("close"),
+    kind,
+    entryKind: "file",
+    path: encoder.encode(path),
+    ...(from === undefined ? {} : { from: encoder.encode(from) }),
+  } as WatchChange;
+}
+
+const changes = (mutation: bigint, ...list: WatchChange[]): WatchBatch => ({
+  kind: "changes",
+  mutation,
+  changes: list,
+});
+const gap = (reason: "overflow" | "reopened" | "replaced"): WatchBatch => ({ kind: "gap", reason });
+const durable = (throughMutation: bigint): WatchBatch =>
+  ({ kind: "durable", receipt: { kind: "durable", volume: "v", commit: 1n, throughMutation } }) as WatchBatch;
+
+function describe(update: WatchUpdate): string {
+  if (update === "resync") return "resync";
+  return `events ${update.map((event) => `${event.type}:${event.name}`).join(",")}`;
+}
+
+/**
+ * Roots whose watch plays one script each, in order of acquisition. A script ends by waiting for
+ * the watch to be stopped, like a live watch with nothing more to say.
+ */
+function scriptedRoots(scripts: WatchBatch[][], log: string[]) {
+  let acquired = 0;
+  return async (): Promise<RootedFilesystem> => {
+    const script = scripts[acquired] ?? [];
+    acquired += 1;
+    log.push(`acquire ${acquired}`);
+    return {
+      watch({ signal }: { signal: AbortSignal }) {
+        return (async function* () {
+          yield* script;
+          await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        })();
+      },
+    } as unknown as RootedFilesystem;
   };
 }
 
-/** Runs the loop over `sessions`, in order; an Error entry is an open that fails. */
-async function run(
-  sessions: (Step[] | Error)[],
-  options: {
-    delays?: number[];
-    backoffMs?: readonly number[];
-    resyncOnFirstOpen?: boolean;
-    recordState?: boolean;
-  } = {},
-): Promise<string[]> {
-  const lifetime = new AbortController();
+async function run(scripts: WatchBatch[][], options: { resyncOnFirstOpen?: boolean } = {}) {
   const log: string[] = [];
-  const queue = Array.from(sessions);
-  await runWatchLoop({
-    signal: lifetime.signal,
-    backoffMs: options.backoffMs ?? [0],
-    resyncOnFirstOpen: options.resyncOnFirstOpen,
-    onStateChange: options.recordState
-      ? (watching) => log.push(watching ? "watching:true" : "watching:false")
-      : undefined,
-    async sleep(ms) {
-      options.delays?.push(ms);
-    },
-    onUpdate: (update) =>
-      log.push(
-        update === "resync" ? "resync" : `names ${update.map((event) => event.name ?? "null").join(",")}`,
-      ),
-    async open() {
-      log.push("open");
-      const next = queue.shift();
-      if (next === undefined) {
-        lifetime.abort();
-        throw new Error("no more sessions");
-      }
-      if (next instanceof Error) throw next;
-      return session(next, log, () => queue.length === 0 && lifetime.abort());
-    },
+  const done = Promise.withResolvers<void>();
+  const stop = watchRoot({
+    ...options,
+    acquire: scriptedRoots(scripts, log),
+    onStateChange: (watching) => log.push(`watching:${watching}`),
+    onMutation: (mutation) => log.push(`mutation ${mutation}`),
+    onDurable: (through) => log.push(`durable ${through}`),
+    onUpdate: (update) => log.push(describe(update)),
   });
+  // Every scripted batch is delivered on its own turn; a few turns let the last one land.
+  setTimeout(done.resolve, 20);
+  await done.promise;
+  stop();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   return log;
 }
 
-test("event names are passed on as they come", async () => {
-  const log = await run([[events("workspace/src/a.ts", "bin/bun")]]);
-  expect(log).toContain("names workspace/src/a.ts,bin/bun");
-});
-
-test("an overflowed watch is never read again: it is closed, a new one opens, then the listener resyncs", async () => {
-  const log = await run([[overflow, events("lost.ts")], [events("workspace/b.ts")]]);
-  expect(log.slice(0, 4)).toEqual(["open", "close", "open", "resync"]);
-  expect(log).not.toContain("read after overflow");
-  expect(log).not.toContain("names lost.ts");
-  expect(log).toContain("names workspace/b.ts");
-});
-
-test("the first open resyncs only when asked to", async () => {
-  expect(await run([[events("workspace/a.ts")]])).not.toContain("resync");
-  const log = await run([[events("workspace/a.ts")]], { resyncOnFirstOpen: true });
-  expect(log.slice(0, 2)).toEqual(["open", "resync"]);
-});
-
-test("a failing watch is reopened, and so is one that closes by itself", async () => {
-  const log = await run([[new Error("revoked")], [closed], [events("workspace/c.ts")]]);
-  expect(log.filter((entry) => entry === "open")).toHaveLength(3);
-  expect(log.filter((entry) => entry === "resync")).toHaveLength(2);
-  expect(log).toContain("names workspace/c.ts");
-});
-
-test("a failed open is retried until it works, and only the success resyncs", async () => {
-  const log = await run([new Error("not ready"), new Error("still not"), [events("workspace/d.ts")]]);
-  expect(log.filter((entry) => entry === "open")).toHaveLength(3);
-  expect(log.filter((entry) => entry === "resync")).toHaveLength(1);
-});
-
-test("stopping ends the loop and closes the session", async () => {
-  const log = await run([[events("workspace/e.ts")]]);
-  expect(log.at(-1)).toBe("close");
-});
-
-test("a watch that keeps overflowing backs off further each time, and a healthy one starts it over", async () => {
-  const delays: number[] = [];
-  await run([[overflow], [overflow], [overflow], [events("workspace/a.ts"), closed], [overflow]], {
-    delays,
-    backoffMs: [10, 20, 40],
-  });
-  expect(delays.slice(0, 5)).toEqual([10, 20, 40, 10, 20]);
-});
-
-test("onStateChange reports true right after open and false immediately on overflow, close, or error", async () => {
-  const log = await run([[overflow], [new Error("revoked")], [events("workspace/a.ts")]], {
-    resyncOnFirstOpen: true,
-    recordState: true,
-  });
-  expect(log).toEqual([
-    "open",
-    "watching:true",
-    "resync",
-    "watching:false",
-    "close",
-    "open",
-    "watching:true",
-    "resync",
-    "watching:false",
-    "close",
-    "open",
-    "watching:true",
-    "resync",
-    "names workspace/a.ts",
-    "watching:false",
-    "close",
+test("changes arrive as events relative to the root, with their mutation first; a rename reports both names", async () => {
+  const log = await run([
+    [changes(4n, change("modify", "src/a.ts"), change("create", "b.ts"), change("rename", "c.ts", "old.ts"))],
   ]);
+  expect(log).toEqual([
+    "acquire 1",
+    "watching:true",
+    "mutation 4",
+    "events change:src/a.ts,rename:b.ts,rename:c.ts,rename:old.ts",
+    "watching:false",
+  ]);
+});
+
+test("a durable batch is a commit notice, not a change", async () => {
+  const log = await run([[changes(2n, change("modify", "a.ts")), durable(2n)]]);
+  expect(log).toContain("durable 2");
+  expect(log.filter((entry) => entry.startsWith("events"))).toHaveLength(1);
+});
+
+test("an overflow resyncs on the same watch, which goes on", async () => {
+  const log = await run([[gap("overflow"), changes(9n, change("modify", "after.ts"))]]);
+  expect(log).toEqual([
+    "acquire 1",
+    "watching:true",
+    "resync",
+    "mutation 9",
+    "events change:after.ts",
+    "watching:false",
+  ]);
+});
+
+test("a terminal gap acquires the root again, registers the watch on it, and only then resyncs", async () => {
+  for (const reason of ["reopened", "replaced"] as const) {
+    // The script's changes after the gap belong to a dead watch and are never read.
+    // oxlint-disable-next-line no-await-in-loop
+    const log = await run([[gap(reason), changes(1n, change("modify", "lost.ts"))], [changes(2n, change("modify", "new.ts"))]]);
+    expect(log).toEqual([
+      "acquire 1",
+      "watching:true",
+      "watching:false",
+      "acquire 2",
+      "watching:true",
+      "resync",
+      "mutation 2",
+      "events change:new.ts",
+      "watching:false",
+    ]);
+  }
+});
+
+test("the first registration resyncs only when asked to", async () => {
+  expect(await run([[]])).not.toContain("resync");
+  const log = await run([[]], { resyncOnFirstOpen: true });
+  expect(log).toEqual(["acquire 1", "watching:true", "resync", "watching:false"]);
+});
+
+test("a real watch reports changes made through another binding of the project", async () => {
+  const project = await createTestProject();
+  const updates: string[] = [];
+  const binding = project.bindProject();
+  const stop = watchRoot({ acquire: () => binding.current(), onUpdate: (update) => updates.push(describe(update)) });
+  const seen = (name: string) => updates.some((update) => update.includes(name));
+  try {
+    // The watch registers asynchronously: write probes until one is reported, so the watch is live.
+    const deadline = Date.now() + 10_000;
+    for (let probe = 0; !seen("probe-") && Date.now() < deadline; probe += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await project.writeRaw(`/workspace/probe-${probe}.txt`, "probe");
+      // oxlint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await project.writeRaw("/workspace/src/from-shell.ts", "shell");
+    while (!seen("src/from-shell.ts") && Date.now() < deadline) {
+      // oxlint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(seen("src/from-shell.ts")).toBe(true);
+  } finally {
+    stop();
+    await project.dispose();
+  }
 });
