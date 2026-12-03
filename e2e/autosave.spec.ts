@@ -127,7 +127,7 @@ test("quick open runs Save all, and a matching command shows above the files", a
   await expect(page.getByTestId("editor-dirty")).toBeVisible();
 
   await page.getByRole("button", { name: "Search files and commands" }).click();
-  await expect(page.getByTestId("wb-command-palette")).toBeVisible();
+  await expect(page.getByTestId("wb-command-palette-input")).toBeFocused();
   await page.keyboard.insertText("save");
   await expect(page.locator('[data-testid^="wb-palette-item-command:"]')).toHaveCount(2);
   await expect(page.locator('[data-testid^="wb-palette-item-"]').first()).toHaveAttribute(
