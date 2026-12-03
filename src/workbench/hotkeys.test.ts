@@ -182,3 +182,23 @@ describe("createSprocktHotkeys", () => {
     hotkeys.dispose();
   });
 });
+
+describe("menu hints", () => {
+  test("show each command's first keymap chord for the platform, and none for unbound commands", () => {
+    const expected = {
+      linux: { toggle: "Ctrl+J", palette: "Ctrl+Shift+P", copy: "Ctrl+Shift+C" },
+      mac: { toggle: "⌘ J", palette: "⇧ ⌘ P", copy: "⌘ C" },
+    } as const;
+    for (const platform of ["linux", "mac"] as const) {
+      const hotkeys = createSprocktHotkeys(platform, createFakeDocument());
+      const hint = (command: string) => hotkeys.adapter.formatHint(command);
+      expect({
+        toggle: hint(SPROCKT_HOTKEY.toggleTerminal),
+        palette: hint(SPROCKT_HOTKEY.commandPalette),
+        copy: hint("terminal.copy"),
+      }).toEqual(expected[platform]);
+      expect(hint("terminal.paste")).toBeUndefined();
+      hotkeys.dispose();
+    }
+  });
+});
