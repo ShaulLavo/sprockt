@@ -45,9 +45,6 @@ export const DEFAULT_LAYOUT: PaneLayout = {
 
 export const GLOBAL_LAYOUT_KEY = "sprockt:layout:v1";
 
-/** Legacy per-workspace key, kept only for one-way migration into GLOBAL_LAYOUT_KEY. */
-export const layoutStorageKey = (workspaceId: string) => `sprockt:layout:${workspaceId}`;
-
 export function isPhonePane(value: string): value is PhonePane {
   return value === "files" || value === "code" || value === "preview" || value === "terminal";
 }
@@ -124,7 +121,6 @@ function parseTerminalState(value: Record<string, unknown>): TerminalState {
   ) {
     return value.terminalState;
   }
-  if (value.terminalOpen === false) return "hidden";
   return DEFAULT_LAYOUT.terminalState;
 }
 

@@ -4,7 +4,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previewOriginId } from "bun-wasm/preview-origins";
 import { createServer, preview } from "vite";
-import { parseLocalPreviewAuthority } from "./vite-plugin";
+import { parseLocalPreviewAuthority, previewScripts } from "./vite-plugin";
+
+type Emit = (file: { fileName: string; source: string }) => void;
+
+/** Runs the plugin's build hooks the way `vite build` does and returns what it published. */
+async function publishedFiles(env: Record<string, unknown>): Promise<Map<string, string>> {
+  const plugin = previewScripts();
+  const configResolved = plugin.configResolved as unknown as (config: unknown) => void;
+  const generateBundle = plugin.generateBundle as unknown as (this: { emitFile: Emit }) => Promise<void>;
+  configResolved({ root: process.cwd(), env });
+  const files = new Map<string, string>();
+  await generateBundle.call({ emitFile: (file) => void files.set(file.fileName, file.source) });
+  return files;
+}
+
+test("a build without a preview domain publishes no preview files", async () => {
+  expect([...(await publishedFiles({ DEV: false })).keys()]).toEqual([]);
+});
+
+test("an isolated build publishes only the frame page and its script", async () => {
+  const files = await publishedFiles({ DEV: false, VITE_SPROCKT_PREVIEW_DOMAIN: "sprockt.dev" });
+  expect([...files.keys()].toSorted()).toEqual(["preview-frame.html", "preview-frame.js"]);
+  expect(files.get("preview-frame.html")).toContain('data-preview-domain="sprockt.dev"');
+  expect(files.get("preview-frame.js")?.length).toBeGreaterThan(0);
+});
 
 test("parseLocalPreviewAuthority omits canonical HTTP port 80 and preserves explicit ports", () => {
   expect(parseLocalPreviewAuthority("sub.localhost", 80)).toEqual({
@@ -84,7 +108,7 @@ test("real Vite dev server excludes *.localhost from IDE CORS and isolates previ
     expect(relay.status).toBe(200);
     expect(relay.headers.get("content-security-policy")).toContain(`http://localhost:${port}`);
 
-    // Dev server serves /preview-frame wrapper and /preview-sw.js inert retirement worker.
+    // Dev server serves the /preview-frame wrapper page.
     const framePage = await fetch(`http://127.0.0.1:${port}/preview-frame`, {
       headers: { host: `localhost:${port}` },
     });

@@ -162,7 +162,7 @@ function makeWorkspace(initial: Record<string, string>) {
 describe("tab and path helpers", () => {
   test("pure tab list and detached path operations", () => {
     expect(isDetached("\0displaced:1/a.ts")).toBe(true);
-    expect(isDetached("\0unsaved:2/src/a.ts")).toBe(true);
+    expect(isDetached("\0displaced:2/src/a.ts")).toBe(true);
     expect(isDetached("src/a.ts")).toBe(false);
     expect(originalPath("\0displaced:1/src/a.ts")).toBe("src/a.ts");
     expect(originalPath("src/a.ts")).toBe("src/a.ts");

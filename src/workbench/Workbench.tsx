@@ -68,12 +68,12 @@ interface FrameState {
   setPreviewTerminalState(state: TerminalState | undefined): void;
 }
 
-function createFrame(workspaceId: string): FrameState {
+function createFrame(): FrameState {
   applyStoredTheme();
   const stage = createSubscribable<BootStage>("storage");
   const rootElement = createSubscribable<HTMLElement | null>(null);
   const previewTerminalState = createSubscribable<TerminalState | undefined>(undefined);
-  const layout = createLayoutStore(workspaceId);
+  const layout = createLayoutStore();
   return {
     layout,
     stage,
@@ -560,7 +560,7 @@ function WorkbenchBody(props: { id: string; frame: FrameState }) {
 export function Workbench(props: { id: string }) {
   const [frame, setFrame] = useState<FrameState>();
   useEffect(() => {
-    const next = createFrame(props.id);
+    const next = createFrame();
     setFrame(next);
     return () => setFrame(undefined);
   }, [props.id]);

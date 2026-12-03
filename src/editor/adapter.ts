@@ -125,7 +125,7 @@ export interface SprocktEditor {
   dispose(): void;
 }
 
-/** True for displaced drafts whose key starts with NUL (`\0displaced:...` or legacy `\0unsaved:...`). */
+/** True for displaced drafts, whose key starts with NUL (`\0displaced:...`). */
 export const isDetached = (key: string): boolean => key.startsWith("\0");
 
 /** The project path a detached draft came from, or the key itself for an ordinary path. */
