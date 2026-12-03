@@ -15,24 +15,37 @@
 //
 // No `times: 1`: in Playwright 1.64.1 an expiring route that falls back to another handler makes
 // that handler's `route.continue()` reject. The exact-URL matcher and the removal bound it instead.
+// The matcher is a RegExp, not a predicate: Playwright cannot serialize a predicate, so it would
+// intercept every request while the route exists, and a late subresource response racing the
+// removal fails inside Playwright (Waffle PR 572).
 import type { BrowserContext, Page, Route } from "@playwright/test";
 
 type Goto = Page["goto"];
 
-const resume = (route: Route) => route.fallback();
+function exactURL(target: string, baseURL: string): RegExp {
+  const url = new URL(target, baseURL);
+  url.hash = "";
+  return new RegExp(`^${url.href.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}$`);
+}
 
 function admitDocumentRequests(page: Page, baseURL: string): void {
   const goto: Goto = page.goto.bind(page);
   page.goto = async (target, options) => {
-    const url = new URL(target, baseURL);
-    if (!/^https?:$/.test(url.protocol)) return goto(target, options);
-    url.hash = "";
-    const matches = (candidate: URL) => candidate.href === url.href;
+    if (!/^https?:$/.test(new URL(target, baseURL).protocol)) return goto(target, options);
+    const matches = exactURL(target, baseURL);
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- one handler per call, so unroute removes only this call's route
+    const resume = (route: Route) => route.fallback();
     await page.route(matches, resume);
+    let failed = false;
     try {
       return await goto(target, options);
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
-      await page.unroute(matches, resume).catch(() => {});
+      const cleanup = page.unroute(matches, resume);
+      if (failed) await cleanup.catch(() => {});
+      else await cleanup;
     }
   };
 }
