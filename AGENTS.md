@@ -2,6 +2,25 @@
 
 Read `ARCHITECTURE.md` first: module map, seams, deploy, testing and known gaps.
 
+## Fix platform gaps in the package that owns them
+
+When a bug or missing feature belongs to one of our packages, fix it in that package with a
+conformance test that fails without the fix, then bump Sprockt's pin and delete any local copy.
+Don't work around it in Sprockt. Sprockt owns product policy and the integration between packages.
+
+| Gap in                                                                            | Owning repo                |
+| --------------------------------------------------------------------------------- | -------------------------- |
+| Files, paths, locks, watch, storage, processes, PTY, sockets, preview routing     | `ShaulLavo/waffle`         |
+| Bun runtime, package installs, Bun's listener adapter, the isolated preview relay | `ShaulLavo/bun-wasm`       |
+| Shell behavior                                                                    | `ShaulLavo/bash-web`       |
+| Terminal rendering, VT state, scrollback                                          | `ShaulLavo/ghostty-webgpu` |
+| Editor core, highlighting, find, LSP client, bundled language grammars            | `ShaulLavo/singapore`      |
+| Tree-sitter parser runtime                                                        | `ShaulLavo/tree-sitter-x`  |
+| Markdown grammar                                                                  | `ShaulLavo/tree-sitter-md` |
+| Workbench layout, panels, explorer tree                                           | `ShaulLavo/workbench`      |
+| Keyboard shortcuts                                                                | `ShaulLavo/hotkeys`        |
+| TypeScript language server                                                        | `ShaulLavo/tsrs`           |
+
 ## Hard invariant: previews and cookies
 
 Public previews are served on `<id>-<port>-pv.sprockt.dev`, under the same registrable domain

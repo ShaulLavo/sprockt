@@ -46,6 +46,9 @@ jobs:
       options: --user 1001 --ipc=host
     env:
       SPROCKT_GUEST_CACHE: ${{ github.workspace }}/.guest-cache
+      # The preview server's connection and request log (e2e/server-log.ts), kept with the
+      # traces when the job fails.
+      SPROCKT_E2E_SERVER_LOG: ${{ github.workspace }}/e2e-diagnostics/server-log.txt
     steps:
       - uses: actions/checkout@v5
       # setup-bun needs unzip, which the image lacks; its Node installs Bun instead.
@@ -63,10 +66,29 @@ jobs:
           path: .guest-cache
           key: guests-${{ hashFiles('guests.lock.json') }}
       - run: bun install --frozen-lockfile
-      - run: bun run test:e2e
+      # A separate process writes the kernel's TCP table for the preview port (4173 is 0x104D)
+      # whenever it changes, so it keeps reporting while the server stalls. TIME_WAIT is left out.
+      # It is best-effort: nothing it does can stop or change the test command's result.
+      - name: bun run test:e2e
+        run: |
+          (
+            mkdir -p e2e-diagnostics
+            previous=
+            while :; do
+              current=$(awk '($2 ~ /:104D$/ || $3 ~ /:104D$/) && $4 != "06" { print $2, $3, $4, $5 }' /proc/net/tcp /proc/net/tcp6)
+              [ "$current" = "$previous" ] || printf '@ %s\n%s\n' "$(date -u +%FT%T.%3NZ)" "$current" >> e2e-diagnostics/tcp.txt
+              previous=$current
+              sleep 1
+            done
+          ) > /dev/null 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || :' EXIT
+          bun run test:e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-traces
-          path: test-results
+          path: |
+            test-results
+            e2e-diagnostics
           retention-days: 7
