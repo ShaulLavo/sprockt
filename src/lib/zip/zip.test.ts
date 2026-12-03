@@ -63,6 +63,34 @@ function independentUnzip(zip: Uint8Array): Map<string, string> {
   return files;
 }
 
+/** Replaces fflate's worker launch: call `id` gets `launch(id, callback)`; terminations are recorded. */
+async function withFakeWorkers(
+  launch: (id: number, callback: fflate.FlateCallback) => void,
+  run: (terminated: number[]) => Promise<void>,
+): Promise<void> {
+  const terminated: number[] = [];
+  let calls = 0;
+  const deflate = spyOn(fflate, "deflate").mockImplementation(((
+    _data: Uint8Array,
+    _options: fflate.AsyncDeflateOptions,
+    callback: fflate.FlateCallback,
+  ): fflate.AsyncTerminable => {
+    const id = calls++;
+    launch(id, callback);
+    return () => {
+      terminated.push(id);
+    };
+  }) as typeof fflate.deflate);
+  try {
+    await run(terminated);
+  } finally {
+    deflate.mockRestore();
+  }
+}
+
+const largeFiles = (count: number) =>
+  Array.from({ length: count }, (_, index) => file(`big/${index}.bin`, new Uint8Array(200_000)));
+
 describe("createZipBlob", () => {
   const entries = [
     file("README.md", "# Hello\n".repeat(50)),
@@ -139,6 +167,39 @@ describe("createZipBlob", () => {
       deflate.mockRestore();
     }
   });
+
+  test("a worker that fails to start stops the ones already running and rejects", async () => {
+    await withFakeWorkers(
+      (id) => {
+        if (id === 1) throw new Error("no worker for you");
+      },
+      async (terminated) => {
+        await expect(createZipBlob(largeFiles(2))).rejects.toThrow("no worker for you");
+        expect(terminated).toEqual([0]);
+      },
+    );
+  });
+
+  test("a replacement worker that fails to start stops the rest and rejects", async () => {
+    let refilling = false;
+    const started: number[] = [];
+    await withFakeWorkers(
+      (id, callback) => {
+        if (refilling) throw new Error("no replacement worker");
+        started.push(id);
+        if (id !== 0) return;
+        queueMicrotask(() => {
+          refilling = true;
+          callback(null, new Uint8Array(1));
+        });
+      },
+      async (terminated) => {
+        // More files than workers, so the first one to finish starts a replacement.
+        await expect(createZipBlob(largeFiles(9))).rejects.toThrow("no replacement worker");
+        expect(terminated.toSorted((a, b) => a - b)).toEqual(started.slice(1));
+      },
+    );
+  }, 10_000); // Hang cap only: before the fix the export never settled.
 
   test("an empty ZIP is valid", async () => {
     const zip = await zipBytes([]);

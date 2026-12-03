@@ -205,6 +205,9 @@ describe("detectProject", () => {
   });
 });
 
+const startPkg = (name: string) => JSON.stringify({ name, scripts: { start: "node server.js" } });
+const devPkg = (name: string) => JSON.stringify({ name, scripts: { dev: "vite" } });
+
 async function memoryFs(files: Record<string, string>): Promise<MemoryFs> {
   const fs = new MemoryFs();
   await writeFiles(
@@ -623,6 +626,58 @@ describe("detectProjectInFs", () => {
     expect(dirs(fromFs)).toEqual(dirs(fromPaths));
     expect(fromFs.defaultTargetId).toBe(fromPaths.defaultTargetId);
     expect(fromPaths.defaultTargetId).not.toContain("{");
+  });
+
+  test("path and filesystem detection agree on every tricky workspace pattern", async () => {
+    const tree: Record<string, string> = {
+      "apps/web/package.json": startPkg("web"),
+      "apps/admin/package.json": startPkg("admin"),
+      "apps/a/package.json": startPkg("a"),
+      "apps/wx/package.json": startPkg("wx"),
+      "apps/{web,web}/package.json": devPkg("dup-literal"),
+      "apps/{web,admin}/package.json": devPkg("pair-literal"),
+      "apps/[a]/package.json": devPkg("class-literal"),
+      "apps/{w{eb,x},admin}/package.json": devPkg("nested-literal"),
+      "packages/x/y/app/package.json": startPkg("deep"),
+      "packages/{x/**,z}/package.json": devPkg("globstar-literal"),
+    };
+    const patternSets = [
+      ["apps/{web,web}"],
+      ["apps/{web,admin}"],
+      ["apps/[a]", "!apps/a"],
+      ["apps/{w{eb,x},admin}"],
+      ["packages/{x/**,z}/app"],
+      ["apps/*", "!apps/{web,web}"],
+      ["apps/\\{web,web\\}"],
+      ["apps/{web,web}", "apps/\\{web,admin\\}", "!apps/web"],
+    ];
+    const picks = await Promise.all(
+      patternSets.map(async (workspaces) => {
+        const files: Record<string, string> = {
+          ...tree,
+          "package.json": JSON.stringify({ name: "mono", workspaces }),
+        };
+        const fromPaths = detectProjectTargets({ paths: Object.keys(files), read: (path) => files[path] });
+        const fromFs = await detectProjectTargetsInFs(await memoryFs(files));
+        const summary = (result: typeof fromPaths) => ({
+          dirs: Array.from(new Set(result.targets.map((t) => t.dir))),
+          defaultTargetId: result.defaultTargetId,
+        });
+        return { workspaces, paths: summary(fromPaths), fs: summary(fromFs) };
+      }),
+    );
+    for (const pick of picks)
+      expect({ workspaces: pick.workspaces, ...pick.fs }).toEqual({
+        workspaces: pick.workspaces,
+        ...pick.paths,
+      });
+    const dirsFor = (index: number) => picks[index]!.paths.dirs;
+    expect(dirsFor(0)).toEqual(["apps/web"]);
+    expect(dirsFor(2)).toEqual([]);
+    expect(dirsFor(3)).toEqual(["apps/admin", "apps/web", "apps/wx"]);
+    expect(dirsFor(4)).toEqual(["packages/x/y/app"]);
+    expect(dirsFor(6)).toEqual(["apps/{web,web}"]);
+    expect(dirsFor(7)).toEqual(["apps/{web,admin}"]);
   });
 
   test("globstars inside a brace group stay linear on deep paths that almost match", async () => {

@@ -66,8 +66,8 @@ function checkEntries(files: readonly FileEntry[]): void {
 }
 
 /**
- * Deflates the large files in a few workers at a time. The first failure stops
- * every worker still running and rejects.
+ * Deflates the large files in a few workers at a time. The first failure, whether a worker
+ * reports it or fails to start, stops every worker still running and rejects.
  */
 function deflateLargeFiles(files: readonly FileEntry[]): Promise<Map<FileEntry, Uint8Array<ArrayBuffer>>> {
   const large = files.filter((file) => file.bytes.byteLength >= WORKER_DEFLATE_BYTES);
@@ -75,26 +75,38 @@ function deflateLargeFiles(files: readonly FileEntry[]): Promise<Map<FileEntry, 
   const running = new Set<AsyncTerminable>();
   let next = 0;
   return new Promise((resolve, reject) => {
-    const fail = (error: FlateError): void => {
+    const fail = (error: unknown): void => {
+      next = large.length;
       for (const terminate of running) terminate();
       running.clear();
-      next = large.length;
       reject(error);
+    };
+    const settle = (
+      task: AsyncTerminable,
+      file: FileEntry,
+      error: FlateError | null,
+      data: Uint8Array<ArrayBuffer>,
+    ): void => {
+      if (!running.delete(task)) return;
+      if (error) {
+        fail(error);
+        return;
+      }
+      deflated.set(file, data);
+      if (running.size === 0 && next >= large.length) resolve(deflated);
+      startNext();
     };
     const startNext = (): void => {
       const file = large[next++];
       if (!file) return;
-      const task = deflate(file.bytes, { level: DEFLATE_LEVEL }, (error, data) => {
-        if (!running.delete(task)) return;
-        if (error) {
-          fail(error);
-          return;
-        }
-        deflated.set(file, data);
-        if (running.size === 0 && next >= large.length) resolve(deflated);
-        startNext();
-      });
-      running.add(task);
+      try {
+        const task: AsyncTerminable = deflate(file.bytes, { level: DEFLATE_LEVEL }, (error, data) =>
+          settle(task, file, error, data),
+        );
+        running.add(task);
+      } catch (error) {
+        fail(error);
+      }
     };
     if (large.length === 0) resolve(deflated);
     for (let i = 0; i < MAX_WORKERS; i++) startNext();
