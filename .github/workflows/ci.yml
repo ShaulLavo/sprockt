@@ -68,10 +68,11 @@ jobs:
       - run: bun install --frozen-lockfile
       # A separate process writes the kernel's TCP table for the preview port (4173 is 0x104D)
       # whenever it changes, so it keeps reporting while the server stalls. TIME_WAIT is left out.
+      # It is best-effort: nothing it does can stop or change the test command's result.
       - name: bun run test:e2e
         run: |
-          mkdir -p e2e-diagnostics
           (
+            mkdir -p e2e-diagnostics
             previous=
             while :; do
               current=$(awk '($2 ~ /:104D$/ || $3 ~ /:104D$/) && $4 != "06" { print $2, $3, $4, $5 }' /proc/net/tcp /proc/net/tcp6)
@@ -80,7 +81,8 @@ jobs:
               sleep 1
             done
           ) > /dev/null 2>&1 &
-          trap "kill $!" EXIT
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || :' EXIT
           bun run test:e2e
       - uses: actions/upload-artifact@v4
         if: failure()

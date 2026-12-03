@@ -67,10 +67,11 @@ function openLog(file: string): ((line: string) => void) | undefined {
 
 /** Logs every timer tick that arrives more than LAG_REPORT_MS late. */
 function watchEventLoop(log: (line: string) => void): void {
-  let last = Date.now();
+  let last = performance.now();
   setInterval(() => {
-    const now = Date.now();
-    if (now - last > LAG_REPORT_MS) log(`lag ${now - last - LAG_TICK_MS}ms`);
+    const now = performance.now();
+    const late = now - last - LAG_TICK_MS;
+    if (late > LAG_REPORT_MS) log(`lag ${Math.round(late)}ms`);
     last = now;
   }, LAG_TICK_MS).unref();
 }
