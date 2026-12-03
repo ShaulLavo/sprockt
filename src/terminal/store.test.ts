@@ -380,6 +380,34 @@ describe("createTerminalStore", () => {
     expect(after.slice(2)).toEqual([{ type: "output", data: encoder.encode("next") }]);
   });
 
+  test("a view attaching when the shell reports ready before boot settles gets the live shell", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.emitOutput("$ ");
+    harness.drivers[0]!.emitState("ready");
+    expect(store.stateOf(id)).toBe("starting");
+
+    const events: TerminalStreamEvent[] = [];
+    const attaching = store.attachView(id, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event),
+    });
+    harness.drivers[0]!.resolveBoot();
+    const attachment = await attaching;
+
+    expect(store.stateOf(id)).toBe("ready");
+    expect(events.map((event) => event.type)).toEqual(["ready", "replay", "replay-complete"]);
+    expect(eventDataText(events[1]!)).toBe("$ ");
+    attachment.write("echo hi");
+    expect(harness.drivers[0]!.inputs).toEqual(["echo hi"]);
+  });
+
   test("holds split UTF-8 across attach, preserves CSI after oversized OSC, and emits null exitCode", async () => {
     const harness = createFakeSessionHarness();
     const store = createTerminalStore({
