@@ -134,7 +134,6 @@ interface SessionEntry {
   closed: boolean;
   failureMessage?: string;
   exitCode?: number;
-  browserSession?: ManagedBrowserSession;
   process?: TerminalProcess;
   viewBinding?: TerminalViewBinding;
   disposal?: Promise<void>;
@@ -383,7 +382,6 @@ export function createTerminalStore(options: TerminalStoreOptions): TerminalStor
           void trackDisposal(entry);
           return undefined;
         }
-        entry.browserSession = browserSession;
         const resize = (cols: number, rows: number): void => {
           if (cols === entry.toldSize.columns && rows === entry.toldSize.rows) return;
           entry.toldSize = { columns: cols, rows };
