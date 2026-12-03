@@ -77,16 +77,24 @@ interface WorkspaceMatcher {
 }
 
 /**
- * The one directory a pattern names, or `undefined` for a glob. minimatch decides: the pattern is
- * explicit when it compiles to a single path of plain strings that reads exactly like its text with
- * backslash escapes removed. Brace groups (`apps/{web,web}`) and classes (`apps/[a]`) fail that even
- * though minimatch folds them into a plain path; literal parentheses (`apps/docs(site)`) pass.
+ * Bun's rule for an explicit path: no unescaped `*`, `?`, `[` or `{`. Exclusions never remove an
+ * explicit path. Parentheses are ordinary characters, so `apps/docs(site)` names a directory.
  */
-function explicitPath(body: string, compiled: Minimatch): string | undefined {
-  const [parts, ...rest] = compiled.set;
-  if (!parts || rest.length > 0 || !parts.every((part) => typeof part === "string")) return undefined;
-  const path = parts.join("/");
-  return path === body.replace(/\\(.)/g, "$1") ? path : undefined;
+function hasGlobSyntax(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (ch === "*" || ch === "?" || ch === "[" || ch === "{") return true;
+  }
+  return false;
+}
+
+/** The one directory a pattern names, or `undefined` for a glob. */
+function explicitPath(body: string): string | undefined {
+  return hasGlobSyntax(body) ? undefined : body.replace(/\\(.)/g, "$1");
 }
 
 function workspaceMatcher(patterns: readonly string[]): WorkspaceMatcher | undefined {
@@ -102,7 +110,7 @@ function workspaceMatcher(patterns: readonly string[]): WorkspaceMatcher | undef
     if (!compiled) continue;
     if (negated) negatives.push(compiled);
     else positives.push(compiled);
-    const literal = negated ? undefined : explicitPath(body, compiled);
+    const literal = negated ? undefined : explicitPath(body);
     if (literal) literals.add(literal);
   }
   if (positives.length === 0) return undefined;
