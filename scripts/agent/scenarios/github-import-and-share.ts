@@ -23,7 +23,7 @@ export const githubImportAndShareScenario: AgentScenario = {
 
     // 2. Open a starter, edit a file, capture a real share URL via the Share command, and restore it in a fresh context.
     await page.locator(SELECTORS.landing.templateCard("vanilla")).click();
-    await page.waitForURL(/\/w\/[a-z0-9]+$/, { timeout: 30_000 });
+    await page.waitForURL(/\/w\/[a-z0-9-]+$/, { timeout: 30_000 });
     await waitForWorkbenchReady(page, args.timeoutMs);
 
     const marker = "shared-from-verify-sprockt";
@@ -60,7 +60,7 @@ export const githubImportAndShareScenario: AgentScenario = {
       evidence.attach(restoredPage);
       await restoredPage.goto(copiedUrl, { waitUntil: "networkidle" });
       assertPageNotProduction(restoredPage, "github-import-and-share");
-      await restoredPage.waitForURL(/\/w\/[a-z0-9]+$/, { timeout: 30_000 });
+      await restoredPage.waitForURL(/\/w\/[a-z0-9-]+$/, { timeout: 30_000 });
       await waitForWorkbenchReady(restoredPage, args.timeoutMs);
       await openExplorerFile(restoredPage, name, args.timeoutMs);
       await expect(restoredPage.locator(SELECTORS.editor.activeFile)).toHaveText(name);

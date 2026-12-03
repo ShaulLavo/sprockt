@@ -72,3 +72,48 @@ test("the file service does not reach outside the project through links", async 
   expect(listing).not.toContain("escaped.txt");
   expect(listing).not.toContain("direct.txt");
 });
+
+test("the file service cannot climb out of the project to the workspace's own files", async ({ page }) => {
+  await newWorkspace(page);
+  await expect(page.getByTestId("terminal-state")).toHaveText("ready");
+  expect(await attempt(page, "read", "../.sprockt/workspace.json")).toBe("ProjectPathError");
+  expect(await attempt(page, "write", "../outside.txt")).toBe("ProjectPathError");
+  await runInTerminal(page, "ls / ; echo listed");
+  await expect.poll(() => terminalText(page)).toMatch(/^listed$/m);
+  expect(await terminalText(page)).not.toContain("outside.txt");
+});
+
+/** Lists every file name under `/`, as a guest program sees the filesystem. */
+const WALK = `
+import { readdirSync } from "node:fs";
+const names = [];
+function walk(dir) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const path = dir === "/" ? "/" + entry.name : dir + "/" + entry.name;
+    if (path === "/proc" || path === "/dev") continue;
+    if (entry.isDirectory()) walk(path);
+    else names.push(path);
+  }
+}
+walk("/");
+console.log(names.some((name) => name.endsWith("only-in-first.txt")) ? "found-first" : "first-not-found");
+`;
+
+test("a shell in one workspace cannot open another workspace's files", async ({ page }) => {
+  await newWorkspace(page);
+  await runInTerminal(page, "echo first > only-in-first.txt && echo first > /home/guest/only-in-first.txt");
+  await expect(page.getByTestId("file-tree")).toContainText("only-in-first.txt");
+  await expect(page.getByTestId("save-state")).toHaveText("saved");
+
+  await newWorkspace(page);
+  await writeFile(page, "walk.ts", WALK);
+  await runInTerminal(page, "bun walk.ts");
+  await expect.poll(() => terminalText(page)).toMatch(/^(first-not-found|found-first)$/m);
+  expect(await terminalText(page)).toMatch(/^first-not-found$/m);
+});

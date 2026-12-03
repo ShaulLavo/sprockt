@@ -79,7 +79,7 @@ export const starterDevServerScenario: AgentScenario = {
     await card.waitFor({ timeout: args.timeoutMs });
     const timing = startBootTiming();
     await (args.viewport.hasTouch ? card.tap() : card.click());
-    await page.waitForURL(/\/w\/[a-z0-9]+$/, { timeout: args.timeoutMs });
+    await page.waitForURL(/\/w\/[a-z0-9-]+$/, { timeout: args.timeoutMs });
     timing.mark("workspaceOpenedMs");
     await waitForWorkbenchReady(page, args.timeoutMs);
     timing.mark("workbenchReadyMs");

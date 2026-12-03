@@ -11,14 +11,14 @@ manager, [bash-web](https://github.com/ShaulLavo/bash-web) as the shell,
 
 ## Decisions
 
-| Area         | Decision                                                       | Why                                                                                                                                                                                                                                                                                                                                                               |
-| ------------ | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| UI framework | React 19 over Workbench `Subscribable<T>`                      | Engine state lives in framework-neutral `@shaulavo/workbench/core` `Subscribable<T>` stores (`createSubscribable`), read by components through `useSubscribable` (`useSyncExternalStore`) and owned via React `useEffect` + explicit `dispose()`. No StrictMode: doubled effects would boot a second Waffle runtime. Singapore ships a first-party React binding. |
-| Build        | Vite 8, ES module workers                                      | The tested bundling path of bun-wasm and Ghostty (`?worker&url`, `?url`).                                                                                                                                                                                                                                                                                         |
-| Storage      | Waffle `mode: "fast"` on IndexedDB, one database per workspace | The persistent path is the product path; `mode: "memory"` is not used.                                                                                                                                                                                                                                                                                            |
-| Tabs         | Waffle `whenBusy: "attach"`                                    | The first tab hosts the filesystem; later tabs attach and share it live. When the hosting tab closes, another tab takes over inside Waffle (Known gaps, 1).                                                                                                                                                                                                       |
-| Hosting      | Cloudflare Worker with static assets only                      | No server code is needed until previews move to their own origins.                                                                                                                                                                                                                                                                                                |
-| Language     | TypeScript only, strict                                        | `bun run check:javascript` fails on any hand-written JavaScript.                                                                                                                                                                                                                                                                                                  |
+| Area         | Decision                                                        | Why                                                                                                                                                                                                                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UI framework | React 19 over Workbench `Subscribable<T>`                       | Engine state lives in framework-neutral `@shaulavo/workbench/core` `Subscribable<T>` stores (`createSubscribable`), read by components through `useSubscribable` (`useSyncExternalStore`) and owned via React `useEffect` + explicit `dispose()`. No StrictMode: doubled effects would boot a second Waffle runtime. Singapore ships a first-party React binding. |
+| Build        | Vite 8, ES module workers                                       | The tested bundling path of bun-wasm and Ghostty (`?worker&url`, `?url`).                                                                                                                                                                                                                                                                                         |
+| Storage      | Waffle workspaces (`waffle/workspaces`), one disk per workspace | Waffle's catalog creates, lists and removes workspaces; its id is the route id. The IDE binds a `RootedFilesystem` at `/workspace`.                                                                                                                                                                                                                               |
+| Tabs         | One tab per workspace                                           | Waffle leases a workspace to one tab. A second tab offers "Open it here", which asks the first tab to let go (`workspaces.requestTakeover`).                                                                                                                                                                                                                      |
+| Hosting      | Cloudflare Worker with static assets only                       | No server code is needed until previews move to their own origins.                                                                                                                                                                                                                                                                                                |
+| Language     | TypeScript only, strict                                         | `bun run check:javascript` fails on any hand-written JavaScript.                                                                                                                                                                                                                                                                                                  |
 
 ## Module map
 
@@ -109,9 +109,9 @@ WorkspaceSession
   has at most one autosave queued behind the one running. The setting (default on) is kept in
   this browser's `localStorage`; Save, Save all and the switch are in the phone menu and in
   quick open.
-- **A hidden page is never the only copy.** When the page is hidden or left, every unsaved text
-  goes to `localStorage` (`editor/recovery.ts`) before the save is tried, since that save may
-  wait for a lock the page never gets back. Each tab keeps its own keys and holds a Web Lock
+- **A hidden page is never the only copy.** When the page is hidden or left, or another tab takes
+  the workspace, every unsaved text goes to `localStorage` (`editor/recovery.ts`) before the
+  save is tried, since that save may never finish. Each tab keeps its own keys and holds a Web Lock
   while it can still save them; another tab offers a draft as an unsaved edit when it opens the
   file, and only once the tab that left it is gone. A copy is removed once the text is durable.
 - **Text is recoverable until storage holds it.** A save acknowledged from memory is not
@@ -121,18 +121,23 @@ WorkspaceSession
   or the person reloads from disk or closes the tab.
 - **A save never overwrites a change it has not seen.** On every `revision` a clean buffer
   reloads the file as one undoable edit; a buffer with unsaved edits gets a conflict at once.
-  Saves use `writeIfUnchanged(path, text, textLastInStepWith)`, which also catches a change
-  made between the last reload and the save. The person chooses: reload from disk, or keep
-  the edits (which saves them); both read the file again first. The check and the write are two
-  steps; making them one needs a conditional write in Waffle.
+  Saves use `writeDurable(path, text, revision)`, a Waffle publication conditional on the
+  version the buffer last saw (`replaceContent({ ifVersion })`), so a change made between the
+  last reload and the save fails the write in one step. The person chooses: reload from disk,
+  or keep the edits (which saves them); both read the file again first. Save status comes from
+  the publication's durable receipt; an outcome Waffle cannot vouch for is settled with
+  `reconcile(operation)`.
 - **Stores are factories, not globals.** `createEditorStore()`, `createFileService(runtime)`:
   each returns accessors and methods. The router is the only module-level signal.
-- **Workspaces are discovered, not indexed.** The landing page lists
-  `storedWorkspaces("fast")` filtered by the `sprockt-` prefix. Names and metadata (template,
-  last opened) live in `/.sprockt/workspace.json` in the workspace's filesystem, outside the
-  project root, so a project cannot overwrite them and they are not exported with it. Only a
-  `WorkspaceMetadata` API in `workspace/` (slice 1) reads and writes that file; FileService
-  cannot reach it.
+- **Workspaces come from Waffle's catalog.** The landing page lists `workspaces.list()`
+  (`landing/catalog.ts`) and reads each one's metadata through a read-only open that never takes
+  the workspace from a tab. A workspace stored before the catalog has no row and is not listed;
+  its storage is left alone. Names and metadata (template, last opened) live in
+  `/.sprockt/workspace.json` at the volume root, outside the project root, so a project cannot
+  overwrite them and they are not exported with it. Every change to that file is a
+  read-modify-write conditional on the version read (`workspace/metadata.ts`
+  `updateMetaFile`); FileService cannot reach it. Delete is `workspaces.remove`: a delete the
+  browser holds back (`queued`) already counts as deleted, and its later failure is logged.
 
 ## Workspace lifetime
 
@@ -144,12 +149,14 @@ guarantees it. The workbench opens a workspace through it and closes it on the w
   disposes its runtime.
 - Teardown runs every step (file service, preview transport, runtime) even if one fails.
 
-An ordinary open never takes a workspace from another tab. It asks Waffle for storage with
-`whenBusy: "wait"`, which queues behind the tab that has it, and the workbench then says the
-workspace is open elsewhere. Only when the person chooses "Open it here" is the workspace
-opened again with `whenBusy: "takeover"`. Two tabs opening the same workspace at the same
-moment therefore end with one owner and one tab that asks. A quick check before anything is
-started (`workspaceIsOpenElsewhere`) only decides what is shown first.
+An ordinary open never takes a workspace from another tab. It asks Waffle for the workspace
+with `workspaceOwnership: { onBusy: "wait" }`, which queues behind the tab that has it, and the
+workbench then says the workspace is open elsewhere. Only when the person chooses "Open it
+here" does the tab call `workspaces.requestTakeover(id)`: the owning tab's runtime lets go and
+reports the loss (`onOwnershipLost`), and this tab opens it. Two tabs opening the same
+workspace at the same moment therefore end with one owner and one tab that asks. A quick
+read-only probe before anything is started (`workspaceIsOpenElsewhere`) only decides what is
+shown first. An id the catalog does not know is refused before anything starts.
 
 When a tab loses its workspace, its FileService refuses every write, the editor becomes
 read-only and the status shows `failed`. Every text storage does not hold yet (unsaved edits,
@@ -162,11 +169,13 @@ takes the version on disk: opening the file, or reloading, does not use it up.
 
 `runtime/boot.ts`, in order:
 
-1. `createRuntime({ filesystem: { mode: "fast", name: "sprockt-<id>", workerURL, whenBusy }, memoryGroups })`, with `whenBusy` taken from `TAB_POLICY` (`"attach"` by default, or `"wait"` and `"takeover"` under the takeover fallback).
+1. `workspaces.inspect(id)` (an unknown id is refused), `requestTakeover` when the person chose
+   "Open it here", then `createRuntime({ mounts, workspaceOwnership, memoryGroups })` with the
+   workspace's disk at `/` and tmpfs, procfs and devfs beside it (`workspaceMounts`).
    The memory group limits are bun-wasm's (2 GiB per group, 1 GiB per member, 8 MiB stacks).
-2. `mkdirp("/workspace")`, then `onStorageReady` starts hydrating the workspace display name from metadata or `package.json` in the background without blocking boot.
+2. `root("/")` on the runtime's filesystem (the session's `volume`), `mkdirp("workspace")`, then `onStorageReady` starts hydrating the workspace display name from metadata or `package.json` in the background without blocking boot.
 3. `installBunSharedObjects`, then `installBunAdapters` (browser engine and pinned guest descriptor, with the guest fetched and compiled on first `bun` use), `installBase` (coreutils, findutils, grep, sed, ripgrep on the program worker), and `installShellCommands` (`/bin/sh`, `/bin/bash`, sharing the shell guest with terminals) run in parallel via `Promise.allSettled`. Waiting for all three before throwing on failure keeps teardown from racing a pending registration. Once they settle, `waffle-git` registers on demand with `/bin/bun` as its interpreter.
-4. Flush, then report `ready`. Terminals then start `BrowserSession`s on the same runtime.
+4. `sync()`, then report `ready`. Terminals then start `BrowserSession`s on the same runtime.
 
 Workers are bundled from the installed packages' sources with the app's own Waffle, so every
 realm runs one Waffle version: `bun-wasm/worker`, `bun-wasm/notification-worker`,
@@ -180,7 +189,7 @@ program it runs.
 
 `WorkspaceSession` (`workspace/session/index.ts`) owns `devServer` directly instead of leaving it to `PreviewPane`. Starter seeding (`templates/seed.ts`) stores a `pendingImport` plan in `/.sprockt/workspace.json` when project detection finds a dev command, while GitHub imports (`importer/ImportPage.tsx`) store one when project detection finds an install or dev command.
 
-After boot, the session claims the first-open plan across tabs. The dev task accepts the plan after any required install succeeds and the Bun job listens or exits successfully. An install-only plan is accepted when `bun install` exits successfully. A separate metadata lock protects the read and the update, so renames can complete while the command starts.
+After boot, the session runs the first-open plan; only the tab that owns the workspace can. The dev task accepts the plan after any required install succeeds and the Bun job listens or exits successfully. An install-only plan is accepted when `bun install` exits successfully. The plan is removed with a conditional metadata update, so a rename that lands while the command starts is kept.
 
 Once the session flushes the accepted plan's removal, reloading the workspace requires a manual start. Closing before acceptance leaves the plan available to the next session. Reloading only the preview keeps the running server.
 
@@ -188,8 +197,8 @@ Once the session flushes the accepted plan's removal, reloading the workspace re
 
 | Package                                                          | Pin               | Source                                                                |
 | ---------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------- |
-| `waffle` (`@waffle-os/runtime`)                                  | 0.0.159           | npm                                                                   |
-| `@waffle-os/relay`                                               | 0.0.159           | npm                                                                   |
+| `waffle` (`@waffle-os/runtime`)                                  | 0.0.170           | npm                                                                   |
+| `@waffle-os/relay`                                               | 0.0.170           | npm                                                                   |
 | `waffle-base`, `waffle-git`                                      | programs-v0.0.23  | GitHub release tarballs                                               |
 | `bash-web`                                                       | 0.0.114           | npm                                                                   |
 | `bun-wasm`                                                       | commit `05e05042` | Git dependency (not on npm); `trustedDependencies` runs its `prepare` |
@@ -264,32 +273,20 @@ How the isolated transport works (the carrying is bun-wasm's; `docs/preview-orig
 has the protocol):
 
 - **Names.** `<id>` is 52 base32 characters: the SHA-256 of the IDE's origin and the
-  workspace's preview identity (`preview/isolated-origins.ts`). The identity is the host's own
-  key for the workspace (its storage name) and a random nonce (`preview/identity.ts`). The
-  nonce is kept in an IndexedDB database of the IDE's origin (`preview/identity-store.ts`),
-  never in the workspace's filesystem, which every program in the workspace can write: a
-  guest cannot choose its workspace's host names, and since the key is part of the identity,
-  two workspaces never derive the same origin whatever their nonces are. Every tab of a
-  workspace reads the same nonce (a claim is one IndexedDB transaction) and so derives the
-  same hosts. The nonce lives exactly as long as the storage it was made for
-  (`workspace/storage-lifecycle.ts`): a tab claims it only once it has the storage open, and
-  a claim still out when the tab closes is stored before the tab lets go of the storage. Every
-  deletion of a workspace goes through `deleteIdleWorkspaceStorage`, which forgets the nonce
-  while it holds the storage's locks, before it removes the storage, so no tab can open the
-  workspace in between and claim the old nonce. A nonce that cannot be forgotten fails the
-  deletion and leaves the workspace as it was; a busy workspace keeps its nonce. So a
-  workspace created again under the same id gets new hosts, and never the cookies or storage
-  its predecessor's pages left behind, and all of its tabs agree on them. The same workspace
-  under another IDE origin gets other hosts too.
+  workspace's preview identity (`preview/isolated-origins.ts`), which is its Waffle workspace id.
+  Waffle issues that id and never reuses it, and no program in the workspace can change it, so a
+  guest cannot choose its workspace's host names, and a workspace deleted and created again gets
+  new hosts and never the cookies or storage its predecessor's pages left behind. The same
+  workspace under another IDE origin gets other hosts too.
 - **A request's way.** The tab that runs a server mounts one hidden relay frame on the
   server's origin and hands it a `MessagePort`. The origin's service worker sends every
   request of the app over that port to the tab, which passes it to the server with the one
   Waffle grant bound to that port. The app runs at `/` and needs no path rewriting. A server
   is listed (`servers()`) only once its origin holds the connection, so the pane and the
   workspace's other tabs never load a host that cannot answer yet.
-- **Other tabs.** A tab that only shows the preview loads the same origin; its requests go
-  through the service worker to the tab that runs the server. If that tab is still attaching,
-  the worker says so and the frame is sent to its address again a few times
+- **Other tabs.** A preview opened in its own browser tab loads the same origin; its requests
+  go through the service worker to the tab that runs the server. If that tab is not connected
+  yet, the worker says so and the frame is sent to its address again a few times
   (`RETRY_DELAYS_MS`).
 - **The preview hosts** are a Worker of their own (`worker/preview.ts`,
   `wrangler.preview.jsonc`). It runs first on every path and answers with four fixed files
@@ -362,20 +359,10 @@ so until a later restart goes through. The server's port goes away and comes bac
 pane loads the page again. A run that ends by itself is not started again: a crashed server
 stays down, with its output on screen.
 
-Start and stop are one small state machine (`tasks/dev-server-line.ts`): a start is claimed
-before anything is awaited, a stop or a closed tab ends everything begun before it (a command
-still being looked up starts nothing, a process still being created ends as soon as it
-exists), and a start after a stop is a new start.
-
-One tab of a workspace runs the task (`tasks/dev-server-line.ts`, on
-`workspace/coordinator.ts`). Asking for the server stands in the workspace's line; the tab that
-gets the lease starts the process and announces this tab's ports. The other tabs list those
-ports, show the same preview address (mounted: the service worker asks each tab of the
-workspace until one has the port; isolated: every tab derives the same origin, whose service
-worker holds the owner's connection), and stand behind the owner, so one of them starts the server when the
-owner's tab closes. Only the owner has a stop button. A server stopped on purpose, or one that
-ended by itself, is announced as `down` before its lease ends, and the tabs behind it leave the
-line instead of restarting it.
+Start and stop are one small state machine (`tasks/dev-task.ts`): a start is claimed before
+anything is awaited, a stop or a closed tab ends everything begun before it (a command still
+being looked up starts nothing, a process still being created ends as soon as it exists), and a
+start after a stop is a new start. Only the tab that owns the workspace runs it.
 
 **Language servers** (`editor/plugins/index.ts`). `registerEditorPlugins(provider)`: a provider gets
 `{ runtime, projectRoot, rootUri, signal, openFile }` and returns Singapore `EditorPlugin`s, or
@@ -402,21 +389,11 @@ server (typescript-language-server under Bun).
 
 ## Tabs
 
-The design is `whenBusy: "attach"`: the first tab hosts the filesystem; later tabs attach as
-peers and read, write and watch the same live tree. Host loss fails over inside Waffle.
-
-`TAB_POLICY` (`runtime/tab-policy.ts`) is `"attach"`, and `runtime/boot.ts` opens with it. The
-wait-and-ask path ("Workspace lifetime") stays as the `"takeover"` fallback, and its tests run
-only under that policy; `e2e/tabs.spec.ts` and the two-tab explorer test run only under attach.
-Under attach the workbench never offers to take a workspace over.
-
-- Shared across tabs: files, and through `FileService.revision`, the explorer and clean editor
-  buffers.
-- Per tab: the Waffle process table. Each tab runs its own shells.
-- Dev servers (slice 5 and 7): one tab owns a workspace's dev server, elected with a Web Lock
-  (`sprockt:<id>:dev-server`); it announces its ports on a `BroadcastChannel`. Peers show the
-  same preview URL, which the shared service worker routes to the owning tab. Port the
-  election and failover from bun-wasm's `sandbox/src/dev-server-coordinator.ts`.
+A workspace is open in one tab at a time: Waffle leases it to one runtime. A second tab waits,
+says the workspace is open elsewhere, and offers "Open it here" (`workspaces.requestTakeover`).
+The first tab then loses the workspace: its writes are refused, its unsaved text goes to
+recovery for the new owner, and its dev server, terminals and language servers stop. Asking
+the first tab for consent before it lets go comes with Waffle's takeover consent (S4b).
 
 ## Routing
 
@@ -539,83 +516,54 @@ where the bytes live.
 
 ## Known gaps
 
-1. **Attach mode under load in WebKit.** With Waffle 0.0.150 in Playwright's WebKit, when many
-   workspaces boot at once (ten parallel test workers), about half the shells fail to start
-   with "filesystem errno 11" (sometimes 22), and the file watcher fails with the same error.
-   Four workers and one worker pass, and the takeover policy passes under the same load. Chromium
-   and Firefox pass. The cause is in Waffle's attach mode; the PR that flipped the policy has
-   the reproduction.
-2. **Runtime.dispose() after takeover keeps the filesystem worker.** Waffle 0.0.148 to 0.0.150:
-   after ownership loss, disposal rejects ("Runtime disposal failed") and the worker stays. The
-   test in `e2e/layout.spec.ts` is `fixme`; it only applies under the takeover policy.
-3. **Only bun-wasm names its guest.** bun-wasm's `BUN_WASM_ASSET` names the Bun guest by hash,
+1. **Runtime.dispose() after takeover kept the filesystem worker.** Waffle 0.0.148 to 0.0.150:
+   after ownership loss, disposal rejected ("Runtime disposal failed") and the worker stayed.
+   The test in `e2e/layout.spec.ts` is `fixme` until it passes on the current pin.
+2. **Only bun-wasm names its guest.** bun-wasm's `BUN_WASM_ASSET` names the Bun guest by hash,
    and a unit test holds `guests.lock.json` to it. bash-web ships no `shell-engine.wasm` and
    names none, so that entry still moves with the package by hand.
-4. **Most of bun-wasm's host pieces are not package exports.** Isolated previews are
-   (`bun-wasm/preview-origins`). The program worker, the mounted `Previews`, the memory policy
-   and the dev-server coordinator live in bun-wasm's `web/src` and `sandbox/src`; the mounted
+3. **Most of bun-wasm's host pieces are not package exports.** Isolated previews are
+   (`bun-wasm/preview-origins`). The program worker, the mounted `Previews` and the memory
+   policy live in bun-wasm's `web/src` and `sandbox/src`; the mounted
    transport builds on Waffle's public `waffle/browser/preview` and ports the rest.
-5. **Waffle has no conditional or confined file operation.** Several FileService rules are a
-   check followed by an operation: `writeIfUnchanged` (read, compare, write), create, move and
-   rename (destination free, then write or rename), and the project boundary (resolve, then
-   read or write). Across tabs, FileService makes each check-and-act one step with Web Locks
-   (`files/path-locks.ts`, `sprockt:<id>:path:<path>`):
-   - an operation locks its own paths exclusively and every folder above them shared, so a
-     folder move or delete waits for writes inside the folder and keeps new ones out;
-   - locks are keyed by real paths (links on the way followed), so two spellings of one file
-     through a folder link take the same lock; under the locks the paths are resolved again,
-     and a write whose folder was moved or deleted meanwhile fails (`FolderGoneError`, a
-     conflict for an editor save) instead of recreating the folder;
-   - all locks of an operation are taken in one sorted order, so two operations never wait on
-     each other in a cycle; a bulk write locks the folder holding all its files once (1,000
-     files: 0.4 to 1.1 s on the PC).
+4. **Two file rules are still Sprockt's own.** Waffle confines the IDE to `/workspace` (a
+   `RootedFilesystem` that refuses absolute links leading out), publishes conditionally
+   (`ifVersion`, `exclusive`) and renames without replacing (`noReplace`). Two rules are not
+   Waffle's yet (thin-Sprockt V2): FileService refuses to read or write through a link itself
+   (`project-files.ts`), and removes a folder entry by entry without following links
+   (`lib/fs/rooted.ts` `removeTree`). A batch move checks its destinations first only to report
+   every conflict at once; each move is still a no-replace rename.
 
-   Programs in a terminal do not take these locks, and a link swapped by one between the
-   boundary check and the operation is not caught. Closing both needs Waffle to do it in one
-   step: a write that fails unless the file still holds the expected bytes, a rename that
-   refuses to replace, and operations that refuse to leave a given root.
-   - Upload, listing and move resolve the path again inside the operation after the boundary
-     check, so a link changed in between can lead somewhere else.
-   - Waffle returns a failed change to its caller and keeps the same error to throw at the next
-     flush. FileService retries a flush that throws an error its own operation already reported,
-     and lets any other error fail the save state; Waffle should report a failure once.
-
-6. **Only Bun's listeners are previewed, and other tabs see only the dev-server task's.** Ports
-   are reported by bun-wasm's adapter, so a server started by another kind of program would not
-   appear. Other tabs learn of ports through the dev-server task's lease: a server started by
-   hand in a terminal shows in its own tab only, unless that tab also runs the task. The
-   two-tab tests are in `e2e/dev-server-tabs.spec.ts`; the test for a tab that takes a
-   workspace over runs only with the takeover policy.
-7. **`bun --hot` in bun-wasm is narrower than Bun's, and there is no `bun --watch`.** bun-wasm
+5. **Only Bun's listeners are previewed.** Ports are reported by bun-wasm's adapter, so a
+   server started by another kind of program would not appear.
+6. **`bun --hot` in bun-wasm is narrower than Bun's, and there is no `bun --watch`.** bun-wasm
    refuses `--hot` for a file with no `import` or `export` ("--hot requires an ESM graph") and
    for a server with routes or WebSocket handlers ("--hot does not support routes, WebSockets,
    TLS or Unix listeners"), and then waits for an edit; `--watch` prints the usage text.
    Sprockt no longer picks `--hot` itself: a bare entry file is run plainly and restarted by
    the task. A project whose own dev script says `bun --hot` still meets these limits (the
    Hono and SQLite starters' scripts do, and their servers are within them).
-8. **Waffle's preview router does not close a server connection whose page vanished.** A
+7. **Waffle's preview router does not close a server connection whose page vanished.** A
    WebSocket tunnel ends on the server only when the page's end says `end`. The client script
    says it when the page is reloaded, navigated or removed. A page that dies without running
    that (a crashed tab) leaves the connection open on the server; closing it when the peer
    port goes away belongs in Waffle's router.
 
-9. **A save is unsaved until storage holds it.** Waffle acknowledges a write from memory. If its
-   flush fails, or the files come back from storage (a hosting tab closed) without it, the
-   editor keeps the buffer's text as unsaved and shows a conflict against what storage holds,
-   instead of reloading the older text. A flush that the new hosting tab answers before the
-   editor sees the files change can still hide a lost save; Waffle would have to report that
-   its storage changed hands.
-10. **In Playwright's Firefox, a tab with an isolated preview cannot navigate itself.** Once a
-    workbench tab has mounted a preview origin's relay frame (bun-wasm's `RootPreviews`), a
-    reload, a `location.reload()` from script or a navigation to another address of the IDE
-    never commits, with no dialog and no page error (5 of 5 runs, Playwright 1.64.1, Firefox
-    157). It also happens after the server has stopped, because the relay frame stays. Removing
-    the page's frames first makes the reload work, the mounted build reloads, Chromium and
-    WebKit reload, and a new tab on the same workspace opens. Whether stock Firefox behaves
-    the same is unknown: no stock Firefox was at hand. The tests reopen a workspace in a new
-    tab instead of reloading. If stock Firefox does it too, the fix belongs in bun-wasm's
-    relay frame, and a public deploy waits for it ("Before public deploy", 4).
-11. **Vite sometimes never starts under Bun, mostly in Playwright's WebKit.** With the Bun 1.4.5 guest,
+8. **A save is unsaved until storage holds it.** An editor save asks Waffle for a durable
+   publication and is saved once its receipt says so. A save whose outcome is unknown (the
+   worker went away mid-write) is settled with `reconcile(operation)`; one Waffle cannot vouch
+   for stays unsaved and fails the save state.
+9. **In Playwright's Firefox, a tab with an isolated preview cannot navigate itself.** Once a
+   workbench tab has mounted a preview origin's relay frame (bun-wasm's `RootPreviews`), a
+   reload, a `location.reload()` from script or a navigation to another address of the IDE
+   never commits, with no dialog and no page error (5 of 5 runs, Playwright 1.64.1, Firefox
+   157). It also happens after the server has stopped, because the relay frame stays. Removing
+   the page's frames first makes the reload work, the mounted build reloads, Chromium and
+   WebKit reload, and a new tab on the same workspace opens. Whether stock Firefox behaves
+   the same is unknown: no stock Firefox was at hand. The tests reopen a workspace in a new
+   tab instead of reloading. If stock Firefox does it too, the fix belongs in bun-wasm's
+   relay frame, and a public deploy waits for it ("Before public deploy", 4).
+10. **Vite sometimes never starts under Bun, mostly in Playwright's WebKit.** With the Bun 1.4.5 guest,
     Bun's servers run in Playwright's WebKit, and the preview tests on a plain `Bun.serve` run
     there. The Vite + React starter also works there most of the time (10 of 10 with two
     workers), but in 2 of about 30 runs with three or six workers `bun install` finished
@@ -629,7 +577,7 @@ where the bytes live.
     1.4.4 guest did the same was not measured. No retry was added: a hot-reload test that
     fails with the server never coming up is this, and its failure line prints the task's
     status and last output. The cause is in bun-wasm or Waffle and has not been looked into.
-12. **Mounted browser cancellation stops at the Waffle router.** `tunnels.ts` passes a cancellation signal to each guest request and aborts it on deploy revocation. Waffle 0.0.159's mounted router does not forward browser-side HTTP cancellation to the guarded request.
+11. **Mounted browser cancellation stops at the Waffle router.** `tunnels.ts` passes a cancellation signal to each guest request and aborts it on deploy revocation. Waffle 0.0.159's mounted router does not forward browser-side HTTP cancellation to the guarded request.
 
 ## Parallel work map
 
@@ -642,12 +590,12 @@ and `src/styles.css`. The other slices do not edit them. Each exports a factory 
 and its pane component from its own directory, keeps its CSS there, and slice 6 lands the
 wiring (the import, the entry on `WorkspaceSession`, the pane in the layout).
 
-| #   | Slice                              | Owns                                                                                                                     | Builds                                                                                                                                                                                                                                                                                                      |
-| --- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Landing and templates              | `src/landing/**`, `src/templates/**`, `e2e/landing.spec.ts`                                                              | Hero, template grid (Vite+React, Next.js, Hono, Astro, SvelteKit, Vanilla TS, `Bun.serve` + `bun:sqlite`; port the file sets from bun-wasm `sandbox/template-*`), workspace switcher with rename and delete (`deleteWorkspace`), `/.sprockt/workspace.json`. Writes templates with `FileService.writeMany`. |
-| 2   | File tree                          | `src/explorer/**`, `src/files/**`, `e2e/files.spec.ts`                                                                   | Create, rename, delete, upload, ZIP download, dirty markers, lazy directories (`walk`), a hardened watcher (overflow, rebind; see bun-wasm `web/src/workspace-watch.ts`).                                                                                                                                   |
-| 3   | Editor                             | `src/editor/**`, `src/search/**`, `e2e/editor.spec.ts`                                                                   | Tabs, Cmd+P quick open, Cmd+F, Cmd+Shift+F project search (ripgrep is installed), syntax highlighting packages, reload of clean buffers on external change, conflict marker for dirty ones.                                                                                                                 |
-| 4   | GitHub import and share links      | `src/importer/**`, `src/share/**`, `src/routing/routes.ts`, `src/app/App.tsx`, `e2e/import.spec.ts`                      | `/github/...` importer (tarball fetch, subdir filter), automatic `bun install`, dev-script detection, `/s/` snapshot links.                                                                                                                                                                                 |
-| 5   | Preview                            | `src/preview/**`, `src/tasks/**`, `worker/preview.ts`, `e2e/isolated-preview.spec.ts`                                    | Isolated subdomain previews (`<id>-<port>-pv.<domain>`), URL bar, back, forward, reload, port picker, open in new tab, mobile and desktop viewport, error indicator, HMR.                                                                                                                                   |
-| 6   | Workbench layout and terminal tabs | `src/workbench/**`, `src/workspace/session/index.ts`, `src/terminal/**`, `src/styles.css`, `e2e/layout.spec.ts`          | Resizable panes, the phone pane switcher, multiple terminal tabs (`TerminalStore`), design tokens as CSS custom properties.                                                                                                                                                                                 |
-| 7   | Tabs, E2E and CI                   | `e2e/helpers.ts`, `e2e/tabs.spec.ts`, `playwright.config.ts`, `.github/**`, `src/workspace/coordinator.ts`, `scripts/**` | Dev-server ownership across tabs, the iPhone simulator smoke, CI speed and caches, moving the guest pin.                                                                                                                                                                                                    |
+| #   | Slice                              | Owns                                                                                                            | Builds                                                                                                                                                                                                                                                                                                        |
+| --- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Landing and templates              | `src/landing/**`, `src/templates/**`, `e2e/landing.spec.ts`                                                     | Hero, template grid (Vite+React, Next.js, Hono, Astro, SvelteKit, Vanilla TS, `Bun.serve` + `bun:sqlite`; port the file sets from bun-wasm `sandbox/template-*`), workspace switcher with rename and delete (`workspaces.remove`), `/.sprockt/workspace.json`. Writes templates with `FileService.writeMany`. |
+| 2   | File tree                          | `src/explorer/**`, `src/files/**`, `e2e/files.spec.ts`                                                          | Create, rename, delete, upload, ZIP download, dirty markers, lazy directories (`walk`), a hardened watcher (overflow, rebind; see bun-wasm `web/src/workspace-watch.ts`).                                                                                                                                     |
+| 3   | Editor                             | `src/editor/**`, `src/search/**`, `e2e/editor.spec.ts`                                                          | Tabs, Cmd+P quick open, Cmd+F, Cmd+Shift+F project search (ripgrep is installed), syntax highlighting packages, reload of clean buffers on external change, conflict marker for dirty ones.                                                                                                                   |
+| 4   | GitHub import and share links      | `src/importer/**`, `src/share/**`, `src/routing/routes.ts`, `src/app/App.tsx`, `e2e/import.spec.ts`             | `/github/...` importer (tarball fetch, subdir filter), automatic `bun install`, dev-script detection, `/s/` snapshot links.                                                                                                                                                                                   |
+| 5   | Preview                            | `src/preview/**`, `src/tasks/**`, `worker/preview.ts`, `e2e/isolated-preview.spec.ts`                           | Isolated subdomain previews (`<id>-<port>-pv.<domain>`), URL bar, back, forward, reload, port picker, open in new tab, mobile and desktop viewport, error indicator, HMR.                                                                                                                                     |
+| 6   | Workbench layout and terminal tabs | `src/workbench/**`, `src/workspace/session/index.ts`, `src/terminal/**`, `src/styles.css`, `e2e/layout.spec.ts` | Resizable panes, the phone pane switcher, multiple terminal tabs (`TerminalStore`), design tokens as CSS custom properties.                                                                                                                                                                                   |
+| 7   | Tabs, E2E and CI                   | `e2e/helpers.ts`, `playwright.config.ts`, `.github/**`, `scripts/**`                                            | Taking a workspace over in a second tab, the iPhone simulator smoke, CI speed and caches, moving the guest pin.                                                                                                                                                                                               |

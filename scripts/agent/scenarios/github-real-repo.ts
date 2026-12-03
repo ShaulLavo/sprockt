@@ -22,7 +22,7 @@ async function openRepo(page: Page, baseUrl: string, repo: string, timeout: numb
   await page.locator(SELECTORS.landing.repoInput).fill(repo);
   const timing = startBootTiming();
   await page.locator(SELECTORS.landing.repoSubmit).click();
-  await page.waitForURL(/\/w\/[a-z0-9]+$/, { timeout });
+  await page.waitForURL(/\/w\/[a-z0-9-]+$/, { timeout });
   timing.mark("importedMs");
   await waitForWorkbenchReady(page, timeout);
   timing.mark("workbenchReadyMs");

@@ -13,7 +13,7 @@ export const workbenchTabsAndExplorerScenario: AgentScenario = {
     const { page, baseUrl, args, evidence } = ctx;
     await page.goto(baseUrl, { waitUntil: "networkidle" });
     await page.locator(SELECTORS.landing.templateCard("vite-react")).click();
-    await page.waitForURL(/\/w\/[a-z0-9]+$/, { timeout: 30_000 });
+    await page.waitForURL(/\/w\/[a-z0-9-]+$/, { timeout: 30_000 });
     await waitForWorkbenchReady(page, args.timeoutMs);
 
     await page
