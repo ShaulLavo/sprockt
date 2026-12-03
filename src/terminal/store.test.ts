@@ -28,6 +28,8 @@ interface FakeSessionDriver {
   emitState(state: "starting" | "ready" | "running" | "exited" | "failed", detail?: string): void;
   /** Exits the shell the way bash-web does: the `exited` state first, then `done` with the status. */
   exit(code: number): void;
+  /** Settles `done` alone, as bash-web does once worker cleanup finishes after `exited`. */
+  finishCleanup(code: number): void;
   /** Ends the shell without a status: `exited`, then `done` rejects. */
   exitWithoutStatus(error: Error): void;
 }
@@ -74,6 +76,7 @@ function createFakeSessionHarness() {
         options.onState?.("exited");
         done.resolve({ code });
       },
+      finishCleanup: (code) => done.resolve({ code }),
       exitWithoutStatus(error) {
         options.onState?.("exited");
         done.reject(error);
@@ -308,6 +311,7 @@ describe("createTerminalStore", () => {
       signal: exitedAbort.signal,
       onEvent: (event) => exitedEvents.push(event),
     });
+    await settle();
     expect(exitedEvents.map((e) => e.type)).toEqual(["ready", "replay", "replay-complete", "exit"]);
     expect(eventDataText(exitedEvents[1]!)).toBe("HELLO");
     exitedAbort.abort();
@@ -436,6 +440,96 @@ describe("createTerminalStore", () => {
     await settle();
     expect(lostView.at(-1)).toEqual({ type: "exit", exitCode: null });
     expect((await attach(lost)).at(-1)).toEqual({ type: "exit", exitCode: null });
+  });
+
+  test("a view attached from the exited notification still gets the real status", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+
+    const events: TerminalStreamEvent[] = [];
+    let attached: Promise<unknown> | undefined;
+    store.states.subscribe(() => {
+      if (attached || store.stateOf(id) !== "exited") return;
+      attached = store.attachView(id, {
+        initialSize: { cols: 80, rows: 24 },
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
+      });
+    });
+    harness.drivers[0]!.exit(3);
+    await attached;
+    await settle();
+    expect(events.filter((event) => event.type === "exit")).toEqual([{ type: "exit", exitCode: 3 }]);
+  });
+
+  test("an exited terminal replays at once and sends its status later, unless the view or tab is gone", async () => {
+    const harness = createFakeSessionHarness();
+    const store = createTerminalStore({
+      runtime: FAKE_RUNTIME,
+      shell: FAKE_SHELL,
+      createSession: harness.createSession,
+    });
+    const id = store.create();
+    harness.drivers[0]!.resolveBoot();
+    await store.waitForProcess(id);
+    harness.drivers[0]!.emitOutput("scrollback");
+    // The shell has exited, but bash-web's cleanup (and so `done`) has not finished.
+    harness.drivers[0]!.emitState("exited");
+
+    const attach = (signal: AbortSignal) => {
+      const events: TerminalStreamEvent[] = [];
+      const attachment = store.attachView(id, {
+        initialSize: { cols: 80, rows: 24 },
+        signal,
+        onEvent: (event) => events.push(event),
+      });
+      return { events, attachment };
+    };
+    const kept = attach(new AbortController().signal);
+    const abort = new AbortController();
+    const aborted = attach(abort.signal);
+    const detached = attach(new AbortController().signal);
+    await Promise.all([kept.attachment, aborted.attachment, detached.attachment]);
+    for (const view of [kept, aborted, detached]) {
+      expect(view.events.map((event) => event.type)).toEqual(["ready", "replay", "replay-complete"]);
+      expect(eventDataText(view.events[1]!)).toBe("scrollback");
+    }
+
+    abort.abort();
+    (await detached.attachment).detach();
+    harness.drivers[0]!.emitOutput("trailing");
+    harness.drivers[0]!.finishCleanup(3);
+    await settle();
+    expect(kept.events.slice(3)).toEqual([
+      { type: "output", data: encoder.encode("trailing") },
+      { type: "exit", exitCode: 3 },
+    ]);
+    expect(aborted.events).toHaveLength(3);
+    expect(detached.events).toHaveLength(3);
+
+    // Closing the tab drops a view still waiting for the status.
+    const closing = store.create();
+    harness.drivers[1]!.resolveBoot();
+    await store.waitForProcess(closing);
+    harness.drivers[1]!.emitState("exited");
+    const waiting: TerminalStreamEvent[] = [];
+    await store.attachView(closing, {
+      initialSize: { cols: 80, rows: 24 },
+      signal: new AbortController().signal,
+      onEvent: (event) => waiting.push(event),
+    });
+    expect(waiting.map((event) => event.type)).toEqual(["ready", "replay-complete"]);
+    store.close(closing);
+    harness.drivers[1]!.finishCleanup(0);
+    await settle();
+    expect(waiting).toHaveLength(2);
   });
 
   test("holds split UTF-8 across attach and preserves CSI after oversized OSC", async () => {
