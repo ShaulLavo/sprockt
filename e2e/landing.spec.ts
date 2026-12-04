@@ -619,12 +619,18 @@ test("hero showcase pairs the editor with its preview on wide screens and keeps 
   const tip = page.getByTestId("hero-tip");
   const preview = page.getByTestId("hero-preview");
 
-  // The tip is anchored in the editor pane: it never reaches into the preview or past the window.
+  // The tip is anchored in the editor pane: it never reaches into the preview or past the window,
+  // and its text (one long unbroken TypeScript type) stays inside its own box.
   async function tipOverhang(): Promise<number> {
     const [editorBox, tipBox] = await Promise.all([editor.boundingBox(), tip.boundingBox()]);
     expect(editorBox).not.toBeNull();
     expect(tipBox).not.toBeNull();
-    return tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width);
+    const textPastBox = await tip.evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return text.getBoundingClientRect().right - element.getBoundingClientRect().right;
+    });
+    return Math.max(tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width), textPastBox);
   }
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -640,6 +646,10 @@ test("hero showcase pairs the editor with its preview on wide screens and keeps 
   }
   await expectEditorOnly(1279);
   await expectEditorOnly(820);
+  // Either side of the phone breakpoint, where the editor is at its narrowest for each layout.
+  await expectEditorOnly(670);
+  await expectEditorOnly(640);
+  await expectEditorOnly(639);
   await expectEditorOnly(390);
 
   // Each supported browser names the platforms it runs on.
@@ -647,6 +657,74 @@ test("hero showcase pairs the editor with its preview on wide screens and keeps 
   await expect(browsers).toHaveCount(4);
   await expect(browsers.nth(0)).toContainText("Windows, macOS, Linux");
   await expect(browsers.nth(3)).toContainText("iOS");
+});
+
+test("a held mouse press shows the pressed style on a hero button and a starter row, not the hover style", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+
+  // Releasing away from the control cancels the click, so nothing launches.
+  async function releaseElsewhere(): Promise<void> {
+    await page.mouse.move(4, 4);
+    await page.mouse.up();
+  }
+
+  const cta = page.getByTestId("hero-start-cta");
+  await cta.hover();
+  await page.mouse.down();
+  await expect(cta).toHaveCSS("transform", "matrix(0.97, 0, 0, 0.97, 0, 0)");
+  await releaseElsewhere();
+
+  const row = page.getByTestId("template-hono");
+  const pressedTint = await row.evaluate((element) => {
+    const probe = document.createElement("i");
+    probe.style.background = "color-mix(in oklab, var(--lp-ink) 9%, transparent)";
+    element.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await row.hover();
+  await page.mouse.down();
+  await expect
+    .poll(() => row.evaluate((element) => getComputedStyle(element, "::before").backgroundColor))
+    .toBe(pressedTint);
+  await releaseElsewhere();
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+});
+
+test("the hero entrance runs to its end when the app bundle arrives late", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    const seen = { ended: 0, cancelled: 0 };
+    (window as unknown as { heroEntrance: typeof seen }).heroEntrance = seen;
+    document.addEventListener("animationend", (event) => {
+      if (event.animationName === "lp-enter") seen.ended += 1;
+    });
+    document.addEventListener("animationcancel", (event) => {
+      if (event.animationName === "lp-enter") seen.cancelled += 1;
+    });
+  });
+  // The page's inline script has long since run by the time the app mounts: an entrance tied to a
+  // page-load clock would be cut off partway through.
+  await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+
+  const entering =
+    (await page.locator(".lp-hero-c > *").count()) + (await page.locator("[data-enter-media]").count());
+  expect(entering).toBeGreaterThan(1);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { heroEntrance: object }).heroEntrance))
+    .toEqual({ ended: entering, cancelled: 0 });
+  await expect(page.locator("[data-enter-media]")).toHaveCSS("opacity", "1");
 });
 
 test("hero hides its pause control when WebGL is unavailable and static fallback is active", async ({

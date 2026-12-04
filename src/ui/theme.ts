@@ -69,18 +69,24 @@ function switchWithoutTransitions(root: HTMLElement, change: () => void): void {
   delete root.dataset.themeSwitching;
 }
 
+function writeExplicitScheme(root: HTMLElement, explicit: ColorScheme | undefined): void {
+  if (explicit === undefined) {
+    delete root.dataset.theme;
+    delete root.dataset.wbColorScheme;
+    return;
+  }
+  root.dataset.theme = explicit;
+  root.dataset.wbColorScheme = explicit;
+}
+
 /** Writes the document first, so effects that read resolved CSS colors see the new theme. */
 function applyToDocument(next: ThemePreference, systemScheme: ColorScheme): void {
   const root = document.documentElement;
-  switchWithoutTransitions(root, () => {
-    if (next === "system") {
-      delete root.dataset.theme;
-      delete root.dataset.wbColorScheme;
-      return;
-    }
-    root.dataset.theme = next;
-    root.dataset.wbColorScheme = next;
-  });
+  const explicit = next === "system" ? undefined : next;
+  // Startup and every surface that mounts re-apply the stored choice; only a real change pays for the flush.
+  if (root.dataset.theme !== explicit || root.dataset.wbColorScheme !== explicit) {
+    switchWithoutTransitions(root, () => writeExplicitScheme(root, explicit));
+  }
   // index.html has one theme-color per system scheme; an explicit choice sets both to its color.
   const metas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
   if (metas.length === 0) {

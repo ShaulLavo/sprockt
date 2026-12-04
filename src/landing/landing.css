@@ -303,10 +303,6 @@ body:has(.landing-page) {
       box-shadow var(--lp-dur) var(--lp-ease);
   }
 
-  .lp-btn:active:not(:disabled) {
-    transform: scale(0.97);
-  }
-
   .lp-btn-primary::after,
   .lp-link-arrow::after {
     transition: transform var(--lp-dur-out) var(--lp-ease);
@@ -322,6 +318,13 @@ body:has(.landing-page) {
   .lp-link-arrow:hover::after {
     transform: translateX(3px);
     transition-duration: var(--lp-dur);
+  }
+}
+
+/* After the hover lift, so a pressed button shows the press and not the lift. */
+@media (prefers-reduced-motion: no-preference) {
+  .lp-btn:active:not(:disabled) {
+    transform: scale(0.97);
   }
 }
 
@@ -998,10 +1001,12 @@ body:has(.landing-page) {
 }
 
 .lp-hw-tip {
+  --tip-left: clamp(16px, 100% - 316px, 132px);
   position: absolute;
-  left: 132px;
+  left: var(--tip-left);
   top: 158px;
-  max-width: min(408px, 100% - 132px - 16px);
+  max-width: min(408px, 100% - var(--tip-left) - 16px);
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
@@ -1105,24 +1110,24 @@ body:has(.landing-page) {
 
 /* the one-shot hero entrance (never on scroll) */
 @media (prefers-reduced-motion: no-preference) {
-  html.m-enter:not(.m-enter-done) .lp-hero-c > * {
-    animation: lp-enter 420ms var(--ease-out) both;
+  .lp-hero[data-enter] .lp-hero-c > * {
+    animation: lp-enter var(--dur-enter) var(--ease-out) both;
   }
 
-  html.m-enter:not(.m-enter-done) .lp-hero-c > :nth-child(2) {
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(2) {
     animation-delay: 50ms;
   }
 
-  html.m-enter:not(.m-enter-done) .lp-hero-c > :nth-child(3) {
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(3) {
     animation-delay: 100ms;
   }
 
-  html.m-enter:not(.m-enter-done) .lp-hero-c > :nth-child(4) {
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(4) {
     animation-delay: 150ms;
   }
 
-  html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
-    animation: lp-enter 460ms var(--ease-out) 200ms both;
+  .lp-hero[data-enter] [data-enter-media] {
+    animation: lp-enter var(--dur-enter) var(--ease-out) 200ms both;
   }
 }
 
@@ -1139,8 +1144,14 @@ body:has(.landing-page) {
 
 /* ───────────── Sections (#4 rhythm: --padt above, --padb below, crisp hairline cadence) ───────────── */
 
+/* One section a screen: a section shorter than the screen takes the screen and centres its content.
+   The cap keeps tall monitors from opening empty bands. */
 .lp-section {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: min(100svh, 960px);
   padding: var(--lp-padt) 0 var(--lp-padb);
 }
 
@@ -1188,8 +1199,8 @@ body:has(.landing-page) {
 }
 
 .lp-card > h3 {
-  font-size: 20px;
-  line-height: 28px;
+  font-size: 18px;
+  line-height: 26px;
   font-weight: 580;
   letter-spacing: -0.018em;
   color: var(--lp-ink);
@@ -1652,7 +1663,7 @@ body:has(.landing-page) {
   grid-column: 1 / span 6;
 }
 
-/* The heading takes the full six columns; the form under it keeps a readable measure. */
+/* The heading takes the six columns; the form under it keeps a readable measure. */
 .lp-start-form > :not(h2) {
   max-width: 520px;
 }
@@ -1662,7 +1673,7 @@ body:has(.landing-page) {
 }
 
 .lp-start-list {
-  grid-column: 8 / span 5;
+  grid-column: 7 / span 6;
 }
 
 .lp-open {
@@ -1753,26 +1764,31 @@ body:has(.landing-page) {
   grid-template-columns: 28px 164px minmax(0, 1fr) 16px;
   align-items: center;
   gap: var(--space-4);
-  width: calc(100% + 2 * var(--space-3));
+  position: relative;
+  isolation: isolate;
+  width: 100%;
   min-height: 68px;
-  margin-inline: calc(-1 * var(--space-3));
-  padding: 0 var(--space-4) 0 var(--space-3);
+  padding: 0;
   border: 0;
-  border-radius: var(--lp-r);
   background: none;
-  transition: background-color var(--lp-dur-out) var(--lp-ease);
   color: var(--lp-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.lp-starter:disabled {
-  cursor: progress;
+/* The row highlight is a ground behind the row: it bleeds past the list's edges, the content does not. */
+.lp-starter::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-3));
+  z-index: -1;
+  border-radius: var(--lp-r);
+  transition: background-color var(--lp-dur-out) var(--lp-ease);
 }
 
-.lp-starter:active:not(:disabled) {
-  background: color-mix(in oklab, var(--lp-ink) 9%, transparent);
+.lp-starter:disabled {
+  cursor: progress;
 }
 
 .lp-starter .lp-logo-tile {
@@ -1816,7 +1832,7 @@ body:has(.landing-page) {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .lp-starter:hover:not(:disabled) {
+  .lp-starter:hover:not(:disabled)::before {
     background: color-mix(in oklab, var(--lp-ink) 5%, transparent);
   }
 
@@ -1829,6 +1845,11 @@ body:has(.landing-page) {
     color: var(--accent-text);
     transition-duration: var(--lp-dur);
   }
+}
+
+/* After the hover tint, so a pressed row shows the press. */
+.lp-starter:active:not(:disabled)::before {
+  background: color-mix(in oklab, var(--lp-ink) 9%, transparent);
 }
 
 /* ───────────── The dark band: four browsers and the stately iPhone (#4 ground-inverse) ───────────── */
@@ -1848,8 +1869,11 @@ body:has(.landing-page) {
   color: var(--inv-ink);
 }
 
+/* Heading at the top of the phone, browser tiles level with its foot. */
 .lp-band .lp-split-text {
-  align-self: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
 }
 
 .lp-browsers {
@@ -2492,7 +2516,7 @@ body:has(.landing-page) {
   max-width: 64ch;
 }
 
-/* ───────────── Close and footer (#4 close-word + footer-columns) ───────────── */
+/* ───────────── Close and footer (#4 footer-columns) ───────────── */
 
 .lp-closing {
   padding: var(--lp-padt) 0 var(--space-8);
@@ -2516,22 +2540,14 @@ body:has(.landing-page) {
   font-size: var(--t-lead);
 }
 
-.lp-close-word {
-  margin-top: var(--space-12);
-  padding-top: 0.04em;
-  overflow: clip;
-  font: 400 min(25vw, 330px) / 1.02 var(--font-display);
-  letter-spacing: -0.045em;
-  white-space: nowrap;
-  color: var(--lp-ink);
-}
-
 .lp-foot {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--lp-gutter);
   row-gap: var(--space-12);
-  margin-top: var(--space-12);
+  margin-top: var(--space-16);
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--lp-line);
 }
 
 .lp-foot-brand {
@@ -2615,12 +2631,19 @@ body:has(.landing-page) {
     --lp-gut: 48px;
   }
 
+  /* The links centre in the room between the brand and the actions, so they never run under them. */
   .lp-nav-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-4);
   }
 
   .lp-nav-link {
     padding: 0 var(--space-2);
+  }
+
+  /* Beside the phone the text column is too narrow for two tiles a row. */
+  .lp-browsers {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2628,6 +2651,10 @@ body:has(.landing-page) {
   .landing-page {
     --lp-gut: 32px;
     --lp-padt: 96px;
+  }
+
+  .lp-browsers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .lp-nav-links {
@@ -2885,10 +2912,6 @@ body:has(.landing-page) {
   .lp-close-head .lp-btn {
     width: 100%;
     height: 48px;
-  }
-
-  .lp-close-word {
-    font-size: 25vw;
   }
 
   .lp-foot-brand {

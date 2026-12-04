@@ -231,7 +231,10 @@
 }
 
 /* A theme switch lands in one frame (src/ui/theme.ts): no control fades in after the page. */
-:root[data-theme-switching] :is(*, *::before, *::after) {
+:root[data-theme-switching],
+:root[data-theme-switching] *,
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
   transition: none !important;
 }
 

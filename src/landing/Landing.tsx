@@ -2,8 +2,8 @@
 // "Precision Sheet"'s 4-card painterly landscapes and Sprockt gear logo: dead-centered header nav,
 // living WebGL grain-gradient hero backdrop with cropped stately IDE showcase, 2x2 feature cards,
 // starters and GitHub import, dark browsers band with iPhone showcase, animated Waffle hub diagram,
-// questions with LICENSE tab card, and giant wordmark footer. Loads zero editor, terminal or
-// Waffle runtime code on initial render.
+// questions with LICENSE tab card, and a closing call to action over the footer columns. Loads zero
+// editor, terminal or Waffle runtime code on initial render.
 import jetbrainsMonoLatinUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import schibstedLatinUrl from "@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2?url";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -113,6 +113,9 @@ function Muted(props: { readonly lead: string; readonly rest: string }) {
   );
 }
 
+/** The hero enters once per page load: on the landing's first mount, not on a return from a workspace. */
+let heroEntranceOwed = true;
+
 export function Landing() {
   const scheme = useSubscribable(colorScheme);
   const [repoInput, setRepoInput] = useState("");
@@ -149,6 +152,12 @@ export function Landing() {
   const hasRecent = workspaces.length > 0 || (loadingWorkspaces && expectsWorkspaces);
   const nextTheme = scheme === "dark" ? "light" : "dark";
   const nextThemeLabel = nextTheme === "light" ? LANDING_COPY.navThemeLight : LANDING_COPY.navThemeDark;
+
+  const [heroEnters] = useState(heroEntranceOwed);
+
+  useEffect(() => {
+    heroEntranceOwed = false;
+  }, []);
 
   useEffect(() => {
     applyStoredTheme();
@@ -389,7 +398,7 @@ export function Landing() {
       </header>
 
       <main id="main">
-        <section className="lp-hero" aria-labelledby="hero-title">
+        <section className="lp-hero" aria-labelledby="hero-title" data-enter={heroEnters ? "" : undefined}>
           <div className="wrap lp-wrap lp-hero-inner">
             <div className="lp-hero-c">
               <a className="lp-pill" href="#hood">
@@ -650,9 +659,6 @@ export function Landing() {
               {startLabel("vite-react")}
             </button>
           </div>
-          <p className="lp-close-word" aria-hidden="true">
-            Sprockt
-          </p>
           <div className="lp-foot">
             <div className="lp-foot-brand">
               <span className="lp-brand">

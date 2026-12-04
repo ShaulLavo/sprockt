@@ -21,13 +21,6 @@
           });
         }
       } catch (error) {}
-      // The landing hero enters once per page load, while this class is set and the other is not.
-      // The window covers the app mounting (the clock starts here, before the bundle loads) plus
-      // the staggered entrance, 660ms from first paint of the hero.
-      document.documentElement.classList.add("m-enter");
-      setTimeout(function () {
-        document.documentElement.classList.add("m-enter-done");
-      }, 1500);
     </script>
     <meta
       name="description"
