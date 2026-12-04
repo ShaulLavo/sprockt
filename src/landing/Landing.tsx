@@ -116,6 +116,8 @@ function Muted(props: { readonly lead: string; readonly rest: string }) {
 /** The hero enters once per page load: on the landing's first mount, not on a return from a workspace. */
 let heroEntranceOwed = true;
 
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
 export function Landing() {
   const scheme = useSubscribable(colorScheme);
   const [repoInput, setRepoInput] = useState("");
@@ -153,7 +155,11 @@ export function Landing() {
   const nextTheme = scheme === "dark" ? "light" : "dark";
   const nextThemeLabel = nextTheme === "light" ? LANDING_COPY.navThemeLight : LANDING_COPY.navThemeDark;
 
-  const [heroEnters] = useState(heroEntranceOwed);
+  // Armed only for a mount that will play it, and spent when it ends or motion is turned off, so a
+  // later change of the motion preference cannot start it again.
+  const [heroEnters, setHeroEnters] = useState(
+    () => heroEntranceOwed && !window.matchMedia(REDUCED_MOTION).matches,
+  );
 
   useEffect(() => {
     heroEntranceOwed = false;
@@ -164,9 +170,12 @@ export function Landing() {
   }, []);
 
   useEffect(() => {
-    const reducedMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const reducedMQ = window.matchMedia(REDUCED_MOTION);
     const phoneMQ = window.matchMedia("(max-width: 639px)");
-    const update = () => setHeroFxStill(reducedMQ.matches || phoneMQ.matches);
+    const update = () => {
+      setHeroFxStill(reducedMQ.matches || phoneMQ.matches);
+      if (reducedMQ.matches) setHeroEnters(false);
+    };
     update();
     reducedMQ.addEventListener("change", update);
     phoneMQ.addEventListener("change", update);
@@ -422,7 +431,14 @@ export function Landing() {
                 </a>
               </div>
             </div>
-            <div className="lp-hero-frame" data-enter-media>
+            <div
+              className="lp-hero-frame"
+              data-enter-media
+              // The frame starts last, so its end is the end of the entrance.
+              onAnimationEnd={(event) => {
+                if (event.target === event.currentTarget) setHeroEnters(false);
+              }}
+            >
               <div className="lp-hero-stage">
                 <div ref={heroBackdropRef} className="lp-hero-backdrop lp-ground" aria-hidden="true" />
                 <div className="lp-hero-window">

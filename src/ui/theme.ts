@@ -57,26 +57,23 @@ function metaScheme(media: string, systemScheme: ColorScheme): ColorScheme {
 }
 
 /**
- * Lands every theme color in the same frame. Without it, each control that transitions a color
- * (buttons, links, inputs) fades to the new theme on its own clock after the page around it has
- * already switched. styles.css turns transitions off while `data-theme-switching` is set.
+ * Writes the explicit scheme (none for "system") so every theme color lands in the same frame.
+ * Otherwise each control that transitions a color (buttons, links, inputs) fades to the new theme
+ * on its own clock after the page around it has already switched. styles.css turns transitions
+ * off while `data-theme-switching` is set.
  */
-function switchWithoutTransitions(root: HTMLElement, change: () => void): void {
+function switchScheme(root: HTMLElement, explicit: ColorScheme | undefined): void {
   root.dataset.themeSwitching = "";
-  change();
-  // Reading layout resolves the new colors now, while transitions are still off.
-  void root.offsetWidth;
-  delete root.dataset.themeSwitching;
-}
-
-function writeExplicitScheme(root: HTMLElement, explicit: ColorScheme | undefined): void {
   if (explicit === undefined) {
     delete root.dataset.theme;
     delete root.dataset.wbColorScheme;
-    return;
+  } else {
+    root.dataset.theme = explicit;
+    root.dataset.wbColorScheme = explicit;
   }
-  root.dataset.theme = explicit;
-  root.dataset.wbColorScheme = explicit;
+  // Reading layout resolves the new colors now, while transitions are still off.
+  void root.offsetWidth;
+  delete root.dataset.themeSwitching;
 }
 
 /** Writes the document first, so effects that read resolved CSS colors see the new theme. */
@@ -85,7 +82,7 @@ function applyToDocument(next: ThemePreference, systemScheme: ColorScheme): void
   const explicit = next === "system" ? undefined : next;
   // Startup and every surface that mounts re-apply the stored choice; only a real change pays for the flush.
   if (root.dataset.theme !== explicit || root.dataset.wbColorScheme !== explicit) {
-    switchWithoutTransitions(root, () => writeExplicitScheme(root, explicit));
+    switchScheme(root, explicit);
   }
   // index.html has one theme-color per system scheme; an explicit choice sets both to its color.
   const metas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));

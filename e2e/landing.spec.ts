@@ -620,17 +620,29 @@ test("hero showcase pairs the editor with its preview on wide screens and keeps 
   const preview = page.getByTestId("hero-preview");
 
   // The tip is anchored in the editor pane: it never reaches into the preview or past the window,
-  // and its text (one long unbroken TypeScript type) stays inside its own box.
+  // its text (one long unbroken TypeScript type) stays inside its own box, and the type itself
+  // stays above the foot of the stage that crops the window.
   async function tipOverhang(): Promise<number> {
     const [editorBox, tipBox] = await Promise.all([editor.boundingBox(), tip.boundingBox()]);
     expect(editorBox).not.toBeNull();
     expect(tipBox).not.toBeNull();
-    const textPastBox = await tip.evaluate((element) => {
-      const text = document.createRange();
-      text.selectNodeContents(element);
-      return text.getBoundingClientRect().right - element.getBoundingClientRect().right;
+    const text = await tip.evaluate((element) => {
+      const all = document.createRange();
+      all.selectNodeContents(element);
+      const signature = document.createRange();
+      signature.setStart(element, 0);
+      signature.setEndBefore(element.querySelector("small")!);
+      const stage = element.closest(".lp-hero-stage")!.getBoundingClientRect();
+      return {
+        pastBox: all.getBoundingClientRect().right - element.getBoundingClientRect().right,
+        signaturePastStage: signature.getBoundingClientRect().bottom - stage.bottom,
+      };
     });
-    return Math.max(tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width), textPastBox);
+    return Math.max(
+      tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width),
+      text.pastBox,
+      text.signaturePastStage,
+    );
   }
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -651,6 +663,7 @@ test("hero showcase pairs the editor with its preview on wide screens and keeps 
   await expectEditorOnly(640);
   await expectEditorOnly(639);
   await expectEditorOnly(390);
+  await expectEditorOnly(320);
 
   // Each supported browser names the platforms it runs on.
   const browsers = page.getByTestId("browser-list").getByRole("listitem");
@@ -700,8 +713,11 @@ test("a held mouse press shows the pressed style on a hero button and a starter 
 test("the hero entrance runs to its end when the app bundle arrives late", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(() => {
-    const seen = { ended: 0, cancelled: 0 };
+    const seen = { started: 0, ended: 0, cancelled: 0 };
     (window as unknown as { heroEntrance: typeof seen }).heroEntrance = seen;
+    document.addEventListener("animationstart", (event) => {
+      if (event.animationName === "lp-enter") seen.started += 1;
+    });
     document.addEventListener("animationend", (event) => {
       if (event.animationName === "lp-enter") seen.ended += 1;
     });
@@ -711,20 +727,46 @@ test("the hero entrance runs to its end when the app bundle arrives late", async
   });
   // The page's inline script has long since run by the time the app mounts: an entrance tied to a
   // page-load clock would be cut off partway through.
+  let heldBundles = 0;
   await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    heldBundles += 1;
     await new Promise((resolve) => setTimeout(resolve, 1200));
     await route.continue();
   });
   await page.goto("/");
   await expect(page.getByTestId("landing-page")).toBeVisible();
+  expect(heldBundles).toBeGreaterThan(0);
 
   const entering =
     (await page.locator(".lp-hero-c > *").count()) + (await page.locator("[data-enter-media]").count());
   expect(entering).toBeGreaterThan(1);
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { heroEntrance: object }).heroEntrance))
-    .toEqual({ ended: entering, cancelled: 0 });
-  await expect(page.locator("[data-enter-media]")).toHaveCSS("opacity", "1");
+  const seen = () => page.evaluate(() => (window as unknown as { heroEntrance: object }).heroEntrance);
+  const played = { started: entering, ended: entering, cancelled: 0 };
+  await expect.poll(seen).toEqual(played);
+  const frame = page.locator("[data-enter-media]");
+  await expect(frame).toHaveCSS("opacity", "1");
+
+  // The entrance is spent: turning motion off and back on does not play it again.
+  await expect(page.locator(".lp-hero")).not.toHaveAttribute("data-enter");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(frame).toHaveCSS("animation-name", "none");
+  await expect(frame).toHaveCSS("opacity", "1");
+  expect(await seen()).toEqual(played);
+});
+
+test("a page loaded with reduced motion never plays the hero entrance, even once motion is allowed", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+  await expect(page.locator(".lp-hero")).not.toHaveAttribute("data-enter");
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const frame = page.locator("[data-enter-media]");
+  await expect(frame).toHaveCSS("animation-name", "none");
+  await expect(frame).toHaveCSS("opacity", "1");
 });
 
 test("hero hides its pause control when WebGL is unavailable and static fallback is active", async ({

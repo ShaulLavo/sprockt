@@ -2801,10 +2801,16 @@ body:has(.landing-page) {
     width: 22px;
   }
 
+  /* A phone shows the file scrolled past its imports, which leaves the stage room for the tip
+     however many lines its type wraps to. */
+  .lp-hw-code > li:nth-child(-n + 3) {
+    display: none;
+  }
+
   .lp-hw-tip {
     left: 12px;
     right: 12px;
-    top: 162px;
+    top: 96px;
     max-width: none;
     font-size: 11.5px;
   }
