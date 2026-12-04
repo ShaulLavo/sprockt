@@ -5,8 +5,8 @@ Sprockt's public entry page (`/`), rendered without loading the Waffle/WASI runt
 ## Sub-features
 
 - Top navigation bar (desktop links + Light/Dark theme switch + primary CTA; phone theme toggle + hamburger menu).
-- Hero section with WebGL grain-gradient backdrop (`hero-fx-pause` motion toggle), interactive Hero IDE showcase (`hero-showcase`), and primary/secondary actions.
-- Feature cards band, dark browser/mobile contrast showcase band with marquee pause toggle, Starters & GitHub repo import band (7 starter cards + Blank + Recent workspaces), Under-the-hood Hub diagram & stack table, FAQ accordion + MIT license card, closing CTA, and footer.
+- Hero section with WebGL grain-gradient backdrop (`hero-fx-pause` motion toggle), inert Hero IDE showcase (`hero-showcase`: explorer, editor `hero-editor` with its hover tip `hero-tip`, and from 1280px the app preview `hero-preview`), and primary/secondary actions.
+- Feature cards band, dark browser/mobile contrast showcase band with four browser tiles (`browser-list`), Starters & GitHub repo import band (7 starter cards + Blank + Recent workspaces), Under-the-hood Hub diagram & stack table, FAQ accordion + MIT license card, closing CTA, and footer.
 
 ## How to get to it (user POV)
 

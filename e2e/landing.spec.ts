@@ -472,6 +472,31 @@ async function verifySystemColorScheme(
   }
 }
 
+test("a theme switch recolors controls that transition their colors in the same frame", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+
+  // The secondary hero button transitions its background on hover. Read it in the same task as
+  // the click: a running transition would still report the light color (or a blend of the two).
+  const atSwitch = await page.evaluate(() => {
+    const button = document.querySelector<HTMLElement>(".lp-btn-secondary");
+    const toggle = document.querySelector<HTMLElement>('[data-testid="theme-dark"]');
+    if (!button || !toggle) throw new Error("missing landing controls");
+    const before = getComputedStyle(button).backgroundColor;
+    toggle.click();
+    return { before, after: getComputedStyle(button).backgroundColor };
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme-switching");
+  expect(atSwitch.after).not.toBe(atSwitch.before);
+  await expect(page.locator(".lp-btn-secondary")).toHaveCSS("background-color", atSwitch.after);
+
+  // Hover transitions are back once the switch is done.
+  await expect(page.locator(".lp-btn-secondary")).not.toHaveCSS("transition-duration", "0s");
+});
+
 test("fresh load defaults to the OS color scheme and follows live system preference changes", async ({
   browser,
   baseURL,
@@ -585,6 +610,165 @@ test("desktop nav is dead-centered, showcases are inert, animations have WCAG pa
   await expect(page.getByTestId("hub-pause")).toHaveCount(0);
 });
 
+test("hero showcase pairs the editor with its preview on wide screens and keeps the hover tip inside the editor", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+  const editor = page.getByTestId("hero-editor");
+  const tip = page.getByTestId("hero-tip");
+  const preview = page.getByTestId("hero-preview");
+
+  // The tip is anchored in the editor pane: it never reaches into the preview or past the window,
+  // its text (one long unbroken TypeScript type) stays inside its own box, and the type itself
+  // stays above the foot of the stage that crops the window.
+  async function tipOverhang(): Promise<number> {
+    const [editorBox, tipBox] = await Promise.all([editor.boundingBox(), tip.boundingBox()]);
+    expect(editorBox).not.toBeNull();
+    expect(tipBox).not.toBeNull();
+    const text = await tip.evaluate((element) => {
+      const all = document.createRange();
+      all.selectNodeContents(element);
+      const signature = document.createRange();
+      signature.setStart(element, 0);
+      signature.setEndBefore(element.querySelector("small")!);
+      const stage = element.closest(".lp-hero-stage")!.getBoundingClientRect();
+      return {
+        pastBox: all.getBoundingClientRect().right - element.getBoundingClientRect().right,
+        signaturePastStage: signature.getBoundingClientRect().bottom - stage.bottom,
+      };
+    });
+    return Math.max(
+      tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width),
+      text.pastBox,
+      text.signaturePastStage,
+    );
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("count is 3");
+  expect(await tipOverhang()).toBeLessThanOrEqual(0);
+
+  // Below 1280px the editor needs the room for its longest line, so the preview steps aside.
+  async function expectEditorOnly(width: number): Promise<void> {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(preview).toBeHidden();
+    expect(await tipOverhang()).toBeLessThanOrEqual(0);
+  }
+  await expectEditorOnly(1279);
+  await expectEditorOnly(820);
+  // Either side of the phone breakpoint, where the editor is at its narrowest for each layout.
+  await expectEditorOnly(670);
+  await expectEditorOnly(640);
+  await expectEditorOnly(639);
+  await expectEditorOnly(390);
+  await expectEditorOnly(320);
+
+  // Each supported browser names the platforms it runs on.
+  const browsers = page.getByTestId("browser-list").getByRole("listitem");
+  await expect(browsers).toHaveCount(4);
+  await expect(browsers.nth(0)).toContainText("Windows, macOS, Linux");
+  await expect(browsers.nth(3)).toContainText("iOS");
+});
+
+test("a held mouse press shows the pressed style on a hero button and a starter row, not the hover style", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+
+  // Releasing away from the control cancels the click, so nothing launches.
+  async function releaseElsewhere(): Promise<void> {
+    await page.mouse.move(4, 4);
+    await page.mouse.up();
+  }
+
+  const cta = page.getByTestId("hero-start-cta");
+  await cta.hover();
+  await page.mouse.down();
+  await expect(cta).toHaveCSS("transform", "matrix(0.97, 0, 0, 0.97, 0, 0)");
+  await releaseElsewhere();
+
+  const row = page.getByTestId("template-hono");
+  const pressedTint = await row.evaluate((element) => {
+    const probe = document.createElement("i");
+    probe.style.background = "color-mix(in oklab, var(--lp-ink) 9%, transparent)";
+    element.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await row.hover();
+  await page.mouse.down();
+  await expect
+    .poll(() => row.evaluate((element) => getComputedStyle(element, "::before").backgroundColor))
+    .toBe(pressedTint);
+  await releaseElsewhere();
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+});
+
+test("the hero entrance runs to its end when the app bundle arrives late", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    const seen = { started: 0, ended: 0, cancelled: 0 };
+    (window as unknown as { heroEntrance: typeof seen }).heroEntrance = seen;
+    document.addEventListener("animationstart", (event) => {
+      if (event.animationName === "lp-enter") seen.started += 1;
+    });
+    document.addEventListener("animationend", (event) => {
+      if (event.animationName === "lp-enter") seen.ended += 1;
+    });
+    document.addEventListener("animationcancel", (event) => {
+      if (event.animationName === "lp-enter") seen.cancelled += 1;
+    });
+  });
+  // The page's inline script has long since run by the time the app mounts: an entrance tied to a
+  // page-load clock would be cut off partway through.
+  let heldBundles = 0;
+  await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    heldBundles += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+  expect(heldBundles).toBeGreaterThan(0);
+
+  const entering =
+    (await page.locator(".lp-hero-c > *").count()) + (await page.locator("[data-enter-media]").count());
+  expect(entering).toBeGreaterThan(1);
+  const seen = () => page.evaluate(() => (window as unknown as { heroEntrance: object }).heroEntrance);
+  const played = { started: entering, ended: entering, cancelled: 0 };
+  await expect.poll(seen).toEqual(played);
+  const frame = page.locator("[data-enter-media]");
+  await expect(frame).toHaveCSS("opacity", "1");
+
+  // The entrance is spent: turning motion off and back on does not play it again.
+  await expect(page.locator(".lp-hero")).not.toHaveAttribute("data-enter");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(frame).toHaveCSS("animation-name", "none");
+  await expect(frame).toHaveCSS("opacity", "1");
+  expect(await seen()).toEqual(played);
+});
+
+test("a page loaded with reduced motion never plays the hero entrance, even once motion is allowed", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+  await expect(page.locator(".lp-hero")).not.toHaveAttribute("data-enter");
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const frame = page.locator("[data-enter-media]");
+  await expect(frame).toHaveCSS("animation-name", "none");
+  await expect(frame).toHaveCSS("opacity", "1");
+});
+
 test("hero hides its pause control when WebGL is unavailable and static fallback is active", async ({
   page,
 }) => {
@@ -686,6 +870,5 @@ test("navigation follows viewport boundaries and stays keyboard accessible in re
   await expect(desktopNav).toBeVisible();
   await desktopStart.hover();
   await expect(desktopStart).toHaveCSS("transform", "none");
-  await expect(page.locator(".lp-marquee-track")).toHaveCSS("animation-name", "none");
   await expect(page.getByTestId("hub-pause")).toHaveCount(0);
 });

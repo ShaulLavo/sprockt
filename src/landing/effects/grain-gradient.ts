@@ -93,11 +93,11 @@ void main() {
 
 const HERO_PALETTES = {
   light: normalizePalette({
-    bg: "#c6d3df",
-    surface: "#d6e0e9",
-    ink: "#25303a",
-    muted: "#546575",
-    accent: "#3f6a92",
+    bg: "#bcd4f4",
+    surface: "#d4e3f9",
+    ink: "#1f2c48",
+    muted: "#4d6088",
+    accent: "#2a68dc",
     accentInk: "#ffffff",
   }),
   dark: normalizePalette({

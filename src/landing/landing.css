@@ -21,18 +21,18 @@
   --lp-tonal-hover: light-dark(#dedede, #222c40);
   --lp-card: light-dark(#ffffff, #101520);
   --lp-card-line: light-dark(#e2e5ec, #222b3d);
-  --lp-plate-bg: light-dark(#f2f5f9, #101520);
+  --lp-plate-bg: light-dark(#eef2f8, #101520);
   --lp-plate-dot: light-dark(rgb(17 24 40 / 0.085), rgb(226 234 245 / 0.085));
   --lp-frame-shadow:
     0 0 0 1px light-dark(rgb(17 17 17 / 0.1), rgb(233 237 243 / 0.11)),
     0 24px 60px -28px light-dark(rgb(17 24 40 / 0.4), rgb(0 0 0 / 0.8));
 
   /* the lit ground: #4's sky (data-ground="sky") and its night twin */
-  --g-bg: light-dark(#c6d3df, #152030);
-  --g-surface: light-dark(#d6e0e9, #1d2a3b);
-  --g-ink: light-dark(#25303a, #dbe4ee);
-  --g-hi: light-dark(#dde5ed, #24344a);
-  --g-deep: light-dark(#98afc5, #23405d);
+  --g-bg: light-dark(#bcd4f4, #152030);
+  --g-surface: light-dark(#d4e3f9, #1d2a3b);
+  --g-ink: light-dark(#1f2c48, #dbe4ee);
+  --g-hi: light-dark(#e2eafb, #24344a);
+  --g-deep: light-dark(#86aae8, #23405d);
 
   /* the one dark band (#4 ground-inverse); on the dark page a step darker, with hairlines */
   --inv-bg: light-dark(#111318, #06080e);
@@ -58,9 +58,9 @@
   --t-h2: clamp(30px, 1.72vw + 23.3px, 48px);
   --t-h1: clamp(38px, 3.24vw + 25.4px, 72px);
   --lp-display-tracking: -0.035em;
-  --lp-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --lp-dur: 150ms;
-  --lp-dur-out: 120ms;
+  --lp-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --lp-dur: 180ms;
+  --lp-dur-out: 140ms;
 
   min-height: 100%;
   background: var(--lp-bg);
@@ -185,6 +185,9 @@ body:has(.landing-page) {
   font: 500 var(--t-body) / 1 var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--lp-dur) var(--lp-ease),
+    box-shadow var(--lp-dur) var(--lp-ease);
 }
 
 .lp-btn:disabled {
@@ -192,9 +195,14 @@ body:has(.landing-page) {
   opacity: 0.72;
 }
 
+/* A lit top edge and a short tinted shadow, so the one primary action reads as pressable. */
 .lp-btn-primary {
   background: var(--lp-action);
   color: var(--lp-action-ink);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 1px 2px rgb(10 30 100 / 0.35),
+    0 8px 16px -8px color-mix(in oklab, var(--lp-action) 70%, transparent);
 }
 
 .lp-btn-primary::after {
@@ -289,11 +297,10 @@ body:has(.landing-page) {
 
 @media (prefers-reduced-motion: no-preference) {
   .lp-btn {
-    transition: transform 90ms var(--lp-ease);
-  }
-
-  .lp-btn:active:not(:disabled) {
-    transform: translateY(1px) scale(0.985);
+    transition:
+      transform 160ms var(--lp-ease),
+      background-color var(--lp-dur) var(--lp-ease),
+      box-shadow var(--lp-dur) var(--lp-ease);
   }
 
   .lp-btn-primary::after,
@@ -314,6 +321,13 @@ body:has(.landing-page) {
   }
 }
 
+/* After the hover lift, so a pressed button shows the press and not the lift. */
+@media (prefers-reduced-motion: no-preference) {
+  .lp-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
 .lp-pill {
   display: inline-flex;
   align-items: center;
@@ -325,19 +339,19 @@ body:has(.landing-page) {
   background: var(--lp-card);
   font-size: var(--t-label);
   color: var(--lp-ink);
+  transition:
+    background-color var(--lp-dur) var(--lp-ease),
+    border-color var(--lp-dur) var(--lp-ease);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .lp-pill:hover {
     background: color-mix(in oklab, var(--lp-card) 92%, var(--lp-ink));
     border-color: var(--lp-line-strong);
-    transition:
-      background-color var(--lp-dur) var(--lp-ease),
-      border-color var(--lp-dur) var(--lp-ease);
   }
 }
 
-/* ───────────── Shared WCAG 32px pause/play disc (#4 button.loop-pause) ───────────── */
+/* ───────────── Shared WCAG 32px pause/play disc (hero ground and hub diagram) ───────────── */
 
 .lp-fx-pause {
   position: absolute;
@@ -473,18 +487,31 @@ body:has(.landing-page) {
 .lp-brand {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 9px;
   justify-self: start;
   flex: none;
-  font: 500 22px / 1 var(--font-display);
-  letter-spacing: -0.02em;
+  font: 600 21px / 1 var(--font-display);
+  letter-spacing: -0.03em;
   color: var(--lp-ink);
 }
 
 .lp-brand-mark {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   color: var(--lp-ink);
+}
+
+/* The gear turns one tooth under the pointer; eight-fold symmetry lands it back on itself. */
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .lp-brand-mark path:first-child {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition: transform 500ms cubic-bezier(0.77, 0, 0.175, 1);
+  }
+
+  a.lp-brand:hover .lp-brand-mark path:first-child {
+    transform: rotate(45deg);
+  }
 }
 
 .lp-nav-links {
@@ -560,13 +587,37 @@ body:has(.landing-page) {
 }
 
 .lp-theme-switch {
+  position: relative;
   display: inline-flex;
   padding: 3px;
   border: 1px solid var(--lp-line);
   border-radius: 999px;
 }
 
+/* One thumb that slides between the two choices. */
+.lp-theme-switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--lp-tonal);
+}
+
+.lp-theme-switch:has(button:last-child[aria-pressed="true"])::before {
+  transform: translateX(32px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lp-theme-switch::before {
+    transition: transform 200ms var(--lp-ease);
+  }
+}
+
 .lp-theme-switch button {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 32px;
@@ -576,13 +627,10 @@ body:has(.landing-page) {
   background: transparent;
   color: var(--lp-muted);
   cursor: pointer;
-  transition:
-    background-color var(--lp-dur-out) var(--lp-ease),
-    color var(--lp-dur-out) var(--lp-ease);
+  transition: color var(--lp-dur-out) var(--lp-ease);
 }
 
 .lp-theme-switch button[aria-pressed="true"] {
-  background: var(--lp-tonal);
   color: var(--lp-ink);
 }
 
@@ -601,6 +649,19 @@ body:has(.landing-page) {
   padding: var(--space-2) var(--lp-gut) var(--space-4);
   border-top: 1px solid var(--lp-line);
   background: var(--lp-bg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lp-menu {
+    transition:
+      opacity 180ms var(--lp-ease),
+      transform 180ms var(--lp-ease);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
 }
 
 .lp-menu .lp-nav-link {
@@ -646,8 +707,9 @@ body:has(.landing-page) {
   max-width: 16ch;
   margin-top: var(--space-1);
   font-size: var(--t-h1);
+  font-weight: 500;
   line-height: 1.04;
-  letter-spacing: -0.042em;
+  letter-spacing: -0.045em;
   color: var(--lp-ink);
 }
 
@@ -689,9 +751,9 @@ body:has(.landing-page) {
 .lp-hero-window {
   position: absolute;
   z-index: 1;
-  top: var(--space-6);
+  top: var(--space-8);
   left: 50%;
-  width: min(880px, calc(100% - 2 * var(--space-6)));
+  width: min(1120px, calc(100% - 2 * var(--space-8)));
   transform: translateX(-50%);
 }
 
@@ -756,6 +818,13 @@ body:has(.landing-page) {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   min-height: 360px;
+}
+
+/* The preview pane joins once the editor still has room for its longest line beside it. */
+@media (min-width: 1280px) {
+  .lp-hw-body {
+    grid-template-columns: 200px minmax(0, 1fr) 348px;
+  }
 }
 
 .lp-hw-tree {
@@ -932,10 +1001,12 @@ body:has(.landing-page) {
 }
 
 .lp-hw-tip {
+  --tip-left: clamp(16px, 100% - 316px, 132px);
   position: absolute;
-  left: 256px;
-  top: 150px;
-  max-width: 416px;
+  left: var(--tip-left);
+  top: 158px;
+  max-width: min(408px, 100% - var(--tip-left) - 16px);
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
@@ -952,14 +1023,111 @@ body:has(.landing-page) {
   color: var(--fg-muted);
 }
 
+.lp-hw-pv {
+  display: none;
+  flex-direction: column;
+  min-width: 0;
+  border-left: 1px solid var(--line);
+  background: var(--bg-chrome);
+}
+
+@media (min-width: 1280px) {
+  .lp-hw-pv {
+    display: flex;
+  }
+}
+
+.lp-hw-pvbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-subtle);
+}
+
+.lp-hw-pvbar svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lp-hw-pvbar em {
+  font: 400 12px / 22px var(--font-mono);
+  font-style: normal;
+  color: var(--fg-muted);
+}
+
+.lp-hw-pvbar span {
+  flex: 1;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-editor);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 400 12px / 22px var(--font-mono);
+  color: var(--fg-muted);
+}
+
+/* The page the dev server is serving: the starter's own heading and counter. */
+.lp-hw-page {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  justify-items: center;
+  gap: 14px;
+  padding-top: 64px;
+  background: var(--bg-editor);
+  text-align: center;
+}
+
+.lp-hw-page b {
+  font: 600 34px / 1.1 var(--font-ui);
+  letter-spacing: -0.03em;
+  color: var(--fg);
+}
+
+.lp-hw-page i {
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: light-dark(#f1f2f4, #1b2230);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 500 14px / 1.3 var(--font-ui);
+  font-style: normal;
+  color: var(--fg);
+}
+
+.lp-hw-page small {
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+}
+
 /* the one-shot hero entrance (never on scroll) */
 @media (prefers-reduced-motion: no-preference) {
-  html.m-enter:not(.m-enter-done) .lp-hero-c {
+  .lp-hero[data-enter] .lp-hero-c > * {
     animation: lp-enter var(--dur-enter) var(--ease-out) both;
   }
 
-  html.m-enter:not(.m-enter-done) .lp-hero [data-enter-media] {
-    animation: lp-enter var(--dur-enter) var(--ease-out) 80ms both;
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(2) {
+    animation-delay: 50ms;
+  }
+
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(3) {
+    animation-delay: 100ms;
+  }
+
+  .lp-hero[data-enter] .lp-hero-c > :nth-child(4) {
+    animation-delay: 150ms;
+  }
+
+  .lp-hero[data-enter] [data-enter-media] {
+    animation: lp-enter var(--dur-enter) var(--ease-out) 200ms both;
   }
 }
 
@@ -976,8 +1144,14 @@ body:has(.landing-page) {
 
 /* ───────────── Sections (#4 rhythm: --padt above, --padb below, crisp hairline cadence) ───────────── */
 
+/* One section a screen: a section shorter than the screen takes the screen and centres its content.
+   The cap keeps tall monitors from opening empty bands. */
 .lp-section {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: min(100svh, 960px);
   padding: var(--lp-padt) 0 var(--lp-padb);
 }
 
@@ -1027,8 +1201,8 @@ body:has(.landing-page) {
 .lp-card > h3 {
   font-size: 18px;
   line-height: 26px;
-  font-weight: 560;
-  letter-spacing: -0.012em;
+  font-weight: 580;
+  letter-spacing: -0.018em;
   color: var(--lp-ink);
 }
 
@@ -1099,8 +1273,8 @@ body:has(.landing-page) {
 
 .lp-at-rise {
   top: 48px;
-  left: max(24px, 50% - 170px);
-  width: min(340px, 100% - 48px);
+  left: max(24px, 50% - 200px);
+  width: min(400px, 100% - 48px);
 }
 
 .lp-at-right {
@@ -1111,8 +1285,8 @@ body:has(.landing-page) {
 
 .lp-at-low {
   top: 48px;
-  left: max(24px, 50% - 180px);
-  width: min(360px, 100% - 48px);
+  left: max(24px, 50% - 210px);
+  width: min(420px, 100% - 48px);
 }
 
 /* ── Drawn workbench UI fragments (#4 page.css .mini + terminal-run/fragment.css) ── */
@@ -1208,12 +1382,17 @@ body:has(.landing-page) {
   opacity: 0.7;
 }
 
+/* Starts under the line it reports and ends on a line boundary, so it never slices a glyph row. */
 .lp-mini-diag {
   position: absolute;
-  top: 98px;
+  top: 90px;
   right: 16px;
   left: 44px;
-  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  min-height: 41px;
+  padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--lp-r);
   background: var(--bg-elevated);
@@ -1481,7 +1660,16 @@ body:has(.landing-page) {
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
-  grid-column: 1 / span 5;
+  grid-column: 1 / span 6;
+}
+
+/* The heading takes the six columns; the form under it keeps a readable measure. */
+.lp-start-form > :not(h2) {
+  max-width: 520px;
+}
+
+.lp-start-form h2 {
+  margin-bottom: var(--space-6);
 }
 
 .lp-start-list {
@@ -1573,18 +1761,30 @@ body:has(.landing-page) {
 
 .lp-starter {
   display: grid;
-  grid-template-columns: 28px 180px minmax(0, 1fr) 16px;
+  grid-template-columns: 28px 164px minmax(0, 1fr) 16px;
   align-items: center;
   gap: var(--space-4);
+  position: relative;
+  isolation: isolate;
   width: 100%;
   min-height: 68px;
-  padding: 0 var(--space-2) 0 0;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--lp-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+/* The row highlight is a ground behind the row: it bleeds past the list's edges, the content does not. */
+.lp-starter::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-3));
+  z-index: -1;
+  border-radius: var(--lp-r);
+  transition: background-color var(--lp-dur-out) var(--lp-ease);
 }
 
 .lp-starter:disabled {
@@ -1632,6 +1832,10 @@ body:has(.landing-page) {
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .lp-starter:hover:not(:disabled)::before {
+    background: color-mix(in oklab, var(--lp-ink) 5%, transparent);
+  }
+
   .lp-starter:hover:not(:disabled) .lp-starter-go {
     color: var(--lp-ink);
     transition-duration: var(--lp-dur);
@@ -1641,6 +1845,11 @@ body:has(.landing-page) {
     color: var(--accent-text);
     transition-duration: var(--lp-dur);
   }
+}
+
+/* After the hover tint, so a pressed row shows the press. */
+.lp-starter:active:not(:disabled)::before {
+  background: color-mix(in oklab, var(--lp-ink) 9%, transparent);
 }
 
 /* ───────────── The dark band: four browsers and the stately iPhone (#4 ground-inverse) ───────────── */
@@ -1660,22 +1869,45 @@ body:has(.landing-page) {
   color: var(--inv-ink);
 }
 
+/* Heading at the top of the phone, browser tiles level with its foot. */
+.lp-band .lp-split-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
 .lp-browsers {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
+  gap: var(--space-3);
   margin-top: var(--space-8);
 }
 
 .lp-browsers li {
-  display: flex;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
   align-items: center;
-  gap: var(--space-3);
+  column-gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--lp-line);
+  border-radius: var(--lp-r);
+  background: rgb(255 255 255 / 0.03);
+  line-height: 1.35;
 }
 
 .lp-browsers img {
+  grid-row: span 2;
   width: 32px;
   height: 32px;
+}
+
+.lp-browsers b {
+  font-weight: 500;
+}
+
+.lp-browsers span {
+  font-size: var(--t-small);
+  color: var(--lp-muted);
 }
 
 .lp-phone-frame {
@@ -1826,85 +2058,6 @@ body:has(.landing-page) {
 .lp-ph-tabs .is-on {
   color: var(--accent-text);
   font-weight: 500;
-}
-
-.lp-marquee {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  margin-top: var(--space-10);
-}
-
-.lp-marquee-clip {
-  flex: 1;
-  overflow: hidden;
-  mask: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-}
-
-.lp-marquee-track {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  width: max-content;
-  font-size: 16px;
-  font-weight: 500;
-  color: #c2cad6;
-  white-space: nowrap;
-}
-
-.lp-marquee-track li {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-10);
-}
-
-.lp-marquee-track li::after {
-  content: "";
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: rgb(255 255 255 / 0.28);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .lp-marquee-track {
-    animation: lp-marquee 40s linear infinite;
-  }
-
-  .lp-marquee.is-paused .lp-marquee-track {
-    animation-play-state: paused;
-  }
-}
-
-@keyframes lp-marquee {
-  to {
-    transform: translateX(calc(-50% - var(--space-5)));
-  }
-}
-
-.lp-loop-pause {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  /* >= 3:1 against --inv-bg (#111111 light: 5.08:1, #05070b dark: 5.43:1) */
-  border: 1px solid #7d8594;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--lp-ink);
-  cursor: pointer;
-}
-
-.lp-loop-pause svg {
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* ───────────── What runs inside: the list and the living Waffle hub (#4 diagram.css) ───────────── */
@@ -2363,7 +2516,7 @@ body:has(.landing-page) {
   max-width: 64ch;
 }
 
-/* ───────────── Close and footer (#4 close-word + footer-columns) ───────────── */
+/* ───────────── Close and footer (#4 footer-columns) ───────────── */
 
 .lp-closing {
   padding: var(--lp-padt) 0 var(--space-8);
@@ -2387,22 +2540,14 @@ body:has(.landing-page) {
   font-size: var(--t-lead);
 }
 
-.lp-close-word {
-  margin-top: var(--space-12);
-  padding-top: 0.04em;
-  overflow: clip;
-  font: 400 min(25vw, 330px) / 1.02 var(--font-display);
-  letter-spacing: -0.045em;
-  white-space: nowrap;
-  color: var(--lp-ink);
-}
-
 .lp-foot {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--lp-gutter);
   row-gap: var(--space-12);
-  margin-top: var(--space-12);
+  margin-top: var(--space-16);
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--lp-line);
 }
 
 .lp-foot-brand {
@@ -2486,12 +2631,19 @@ body:has(.landing-page) {
     --lp-gut: 48px;
   }
 
+  /* The links centre in the room between the brand and the actions, so they never run under them. */
   .lp-nav-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-4);
   }
 
   .lp-nav-link {
     padding: 0 var(--space-2);
+  }
+
+  /* Beside the phone the text column is too narrow for two tiles a row. */
+  .lp-browsers {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2499,6 +2651,10 @@ body:has(.landing-page) {
   .landing-page {
     --lp-gut: 32px;
     --lp-padt: 96px;
+  }
+
+  .lp-browsers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .lp-nav-links {
@@ -2584,11 +2740,6 @@ body:has(.landing-page) {
     min-height: 44px;
   }
 
-  .lp-loop-pause {
-    width: 44px;
-    height: 44px;
-  }
-
   .lp-hero {
     min-height: 0;
     padding-top: 40px;
@@ -2650,10 +2801,16 @@ body:has(.landing-page) {
     width: 22px;
   }
 
+  /* A phone shows the file scrolled past its imports, which leaves the stage room for the tip
+     however many lines its type wraps to. */
+  .lp-hw-code > li:nth-child(-n + 3) {
+    display: none;
+  }
+
   .lp-hw-tip {
     left: 12px;
     right: 12px;
-    top: 162px;
+    top: 96px;
     max-width: none;
     font-size: 11.5px;
   }
@@ -2733,6 +2890,7 @@ body:has(.landing-page) {
   }
 
   .lp-browsers {
+    grid-template-columns: minmax(0, 1fr);
     margin-top: var(--space-6);
   }
 
@@ -2762,10 +2920,6 @@ body:has(.landing-page) {
     height: 48px;
   }
 
-  .lp-close-word {
-    font-size: 25vw;
-  }
-
   .lp-foot-brand {
     display: none;
   }
@@ -2792,20 +2946,5 @@ body:has(.landing-page) {
 @media (prefers-reduced-motion: reduce) {
   .lp-fx-pause {
     display: none;
-  }
-
-  .lp-marquee-track {
-    flex-wrap: wrap;
-    row-gap: var(--space-2);
-    width: auto;
-  }
-
-  .lp-marquee-track li[aria-hidden="true"],
-  .lp-loop-pause {
-    display: none;
-  }
-
-  .lp-marquee-clip {
-    mask: none;
   }
 }

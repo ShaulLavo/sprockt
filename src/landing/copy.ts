@@ -71,13 +71,15 @@ export const LANDING_COPY = {
   browserFirefox: "Firefox",
   browserSafari: "Desktop Safari",
   browserIphone: "iPhone Safari",
-  marqueePause: "Pause scrolling browser list",
-  marqueePlay: "Resume scrolling browser list",
+  browserPlatformsDesktop: "Windows, macOS, Linux",
+  browserPlatformsMac: "macOS",
+  browserPlatformsIphone: "iOS",
   heroFxPause: "Pause hero background animation",
   heroFxPlay: "Play hero background animation",
   hubPause: "Pause architecture diagram animation",
   hubPlay: "Play architecture diagram animation",
-  showcaseHeroFrame: "Sprockt with App.tsx open, showing the TypeScript hover type of useState.",
+  showcaseHeroFrame:
+    "Sprockt with App.tsx open, showing the TypeScript hover type of useState, beside a live preview of the app on wide screens.",
   showcaseBenchFrame:
     "Sprockt workbench on an iPhone with App.tsx open and the Files, Code, Terminal and Preview tabs below.",
   hoodTitle: "Six open-source engines",

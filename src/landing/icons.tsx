@@ -1,9 +1,7 @@
-// Crisp 24x24 stroke icons. The logo is the 8-tooth sprocket with `< >` brackets from ../ui/SprocktLogo.
+// Crisp 24x24 stroke icons. The brand mark is ../ui/SprocktLogo.
 import type { ReactNode } from "react";
-import { SPROCKT_BRACKETS_PATH, SPROCKT_GEAR_PATH } from "../ui/SprocktLogo";
 
 export type IconName =
-  | "logo"
   | "github"
   | "sun"
   | "moon"
@@ -47,25 +45,6 @@ export type IconName =
 
 function iconBody(name: IconName): ReactNode {
   switch (name) {
-    case "logo":
-      return (
-        <>
-          <path
-            d={SPROCKT_GEAR_PATH}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-          <path
-            d={SPROCKT_BRACKETS_PATH}
-            fill="none"
-            stroke="var(--accent, #1a4be0)"
-            strokeWidth="1.9"
-            strokeLinecap="square"
-          />
-        </>
-      );
     case "github":
       return (
         <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21" />
