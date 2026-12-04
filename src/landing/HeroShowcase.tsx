@@ -1,6 +1,6 @@
-// The stately, cropped-and-faded hero IDE showcase from #4 "Sheet and Biro" (set-a/dir-1 .hw),
-// themed for both light and Night Shift dark. Strictly inert / visual-only: no focusable elements
-// or half-working controls sit inside the cropped showcase.
+// The cropped-and-faded hero IDE showcase: explorer, editor with a TypeScript hover, and (on wide
+// screens) the preview of the app the editor is showing. Themed for light and dark. Strictly inert
+// and visual-only: no focusable elements or half-working controls sit inside the cropped showcase.
 import { LANDING_COPY } from "./copy";
 import { ReactMark } from "./logos";
 import { ShowcaseTokens as Tokens, type ShowcaseLine as Line } from "./Tokens";
@@ -143,7 +143,7 @@ export function HeroShowcase() {
               main.tsx
             </span>
           </div>
-          <div className="lp-hw-ed">
+          <div className="lp-hw-ed" data-testid="hero-editor">
             <div className="lp-hw-tabs">
               <span className="is-on" data-tab-tone="ts">
                 App.tsx
@@ -157,10 +157,24 @@ export function HeroShowcase() {
                 </li>
               ))}
             </ol>
-            <div className="lp-hw-tip">
+            <div className="lp-hw-tip" data-testid="hero-tip">
               <span className="sk">function</span> <span className="sf">useState</span>
               &lt;S&gt;(initialState: S | (() =&gt; S)): [S, Dispatch&lt;SetStateAction&lt;S&gt;&gt;]
               <small>Returns a stateful value, and a function to update it.</small>
+            </div>
+          </div>
+          <div className="lp-hw-pv" data-testid="hero-preview">
+            <div className="lp-hw-pvbar">
+              <svg viewBox="0 0 16 16">
+                <path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.75h-2.75" />
+              </svg>
+              <em>5173</em>
+              <span>/</span>
+            </div>
+            <div className="lp-hw-page">
+              <b>Sprockt</b>
+              <i>count is 3</i>
+              <small>Edit src/App.tsx and save to reload</small>
             </div>
           </div>
         </div>

@@ -56,16 +56,31 @@ function metaScheme(media: string, systemScheme: ColorScheme): ColorScheme {
   return systemScheme;
 }
 
+/**
+ * Lands every theme color in the same frame. Without it, each control that transitions a color
+ * (buttons, links, inputs) fades to the new theme on its own clock after the page around it has
+ * already switched. styles.css turns transitions off while `data-theme-switching` is set.
+ */
+function switchWithoutTransitions(root: HTMLElement, change: () => void): void {
+  root.dataset.themeSwitching = "";
+  change();
+  // Reading layout resolves the new colors now, while transitions are still off.
+  void root.offsetWidth;
+  delete root.dataset.themeSwitching;
+}
+
 /** Writes the document first, so effects that read resolved CSS colors see the new theme. */
 function applyToDocument(next: ThemePreference, systemScheme: ColorScheme): void {
   const root = document.documentElement;
-  if (next === "system") {
-    delete root.dataset.theme;
-    delete root.dataset.wbColorScheme;
-  } else {
+  switchWithoutTransitions(root, () => {
+    if (next === "system") {
+      delete root.dataset.theme;
+      delete root.dataset.wbColorScheme;
+      return;
+    }
     root.dataset.theme = next;
     root.dataset.wbColorScheme = next;
-  }
+  });
   // index.html has one theme-color per system scheme; an explicit choice sets both to its color.
   const metas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
   if (metas.length === 0) {

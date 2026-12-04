@@ -65,25 +65,11 @@ preloadFont(schibstedLatinUrl);
 preloadFont(jetbrainsMonoLatinUrl);
 
 const BROWSERS = [
-  { name: LANDING_COPY.browserChrome, logo: LOGOS.chrome },
-  { name: LANDING_COPY.browserFirefox, logo: LOGOS.firefox },
-  { name: LANDING_COPY.browserSafari, logo: LOGOS.safari },
-  { name: LANDING_COPY.browserIphone, logo: LOGOS.safari },
+  { name: LANDING_COPY.browserChrome, logo: LOGOS.chrome, platforms: LANDING_COPY.browserPlatformsDesktop },
+  { name: LANDING_COPY.browserFirefox, logo: LOGOS.firefox, platforms: LANDING_COPY.browserPlatformsDesktop },
+  { name: LANDING_COPY.browserSafari, logo: LOGOS.safari, platforms: LANDING_COPY.browserPlatformsMac },
+  { name: LANDING_COPY.browserIphone, logo: LOGOS.safari, platforms: LANDING_COPY.browserPlatformsIphone },
 ] as const;
-
-const MARQUEE = [
-  "Chrome on Windows",
-  "Chrome on macOS",
-  "Chrome on Linux",
-  "Firefox on Windows",
-  "Firefox on macOS",
-  "Firefox on Linux",
-  "Safari on macOS",
-  "Safari on iPhone",
-] as const;
-
-/** The marquee runs two copies end to end; the second is hidden from assistive tech. */
-const MARQUEE_LOOP: readonly string[] = (MARQUEE as readonly string[]).concat(MARQUEE);
 
 const STACK = [
   { name: "Waffle", repo: "waffle", role: LANDING_COPY.hoodRoleWaffle },
@@ -134,7 +120,6 @@ export function Landing() {
   const [creatingTemplate, setCreatingTemplate] = useState<TemplateId | undefined>();
   const [createError, setCreateError] = useState<string | undefined>();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [marqueePaused, setMarqueePaused] = useState(false);
   const [heroFxPaused, setHeroFxPaused] = useState(false);
   const [heroFxStill, setHeroFxStill] = useState(false);
   const [heroFxAnimated, setHeroFxAnimated] = useState(false);
@@ -471,13 +456,11 @@ export function Landing() {
 
         <section className="lp-section" id="start" aria-labelledby="start-title">
           <div className="wrap lp-wrap">
-            <div className="lp-section-head">
-              <h2 id="start-title">
-                <Muted lead={LANDING_COPY.templatesTitle} rest={LANDING_COPY.templatesTitleMuted} />
-              </h2>
-            </div>
             <div className={hasRecent ? "lp-start has-recent" : "lp-start"}>
               <div className="lp-start-form">
+                <h2 id="start-title">
+                  <Muted lead={LANDING_COPY.templatesTitle} rest={LANDING_COPY.templatesTitleMuted} />
+                </h2>
                 <form className="lp-open" onSubmit={handleGithubSubmit} noValidate>
                   <label className="lp-field-label" htmlFor="repo-input">
                     {LANDING_COPY.openLabel}
@@ -556,11 +539,16 @@ export function Landing() {
                   </h2>
                   <p>{LANDING_COPY.showcaseLede}</p>
                 </div>
-                <ul className="lp-browsers" aria-label={LANDING_COPY.showcaseBrowsers}>
+                <ul
+                  className="lp-browsers"
+                  aria-label={LANDING_COPY.showcaseBrowsers}
+                  data-testid="browser-list"
+                >
                   {BROWSERS.map((item) => (
                     <li key={item.name}>
                       <img src={item.logo} alt="" width="32" height="32" />
-                      {item.name}
+                      <b>{item.name}</b>
+                      <span>{item.platforms}</span>
                     </li>
                   ))}
                 </ul>
@@ -568,29 +556,6 @@ export function Landing() {
               <div className="lp-phone-frame">
                 <PhoneShowcase />
               </div>
-            </div>
-            <div className={marqueePaused ? "lp-marquee is-paused" : "lp-marquee"}>
-              <div className="lp-marquee-clip">
-                <ul className="lp-marquee-track">
-                  {MARQUEE_LOOP.map((item, index) => (
-                    <li key={index} aria-hidden={index >= MARQUEE.length ? "true" : undefined}>
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <button
-                type="button"
-                className="lp-loop-pause"
-                aria-pressed={marqueePaused}
-                aria-label={marqueePaused ? LANDING_COPY.marqueePlay : LANDING_COPY.marqueePause}
-                title={marqueePaused ? LANDING_COPY.marqueePlay : LANDING_COPY.marqueePause}
-                onClick={() => setMarqueePaused(!marqueePaused)}
-              >
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  {marqueePaused ? <path d="M4 2.8v6.4L9.2 6z" /> : <path d="M4 3v6M8 3v6" />}
-                </svg>
-              </button>
             </div>
           </div>
         </section>

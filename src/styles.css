@@ -230,6 +230,11 @@
   color-scheme: dark;
 }
 
+/* A theme switch lands in one frame (src/ui/theme.ts): no control fades in after the page. */
+:root[data-theme-switching] :is(*, *::before, *::after) {
+  transition: none !important;
+}
+
 /* Multicolor tab tone assignments (shared by editor tabs, terminal tabs and the landing demo). */
 [data-tab-tone="ts"] {
   --tab-accent: var(--tab-ts);

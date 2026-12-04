@@ -472,6 +472,31 @@ async function verifySystemColorScheme(
   }
 }
 
+test("a theme switch recolors controls that transition their colors in the same frame", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+
+  // The secondary hero button transitions its background on hover. Read it in the same task as
+  // the click: a running transition would still report the light color (or a blend of the two).
+  const atSwitch = await page.evaluate(() => {
+    const button = document.querySelector<HTMLElement>(".lp-btn-secondary");
+    const toggle = document.querySelector<HTMLElement>('[data-testid="theme-dark"]');
+    if (!button || !toggle) throw new Error("missing landing controls");
+    const before = getComputedStyle(button).backgroundColor;
+    toggle.click();
+    return { before, after: getComputedStyle(button).backgroundColor };
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme-switching");
+  expect(atSwitch.after).not.toBe(atSwitch.before);
+  await expect(page.locator(".lp-btn-secondary")).toHaveCSS("background-color", atSwitch.after);
+
+  // Hover transitions are back once the switch is done.
+  await expect(page.locator(".lp-btn-secondary")).not.toHaveCSS("transition-duration", "0s");
+});
+
 test("fresh load defaults to the OS color scheme and follows live system preference changes", async ({
   browser,
   baseURL,
@@ -585,6 +610,45 @@ test("desktop nav is dead-centered, showcases are inert, animations have WCAG pa
   await expect(page.getByTestId("hub-pause")).toHaveCount(0);
 });
 
+test("hero showcase pairs the editor with its preview on wide screens and keeps the hover tip inside the editor", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByTestId("landing-page")).toBeVisible();
+  const editor = page.getByTestId("hero-editor");
+  const tip = page.getByTestId("hero-tip");
+  const preview = page.getByTestId("hero-preview");
+
+  // The tip is anchored in the editor pane: it never reaches into the preview or past the window.
+  async function tipOverhang(): Promise<number> {
+    const [editorBox, tipBox] = await Promise.all([editor.boundingBox(), tip.boundingBox()]);
+    expect(editorBox).not.toBeNull();
+    expect(tipBox).not.toBeNull();
+    return tipBox!.x + tipBox!.width - (editorBox!.x + editorBox!.width);
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("count is 3");
+  expect(await tipOverhang()).toBeLessThanOrEqual(0);
+
+  // Below 1280px the editor needs the room for its longest line, so the preview steps aside.
+  async function expectEditorOnly(width: number): Promise<void> {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(preview).toBeHidden();
+    expect(await tipOverhang()).toBeLessThanOrEqual(0);
+  }
+  await expectEditorOnly(1279);
+  await expectEditorOnly(820);
+  await expectEditorOnly(390);
+
+  // Each supported browser names the platforms it runs on.
+  const browsers = page.getByTestId("browser-list").getByRole("listitem");
+  await expect(browsers).toHaveCount(4);
+  await expect(browsers.nth(0)).toContainText("Windows, macOS, Linux");
+  await expect(browsers.nth(3)).toContainText("iOS");
+});
+
 test("hero hides its pause control when WebGL is unavailable and static fallback is active", async ({
   page,
 }) => {
@@ -686,6 +750,5 @@ test("navigation follows viewport boundaries and stays keyboard accessible in re
   await expect(desktopNav).toBeVisible();
   await desktopStart.hover();
   await expect(desktopStart).toHaveCSS("transform", "none");
-  await expect(page.locator(".lp-marquee-track")).toHaveCSS("animation-name", "none");
   await expect(page.getByTestId("hub-pause")).toHaveCount(0);
 });
