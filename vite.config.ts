@@ -98,7 +98,7 @@ export default defineConfig({
       "@singapore-editor/tree-sitter-languages",
     ],
   },
-  build: { target: "esnext", sourcemap: true },
+  build: { target: "esnext" },
   // Each worker is one file. A split worker chunk imports back from the worker's entry file, and
   // WebKit evaluates that entry a second time instead of reusing the running one: the second copy
   // replaces the first's message handler, so in attach mode Waffle's filesystem worker answered
