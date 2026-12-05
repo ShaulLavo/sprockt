@@ -23,7 +23,7 @@
   },
   "vars": {
     "PREVIEW_DOMAIN": "sprockt.dev",
-    "IDE_ORIGINS": "https://sprockt.dev,https://bun.shaulavo.dev",
+    "IDE_ORIGINS": "https://sprockt.dev",
   },
   "routes": [{ "pattern": "*-pv.sprockt.dev/*", "zone_name": "sprockt.dev" }],
 }
