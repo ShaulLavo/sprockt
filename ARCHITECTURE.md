@@ -488,6 +488,10 @@ where the bytes live.
   on every path. All four target browsers need COOP plus COEP for `SharedArrayBuffer`. Safari
   has no `COEP: credentialless`, so `require-corp` is the one mode that works everywhere, and
   every asset (guests, workers, fonts) is served from our own origin.
+- It also sends `Strict-Transport-Security: max-age=31536000` (apex only, no
+  `includeSubDomains`, because tailnet names under `sprockt.dev` are not ours to pin),
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`, the
+  same set as the other product sites.
 - Safari re-checks the headers when it revalidates a worker script: a `304` without them stops
   the worker from starting. The dev and preview servers set them in a Vite plugin for that
   reason. After the first deploy, check that Cloudflare's `304` responses carry them too.
