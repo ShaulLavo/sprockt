@@ -489,7 +489,7 @@ where the bytes live.
   has no `COEP: credentialless`, so `require-corp` is the one mode that works everywhere, and
   every asset (guests, workers, fonts) is served from our own origin.
 - Static asset responses also carry `Strict-Transport-Security: max-age=31536000` (no
-  `includeSubDomains`, because tailnet names under `sprockt.dev` are not ours to pin),
+  `includeSubDomains`, because this site does not own every name under `sprockt.dev`),
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
   `_headers` does not apply to responses the Worker builds itself, such as `/api/*`.
 - Safari re-checks the headers when it revalidates a worker script: a `304` without them stops
