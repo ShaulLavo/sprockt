@@ -443,7 +443,7 @@ where the bytes live.
 
 - `wrangler.jsonc` serves static assets first. The Worker handles the GitHub API and serves the app shell for recognized app routes. Missing worker and guest files return 404.
 - The IDE's route is the apex `sprockt.dev` only, never a wildcard. Sprockt owns all of
-  `sprockt.dev`; the bun-wasm playground is on `bun.shaulavo.dev`.
+  `sprockt.dev`; the bun-wasm playground is on `bun.waffleos.dev`.
 - `wrangler.preview.jsonc`: the preview hosts, `<id>-<port>-pv.sprockt.dev`, as a second
   Worker (`worker/preview.ts`). It is separate so that it can run first on every path of a
   preview host, which must never answer with a file of the IDE, while the IDE's Worker keeps
@@ -453,8 +453,8 @@ where the bytes live.
   1. a proxied wildcard DNS record `*` on `sprockt.dev` (live since 2026-11-26). The names are one label deep, so the
      zone's Universal SSL certificate covers them;
   2. the route `*-pv.sprockt.dev/*` belongs to this repository's `worker/preview.ts` and is
-     deployed from here (decision, 2026-11-26): the bun-wasm playground moved to
-     `bun.shaulavo.dev`, so Sprockt owns all of `sprockt.dev`. The service worker it serves
+     deployed from here (decision, 2026-11-26): the bun-wasm playground moved off
+     `sprockt.dev`, so Sprockt owns all of it. The service worker it serves
      and the IDE page that talks to it come from one bun-wasm version, the pin in
      `package.json`;
   3. the IDE build names the same domain, by running `bun run build` with
