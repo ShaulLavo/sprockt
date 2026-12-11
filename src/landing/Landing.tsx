@@ -40,7 +40,7 @@ import "./workspace-switcher.css";
 
 const SAMPLE_GITHUB_ROUTE: Extract<Route, { kind: "github" }> = {
   kind: "github",
-  owner: "ShaulLavo",
+  owner: "waffle-computer",
   repo: "bash-web",
 };
 const SAMPLE_GITHUB_PATH = routePath(SAMPLE_GITHUB_ROUTE);
