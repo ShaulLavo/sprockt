@@ -11,7 +11,7 @@ Don't work around it in Sprockt. Sprockt owns product policy and the integration
 | Gap in                                                                            | Owning repo                |
 | --------------------------------------------------------------------------------- | -------------------------- |
 | Files, paths, locks, watch, storage, processes, PTY, sockets, preview routing     | `waffle-computer/kernel`   |
-| Bun runtime, package installs, Bun's listener adapter, the isolated preview relay | `ShaulLavo/bun-wasm`       |
+| Bun runtime, package installs, Bun's listener adapter, the isolated preview relay | `waffle-computer/bun-wasm` |
 | Shell behavior                                                                    | `ShaulLavo/bash-web`       |
 | Terminal rendering, VT state, scrollback                                          | `ShaulLavo/ghostty-webgpu` |
 | Editor core, highlighting, find, LSP client, bundled language grammars            | `ShaulLavo/singapore`      |
