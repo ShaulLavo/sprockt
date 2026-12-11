@@ -8,8 +8,8 @@ describe("parseGitHubReleaseTarballUrl", () => {
         "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
       ),
     ).toEqual({
-      owner: "ShaulLavo",
-      repo: "waffle",
+      owner: "waffle-computer",
+      repo: "kernel",
       tag: "programs-v0.0.23",
       asset: "waffle-base-0.0.23.tgz",
     });
