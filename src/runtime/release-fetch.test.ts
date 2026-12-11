@@ -5,11 +5,11 @@ describe("parseGitHubReleaseTarballUrl", () => {
   test("parses valid public tagged GitHub Release .tgz URLs, including slash tags", () => {
     expect(
       parseGitHubReleaseTarballUrl(
-        "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
+        "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
       ),
     ).toEqual({
-      owner: "ShaulLavo",
-      repo: "waffle",
+      owner: "waffle-computer",
+      repo: "kernel",
       tag: "programs-v0.0.23",
       asset: "waffle-base-0.0.23.tgz",
     });
@@ -28,7 +28,7 @@ describe("parseGitHubReleaseTarballUrl", () => {
 
   test.each([
     "https://registry.npmjs.org/react/-/react-19.3.1.tgz",
-    "https://github.com/ShaulLavo/waffle/releases/latest/download/waffle-base.tgz",
+    "https://github.com/waffle-computer/kernel/releases/latest/download/waffle-base.tgz",
     "http://github.com/acme/demo/releases/download/v1/pkg.tgz",
     "https://github.com:8443/acme/demo/releases/download/v1/pkg.tgz",
     "https://user:pass@github.com/acme/demo/releases/download/v1/pkg.tgz",

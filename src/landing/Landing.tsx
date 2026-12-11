@@ -72,12 +72,12 @@ const BROWSERS = [
 ] as const;
 
 const STACK = [
-  { name: "Waffle", repo: "waffle", role: LANDING_COPY.hoodRoleWaffle },
-  { name: "Singapore", repo: "singapore", role: LANDING_COPY.hoodRoleSingapore },
-  { name: "Ghostty WebGPU", repo: "ghostty-webgpu", role: LANDING_COPY.hoodRoleGhostty },
-  { name: "Bun 1.4.5", repo: "bun-wasm", role: LANDING_COPY.hoodRoleBun },
-  { name: "tsrs", repo: "tsrs", role: LANDING_COPY.hoodRoleTsrs },
-  { name: "bash-web", repo: "bash-web", role: LANDING_COPY.hoodRoleBash },
+  { name: "Waffle", repo: "waffle-computer/kernel", role: LANDING_COPY.hoodRoleWaffle },
+  { name: "Singapore", repo: "ShaulLavo/singapore", role: LANDING_COPY.hoodRoleSingapore },
+  { name: "Ghostty WebGPU", repo: "ShaulLavo/ghostty-webgpu", role: LANDING_COPY.hoodRoleGhostty },
+  { name: "Bun 1.4.5", repo: "ShaulLavo/bun-wasm", role: LANDING_COPY.hoodRoleBun },
+  { name: "tsrs", repo: "ShaulLavo/tsrs", role: LANDING_COPY.hoodRoleTsrs },
+  { name: "bash-web", repo: "ShaulLavo/bash-web", role: LANDING_COPY.hoodRoleBash },
 ] as const;
 
 const FAQ = [
@@ -99,7 +99,7 @@ const LICENSE_LINES = [
 ] as const;
 
 function engineUrl(repo: string): string {
-  return `https://github.com/ShaulLavo/${repo}`;
+  return `https://github.com/${repo}`;
 }
 
 /** The seven real starters, plus Blank as the last option. */

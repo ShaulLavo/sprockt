@@ -416,7 +416,7 @@ describe("GitHub proxy: release tarballs", () => {
           }),
     );
     const response = await createGitHubProxy({ fetch })(
-      get("/api/github/release/ShaulLavo/waffle/programs-v0.0.23/waffle-base-0.0.23.tgz"),
+      get("/api/github/release/waffle-computer/kernel/programs-v0.0.23/waffle-base-0.0.23.tgz"),
       { GITHUB_TOKEN: "server-token" },
     );
     expect(response.status).toBe(200);
@@ -426,7 +426,7 @@ describe("GitHub proxy: release tarballs", () => {
     expect(response.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(calls.map((call) => call.url)).toEqual([
-      "https://github.com/ShaulLavo/waffle/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
+      "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.23/waffle-base-0.0.23.tgz",
       ASSET_URL,
     ]);
     for (const call of calls) {

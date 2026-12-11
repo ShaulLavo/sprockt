@@ -3,7 +3,7 @@
 Status: Approved. Milestone 1 (this foundation) is built; the slices at the end build the rest.
 
 Sprockt is a browser IDE served at `sprockt.dev`. Everything runs in the visitor's tab: a
-[Waffle](https://github.com/ShaulLavo/waffle) kernel (filesystem, processes, pipes, loopback
+[Waffle](https://github.com/waffle-computer/kernel) kernel (filesystem, processes, pipes, loopback
 network), [bun-wasm](https://github.com/ShaulLavo/bun-wasm) as the JavaScript runtime and package
 manager, [bash-web](https://github.com/ShaulLavo/bash-web) as the shell,
 [Ghostty WebGPU](https://github.com/ShaulLavo/ghostty-webgpu) as the terminal and
