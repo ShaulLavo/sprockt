@@ -170,24 +170,60 @@ describe("createWaffleFileSystemAdapter", () => {
     await p4;
     expect(resetHandle.adapter.lazy!.getDirectoryState("app").getSnapshot().status).toBe("idle");
 
-    // Ordinary file-change invalidation also invalidates an in-flight read of that directory.
-    const fifth = deferred<DirEntry[]>();
-    const changeHarness = makeHarness({ readdir: async () => fifth.promise });
-    const changeHandle = createWaffleFileSystemAdapter({
-      workspaceId: "ws-change",
-      files: changeHarness.files,
-      store: changeHarness.store,
-    });
-    const p5 = changeHandle.refreshDirectory("pkg");
-    changeHarness.emitChange({ paths: ["pkg/added.ts"] });
-    fifth.resolve([{ name: "stale-before-change.ts", kind: "file" }]);
-    await p5;
-    expect(changeHandle.adapter.lazy!.getDirectoryState("pkg").getSnapshot().status).toBe("idle");
-
     handle.dispose();
     seedHandle.dispose();
     resetHandle.dispose();
-    changeHandle.dispose();
+  });
+
+  test("a change during a listing lets the listing land, then the directory is listed again", async () => {
+    const reads = [deferred<DirEntry[]>(), deferred<DirEntry[]>()];
+    let call = 0;
+    const harness = makeHarness({ readdir: async () => reads[call++]!.promise });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-held",
+      files: harness.files,
+      store: harness.store,
+    });
+    const lazy = handle.adapter.lazy!;
+    const invalidated: string[][] = [];
+    lazy.subscribeInvalidation((event) => invalidated.push(event.directories.slice()));
+    const names = () =>
+      (
+        lazy.getDirectoryState("pkg").getSnapshot() as Extract<DirectoryLoadState, { status: "loaded" }>
+      ).entries.map((entry) => entry.name);
+
+    const first = lazy.loadDirectory("pkg");
+    // Changes keep coming while the listing runs; none of them cancels it.
+    harness.emitChange({ paths: ["pkg/a.ts"] });
+    harness.emitChange({ paths: ["pkg/b.ts"] });
+    expect(invalidated.flat()).not.toContain("pkg");
+    reads[0]!.resolve([{ name: "a.ts", kind: "file" }]);
+    await first;
+    expect(names()).toEqual(["a.ts"]);
+
+    // Once it has landed, the held change invalidates the directory once, and it lists again.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invalidated.filter((directories) => directories.includes("pkg"))).toHaveLength(1);
+    const second = lazy.loadDirectory("pkg");
+    reads[1]!.resolve([
+      { name: "a.ts", kind: "file" },
+      { name: "b.ts", kind: "file" },
+    ]);
+    await second;
+    expect(names()).toEqual(["a.ts", "b.ts"]);
+
+    // A removal still invalidates at once: the tree already shows what it takes away.
+    const third = deferred<DirEntry[]>();
+    reads.push(third);
+    harness.emitChange({ paths: ["pkg/c.ts"] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const before = invalidated.length;
+    const reload = lazy.loadDirectory("pkg");
+    harness.emitChange({ removed: ["pkg/a.ts"] });
+    expect(invalidated.length).toBe(before + 1);
+    third.resolve([{ name: "b.ts", kind: "file" }]);
+    await reload;
+    handle.dispose();
   });
 
   test("keeps clean tabs open when FileService.remove rejects, and closes only clean tabs after success", async () => {
@@ -400,6 +436,60 @@ describe("createWaffleFileSystemAdapter", () => {
       { status: "loaded" }
     >;
     expect(snap.entries.map((entry) => entry.name)).toEqual(["fresh.txt"]);
+    handle.dispose();
+  });
+
+  test("a directory that keeps changing is listed again only after a pause as long as three listings", async () => {
+    const listing = 20;
+    const listedAt: number[] = [];
+    const waits: number[] = [];
+    let entries: DirEntry[] = [];
+    const harness = makeHarness({
+      readdir: async () => {
+        listedAt.push(performance.now());
+        await new Promise((resolve) => setTimeout(resolve, listing));
+        return entries;
+      },
+    });
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-paced",
+      files: harness.files,
+      store: harness.store,
+      sleep: async (ms) => {
+        waits.push(ms);
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      },
+    });
+    const lazy = handle.adapter.lazy!;
+    const names = () =>
+      (
+        lazy.getDirectoryState("many").getSnapshot() as Extract<DirectoryLoadState, { status: "loaded" }>
+      ).entries.map((entry) => entry.name);
+
+    // The first listing starts at once.
+    await lazy.loadDirectory("many");
+    expect(waits).toEqual([]);
+
+    // A change right after it: the next listing waits, then shows the change.
+    entries = [{ name: "0.txt", kind: "file" }];
+    harness.emitChange({ paths: ["many/0.txt"] });
+    await lazy.loadDirectory("many", { force: true });
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(listing);
+    expect(listedAt[1]! - listedAt[0]!).toBeGreaterThanOrEqual(listing * 3);
+    expect(names()).toEqual(["0.txt"]);
+
+    // A change made while a listing waits is in the listing that follows the wait.
+    entries = [{ name: "0.txt", kind: "file" }];
+    harness.emitChange({ paths: ["many/1.txt"] });
+    const reload = lazy.loadDirectory("many", { force: true });
+    entries = [
+      { name: "0.txt", kind: "file" },
+      { name: "1.txt", kind: "file" },
+    ];
+    harness.emitChange({ paths: ["many/1.txt"] });
+    await reload;
+    expect(names()).toEqual(["0.txt", "1.txt"]);
     handle.dispose();
   });
 });

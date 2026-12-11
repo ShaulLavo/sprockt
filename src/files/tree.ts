@@ -51,13 +51,16 @@ export function touchesProject(names: readonly (string | null)[]): boolean {
   return names.some((name) => name === null || toProjectPath(name) !== undefined);
 }
 
+/**
+ * One collator for every comparison: `localeCompare` with options builds a new one on each call,
+ * which makes sorting a 15,000-entry directory about ten times slower.
+ */
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 /** Folders first, then by name, the way the explorer lists a directory. */
 function compareEntries(a: DirEntry, b: DirEntry): number {
   if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
-  return (
-    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) ||
-    (a.name < b.name ? -1 : 1)
-  );
+  return nameCollator.compare(a.name, b.name) || (a.name < b.name ? -1 : 1);
 }
 
 export function sortEntries(entries: readonly DirEntry[]): DirEntry[] {

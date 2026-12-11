@@ -60,7 +60,7 @@ export interface ProjectFiles extends FileService {
 /** How long changes are gathered before the explorer is told: an install touches many files. */
 const COALESCE_MS = 50;
 /** Files inspected, checked, read or written at once in bulk operations, to bound memory and in-flight RPCs. */
-const BATCH = 8;
+const POOL = 8;
 
 interface Pending {
   paths: Set<string>;
@@ -132,59 +132,44 @@ function createStatCache(
   };
 }
 
-function collectFulfilled<R>(outcomes: readonly PromiseSettledResult<R>[]): R[] {
-  const values: R[] = [];
-  for (const outcome of outcomes) {
-    if (outcome.status === "rejected") throw outcome.reason;
-    values.push(outcome.value);
-  }
-  return values;
-}
-
-async function inBatches<T>(
+/**
+ * Runs `work` on every item, at most `POOL` at a time: the next item starts as soon as one
+ * finishes, so the filesystem worker always has a request waiting instead of idling while a whole
+ * batch makes its way back. After the first failure no item starts; the ones running settle, then
+ * that failure is thrown.
+ */
+async function forEachInPool<T>(
   items: readonly T[],
-  work: (item: T, isAborted: () => boolean) => Promise<void>,
+  work: (item: T, isAborted: () => boolean, index: number) => Promise<void>,
 ): Promise<void> {
-  let aborted = false;
+  let next = 0;
   let failed = false;
   let firstError: unknown;
-  const fail = (error: unknown) => {
-    aborted = true;
-    if (failed) return;
-    failed = true;
-    firstError = error;
-  };
-  const runOne = async (item: T) => {
-    if (aborted) return;
-    try {
-      await work(item, () => aborted);
-    } catch (error) {
-      fail(error);
-      throw error;
+  const isAborted = () => failed;
+  const lane = async (): Promise<void> => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        // Each lane runs its items one after another; the lanes run side by side.
+        // oxlint-disable-next-line no-await-in-loop
+        await work(items[index]!, isAborted, index);
+      } catch (error) {
+        if (failed) continue;
+        failed = true;
+        firstError = error;
+      }
     }
   };
-  for (let start = 0; start < items.length; start += BATCH) {
-    if (aborted) break;
-    // Each batch settles completely before the next starts or an error escapes.
-    // oxlint-disable-next-line no-await-in-loop
-    const outcomes = await Promise.allSettled(items.slice(start, start + BATCH).map(runOne));
-    for (const outcome of outcomes) {
-      if (outcome.status === "rejected") fail(outcome.reason);
-    }
-  }
+  await Promise.all(Array.from({ length: Math.min(POOL, items.length) }, lane));
   if (failed) throw firstError;
 }
 
-async function mapInBatches<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
+/** `work`'s results in the order of `items`, run as `forEachInPool` runs them. */
+async function mapInPool<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
-  for (let start = 0; start < items.length; start += BATCH) {
-    // Each batch settles completely before the next starts or an error escapes.
-    // oxlint-disable-next-line no-await-in-loop
-    const outcomes = await Promise.allSettled(
-      items.slice(start, start + BATCH).map(async (item) => work(item)),
-    );
-    results.push(...collectFulfilled(outcomes));
-  }
+  await forEachInPool(items, async (item, _isAborted, index) => {
+    results[index] = await work(item);
+  });
   return results;
 }
 
@@ -507,12 +492,12 @@ export function createProjectFiles(
   ): Promise<void> {
     const rooted = await getRooted();
     const stats = createStatCache(rooted, runRootedRead);
-    const planned = await mapInBatches(entries, async ([path, content]) => ({
+    const planned = await mapInPool(entries, async ([path, content]) => ({
       path,
       content,
       plan: await preflightDestination(stats, path),
     }));
-    await inBatches(planned, async (item, isAborted) => {
+    await forEachInPool(planned, async (item, isAborted) => {
       if (isAborted()) return;
       effects.partial.push(item.path);
       await runRooted(
@@ -557,11 +542,11 @@ export function createProjectFiles(
       async (effects) => {
         const rooted = await getRooted();
         const stats = createStatCache(rooted, runRootedRead);
-        const planned = await mapInBatches(accepted, async (item) => ({
+        const planned = await mapInPool(accepted, async (item) => ({
           ...item,
           plan: await preflightDestination(stats, item.path),
         }));
-        await inBatches(planned, (item, isAborted) => uploadEntry(rooted, item, isAborted, effects));
+        await forEachInPool(planned, (item, isAborted) => uploadEntry(rooted, item, isAborted, effects));
       },
       accepted.map((item) => item.path),
     );
@@ -734,7 +719,7 @@ export function createProjectFiles(
       const skipped: string[] = [];
       for (const path of await projectFiles()) (isPortablePath(path) ? portable : skipped).push(path);
       const entries: { path: string; bytes: Uint8Array }[] = [];
-      await inBatches(portable, async (path) => {
+      await forEachInPool(portable, async (path) => {
         const bytes = await readBytes(path);
         if (bytes) entries.push({ path, bytes });
       });
