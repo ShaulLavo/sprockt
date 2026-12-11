@@ -321,6 +321,19 @@ describe("importGitHubRepo", () => {
     expect(error.retryAfter).toBe(30);
   });
 
+  test("shows an unknown proxy error code's message as an upstream failure", async () => {
+    const fetch = mockFetch({
+      "/api/github/repo/acme/demo": {
+        status: 502,
+        body: { error: "brand-new-code", message: "The proxy is updating.", retryAfter: "soon" },
+      },
+    });
+    const error = await importError(importGitHubRepo(source("acme/demo"), { fetch }));
+    expect(error.code).toBe("upstream");
+    expect(error.message).toBe("The proxy is updating.");
+    expect(error.retryAfter).toBeUndefined();
+  });
+
   test.each<[number, GitHubErrorCode]>([
     [404, "not-found"],
     [429, "rate-limited"],
