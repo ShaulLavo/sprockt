@@ -35,7 +35,7 @@ describe("MemoryFs with writeFiles", () => {
     expect(await fs.stat("proj/src")).toEqual({ kind: "directory", size: 0, mode: 0o755 });
     expect(await fs.stat("proj/run.sh")).toEqual({ kind: "file", size: 2, mode: 0o755 });
     expect(await fs.stat("proj/missing")).toBeUndefined();
-    const names = (await fs.readdir("proj")).map((entry) => `${entry.kind}:${entry.name}`).sort();
+    const names = (await fs.readdir("proj")).map((entry) => `${entry.kind}:${entry.name}`).toSorted();
     expect(names).toEqual(["directory:node_modules", "directory:src", "file:run.sh"]);
     expect(await fs.stat("proj/src/deep/a.ts")).toEqual({ kind: "file", size: 1, mode: 0o644 });
   });

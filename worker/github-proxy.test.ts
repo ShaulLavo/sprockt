@@ -210,7 +210,7 @@ describe("GitHub proxy: matching refs", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ branches: ["feature/x", "feature-y"], tags: ["feature"] });
-    expect(calls.map((call) => call.url).sort()).toEqual([
+    expect(calls.map((call) => call.url).toSorted()).toEqual([
       "https://api.github.com/repos/acme/demo",
       "https://api.github.com/repos/acme/demo/git/matching-refs/heads/feature",
       "https://api.github.com/repos/acme/demo/git/matching-refs/tags/feature",

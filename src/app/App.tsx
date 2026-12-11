@@ -35,7 +35,7 @@ function page(route: Route) {
       return <ImportPage key={routePath(route)} route={route} />;
     case "share":
       return <SharePage />;
-    default:
+    case "not-found":
       return <NotFound />;
   }
 }

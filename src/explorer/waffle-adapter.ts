@@ -105,7 +105,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
 
   async function awaitSlotSettled(slot: DirSlot, initial: Promise<void>): Promise<void> {
     let current: Promise<void> | null = initial;
-    while (current) {
+    while (current !== null) {
       // oxlint-disable-next-line no-await-in-loop
       await current;
       if (disposed || !slot.inFlight || slot.inFlight === current) break;

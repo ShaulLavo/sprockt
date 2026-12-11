@@ -12,9 +12,13 @@ export type PreviewKind = "isolated" | "none";
 const DOMAIN = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/;
 
 /** The preview domain a build names, or undefined when it names none. A malformed one throws. */
+function defaultDomain(build: PreviewBuild): string | undefined {
+  return build.DEV ? "localhost" : undefined;
+}
+
 export function previewDomain(build: PreviewBuild): string | undefined {
   const configured = build.VITE_SPROCKT_PREVIEW_DOMAIN?.trim().toLowerCase();
-  const domain = configured || (build.DEV ? "localhost" : undefined);
+  const domain = configured === undefined || configured === "" ? defaultDomain(build) : configured;
   if (!domain) return undefined;
   if (!DOMAIN.test(domain)) throw new Error(`VITE_SPROCKT_PREVIEW_DOMAIN is not a host name: ${domain}`);
   return domain;

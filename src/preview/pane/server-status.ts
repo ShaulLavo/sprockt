@@ -11,7 +11,7 @@ export const portLabel = (port: number): string => fill(ui.port, { port });
  * dev server. The preview address is the same for both.
  */
 export function listedPorts(local: readonly number[], remote: readonly number[]): number[] {
-  return Array.from(new Set(local.concat(remote))).sort((a, b) => a - b);
+  return Array.from(new Set(local.concat(remote))).toSorted((a, b) => a - b);
 }
 
 export const samePorts = (a: readonly number[], b: readonly number[]): boolean =>

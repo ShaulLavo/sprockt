@@ -1,7 +1,7 @@
 import { firstSegment, normalizePath } from "../../lib/fs/path.ts";
 import type { FileEntry } from "../../lib/fs/types.ts";
 import { decompressionStream, defaultFetch, type Fetch } from "../../lib/bytes.ts";
-import { GitHubImportError, type ProxyErrorBody, type RepoInfo } from "./errors.ts";
+import { GitHubImportError, isGitHubErrorCode, type ProxyErrorBody, type RepoInfo } from "./errors.ts";
 import { encodeRefPath, isCommitSha, isRefName } from "./names.ts";
 import { chooseSplit, refCandidates, type GitHubSource, type MatchingRefs, type RefSplit } from "./source.ts";
 import { createTarDecoder, type ParsedTarEntry, type TarHeader } from "modern-tar";
@@ -208,9 +208,21 @@ async function request(context: Context, url: string): Promise<Response> {
 }
 
 async function responseError(response: Response, context: Context): Promise<GitHubImportError> {
-  const body = (await response.json().catch(() => undefined)) as Partial<ProxyErrorBody> | undefined;
+  const body = (await response.json().catch(() => undefined)) as
+    | { readonly [Key in keyof ProxyErrorBody]?: unknown }
+    | undefined;
   const name = `${context.source.owner}/${context.source.repo}`;
-  if (body?.error && body.message) return new GitHubImportError(body.error, body.message, body.retryAfter);
+  if (
+    typeof body?.error === "string" &&
+    body.error !== "" &&
+    typeof body.message === "string" &&
+    body.message !== ""
+  ) {
+    // A code this build does not know, from a newer proxy or an intermediary, still shows its message.
+    const code = isGitHubErrorCode(body.error) ? body.error : "upstream";
+    const retryAfter = typeof body.retryAfter === "number" ? body.retryAfter : undefined;
+    return new GitHubImportError(code, body.message, retryAfter);
+  }
   if (response.status === 404) {
     return new GitHubImportError("not-found", `${name} was not found, or it is private.`);
   }

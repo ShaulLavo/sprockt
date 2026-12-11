@@ -321,6 +321,19 @@ describe("importGitHubRepo", () => {
     expect(error.retryAfter).toBe(30);
   });
 
+  test("shows an unknown proxy error code's message as an upstream failure", async () => {
+    const fetch = mockFetch({
+      "/api/github/repo/acme/demo": {
+        status: 502,
+        body: { error: "brand-new-code", message: "The proxy is updating.", retryAfter: "soon" },
+      },
+    });
+    const error = await importError(importGitHubRepo(source("acme/demo"), { fetch }));
+    expect(error.code).toBe("upstream");
+    expect(error.message).toBe("The proxy is updating.");
+    expect(error.retryAfter).toBeUndefined();
+  });
+
   test.each<[number, GitHubErrorCode]>([
     [404, "not-found"],
     [429, "rate-limited"],
@@ -498,16 +511,16 @@ describe("importGitHubRepo with a real git archive", () => {
 
     const whole = await importGitHubRepo(source("/github/acme/demo/tree/main"), { fetch });
     expect(whole.commit).toBe(sha);
-    expect(whole.files.map((file) => [file.path, file.mode]).sort()).toEqual(
+    expect(whole.files.map((file) => [file.path, file.mode]).toSorted()).toEqual(
       [
         [`${longDir}/ünïcødé file.txt`, 0o644],
         ["pkg/package.json", 0o644],
         ["pkg/src/index.ts", 0o644],
         ["run.sh", 0o755],
-      ].sort(),
+      ].toSorted(),
     );
 
     const sub = await importGitHubRepo(source("/github/acme/demo/tree/main/pkg"), { fetch });
-    expect(sub.files.map((file) => file.path).sort()).toEqual(["package.json", "src/index.ts"]);
+    expect(sub.files.map((file) => file.path).toSorted()).toEqual(["package.json", "src/index.ts"]);
   }, 60_000); // Hang cap only: five real git spawns take seconds on a loaded host.
 });

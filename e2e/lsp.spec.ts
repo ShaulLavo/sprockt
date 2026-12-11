@@ -117,7 +117,8 @@ const errorRanges = (page: Page) =>
     const texts: string[] = [];
     for (const [name, highlight] of CSS.highlights) {
       if (!name.includes("lsp-plugin-error")) continue;
-      for (const range of highlight) texts.push(range.toString());
+      // Highlights hold Range objects, whose toString() is the covered text.
+      for (const range of highlight) if (range instanceof Range) texts.push(range.toString());
     }
     return texts;
   });

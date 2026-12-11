@@ -141,7 +141,7 @@ function selectWorkspaceDirs(paths: Iterable<string>, matcher: WorkspaceMatcher)
     const dir = path.slice(0, -"/package.json".length);
     if (matcher.matches(dir)) dirs.add(dir);
   }
-  return Array.from(dirs).sort();
+  return Array.from(dirs).toSorted();
 }
 
 /** Finds relative directories containing a `package.json` that match workspace patterns. */

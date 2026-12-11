@@ -1,14 +1,21 @@
-export type GitHubErrorCode =
-  | "invalid-source"
-  | "not-found"
-  | "private"
-  | "rate-limited"
-  | "too-large"
-  | "too-many-files"
-  | "subdir-not-found"
-  | "bad-archive"
-  | "network"
-  | "upstream";
+const gitHubErrorCodes = [
+  "invalid-source",
+  "not-found",
+  "private",
+  "rate-limited",
+  "too-large",
+  "too-many-files",
+  "subdir-not-found",
+  "bad-archive",
+  "network",
+  "upstream",
+] as const;
+
+export type GitHubErrorCode = (typeof gitHubErrorCodes)[number];
+
+export function isGitHubErrorCode(value: unknown): value is GitHubErrorCode {
+  return gitHubErrorCodes.some((code) => code === value);
+}
 
 /** A failure the UI can show as is: `message` is written for the person importing. */
 export class GitHubImportError extends Error {

@@ -101,7 +101,7 @@ export async function searchProject(
   async function runBatches(): Promise<void> {
     const listed = await files.list({ signal: request.signal });
     if (request.signal.aborted) return;
-    const paths = listed.filter((path) => (!include || include(path)) && !exclude?.(path)).sort();
+    const paths = listed.filter((path) => (!include || include(path)) && !exclude?.(path)).toSorted();
     for (let start = 0; start < paths.length && total < MAX_MATCHES; start += BATCH_SIZE) {
       const batch = paths.slice(start, start + BATCH_SIZE);
       // One extra match distinguishes a full result from a cut-off result in the final batch.
