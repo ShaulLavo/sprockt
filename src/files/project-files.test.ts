@@ -847,6 +847,60 @@ test("writeMany of 1,500 files bounds concurrent filesystem RPCs on both fresh a
   }
 });
 
+test("a slow write does not hold back the rest of a bulk write: the next file starts as each one finishes", async () => {
+  const waffle = createWaffleTestFilesystem();
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
+  const writtenBeforeSlow: string[] = [];
+  let slowDone = false;
+  const gated: ProjectFilesystem = {
+    ...waffle.filesystem,
+    async bindRoot(rootPath) {
+      const rooted = await waffle.filesystem.bindRoot(rootPath);
+      return {
+        path: rooted.path,
+        stat: (path, options) => rooted.stat(path, options),
+        readFile: (path, options) => rooted.readFile(path, options),
+        mkdirp: (path, options) => rooted.mkdirp(path, options),
+        writeFileDurable: (path, data, options) => rooted.writeFileDurable(path, data, options),
+        remove: (path, condition) => rooted.remove(path, condition),
+        move: (from, to, options) => rooted.move(from, to, options),
+        async writeFile(path, data, options) {
+          if (path === "slow.txt") {
+            await slowGate;
+            slowDone = true;
+          } else if (!slowDone) {
+            writtenBeforeSlow.push(path);
+          }
+          return rooted.writeFile(path, data, options);
+        },
+      };
+    },
+  };
+  const service = createProjectFiles(gated, noWatch);
+  try {
+    const files: Record<string, string> = { "slow.txt": "slow" };
+    for (let index = 0; index < 100; index += 1) files[`fast-${index}.txt`] = `${index}`;
+    const writing = service.writeMany(files);
+    // Every other file is written while the slow one is still running. Bounded: a pool that
+    // waited for the slow write would stop after the first few files and never get here.
+    for (let tick = 0; tick < 1000 && writtenBeforeSlow.length < 100; tick += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(writtenBeforeSlow).toHaveLength(100);
+    releaseSlow();
+    await writing;
+    expect(waffle.fileCount()).toBe(101);
+  } finally {
+    releaseSlow();
+    service.dispose();
+    waffle.dispose();
+  }
+});
+
 test("writeMany of 1,500 files still rejects atomically with bounded RPCs when the last path escapes", async () => {
   const waffle = createWaffleTestFilesystem({
     links: { "/workspace/out": "/etc" },

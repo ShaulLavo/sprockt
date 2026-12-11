@@ -28,7 +28,29 @@ interface DirSlot {
   inFlight: Promise<void> | null;
   generation: number;
   stale: boolean;
+  /** When the next listing may start: the last one's end plus its duration times `LISTING_PACE`. */
+  nextListingAt: number;
+  /** The directory changed while a listing was pending: invalidate it once that listing lands. */
+  changedWhileListing: boolean;
 }
+
+/**
+ * A directory changing without pause (a bulk write, an unpacking archive) is listed again after
+ * every change batch. Each listing copies the whole directory out of the filesystem worker that is
+ * also doing the writes, so listing back to back costs time proportional to the directory's size
+ * on every batch: quadratic in the number of files written. Waiting this many times the last
+ * listing's duration before the next one keeps listings to a quarter of the time. A small
+ * directory lists in a millisecond or two, so its wait is too short to see.
+ *
+ * A change to a directory whose listing is pending does not cancel that listing: the listing
+ * lands, then the directory is invalidated once more. Cancelling it would starve the directory
+ * whenever changes come faster than it lists, and it would never show at all.
+ */
+const LISTING_PACE = 3;
+/** A shorter wait is not worth a timer: the directory lists at once. */
+const MIN_LISTING_WAIT_MS = 1;
+/** One stalled listing (a throttled tab, a sleeping machine) holds the next one back no longer. */
+const MAX_LISTING_WAIT_MS = 2_000;
 
 export interface WaffleAdapterOptions {
   readonly workspaceId: string;
@@ -36,7 +58,11 @@ export interface WaffleAdapterOptions {
   readonly store: SprocktEditor;
   readonly onDirectoryListed?: (dirPath: string, entries: readonly DirEntry[]) => void;
   readonly onPathsMoved?: (moves: readonly { readonly from: string; readonly to: string }[]) => void;
+  /** Waits `ms` before a paced listing. Tests replace it to see the waits. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface WaffleFileSystemHandle {
   readonly adapter: FileSystemAdapter;
@@ -53,7 +79,7 @@ export interface WaffleFileSystemHandle {
 }
 
 export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): WaffleFileSystemHandle {
-  const { workspaceId, files, store, onDirectoryListed, onPathsMoved } = options;
+  const { workspaceId, files, store, onDirectoryListed, onPathsMoved, sleep = pause } = options;
   const slots = new Map<string, DirSlot>();
   const invalidationListeners = new Set<(event: LazyInvalidationEvent) => void>();
   let disposed = false;
@@ -69,6 +95,8 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       inFlight: null,
       generation: 0,
       stale: false,
+      nextListingAt: 0,
+      changedWhileListing: false,
       subscribable: {
         getSnapshot: () => slot.state,
         subscribe(listener) {
@@ -103,6 +131,28 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
     setSlotState(slot, { status: "loaded", entries });
   }
 
+  function emitInvalidation(event: LazyInvalidationEvent): void {
+    for (const listener of invalidationListeners) listener(event);
+  }
+
+  /**
+   * Invalidates a directory whose change was held while it listed. On the next task, so the
+   * caller that asked for the listing takes it in before it hears the directory changed again.
+   */
+  function invalidateHeldChange(dir: string, slot: DirSlot): void {
+    if (!slot.changedWhileListing) return;
+    slot.changedWhileListing = false;
+    setTimeout(() => {
+      if (disposed || slots.get(dir) !== slot) return;
+      if (slot.inFlight) {
+        slot.changedWhileListing = true;
+        return;
+      }
+      invalidateSlot(slot);
+      emitInvalidation({ reset: false, directories: [dir], operations: [] });
+    }, 0);
+  }
+
   async function awaitSlotSettled(slot: DirSlot, initial: Promise<void>): Promise<void> {
     let current: Promise<void> | null = initial;
     while (current !== null) {
@@ -126,8 +176,19 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
 
     const gen = ++slot.generation;
     const request = (async () => {
+      const wait = Math.min(slot.nextListingAt - performance.now(), MAX_LISTING_WAIT_MS);
+      if (wait >= MIN_LISTING_WAIT_MS) {
+        await sleep(wait);
+        // A newer request, a seed or a reset took over while this one waited.
+        if (disposed || slot.generation !== gen) return;
+      }
+      // A change held while this request waited is in the listing it is about to take.
+      slot.changedWhileListing = false;
+      const started = performance.now();
       try {
         const raw = await files.readdir(dir);
+        const ended = performance.now();
+        slot.nextListingAt = ended + (ended - started) * LISTING_PACE;
         if (disposed || slot.generation !== gen) return;
         const list = raw ?? [];
         slot.stale = false;
@@ -148,6 +209,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       await request;
     } finally {
       if (slot.inFlight === request) slot.inFlight = null;
+      if (slot.inFlight === null) invalidateHeldChange(dir, slot);
     }
     // Wait for any superseding reload to publish before resolving so callers
     // (such as workbench's stale-directory reload check) never observe the pre-reload snapshot.
@@ -165,7 +227,7 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
         directories: [],
         operations: [],
       };
-      for (const listener of invalidationListeners) listener(resetEvent);
+      emitInvalidation(resetEvent);
       return;
     }
 
@@ -194,21 +256,24 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       markPathAndAncestors(m.to);
     }
 
-    for (const dir of directories) {
-      const slot = slots.get(dir);
-      if (slot) invalidateSlot(slot);
-    }
-
-    if (directories.size === 0 && change.moves.length === 0 && change.removed.length === 0) return;
     const operations: LazyInvalidationOperation[] = change.moves
       .map((m): LazyInvalidationOperation => ({ kind: "move", from: m.from, to: m.to }))
       .concat(change.removed.map((path): LazyInvalidationOperation => ({ kind: "remove", path })));
-    const event: LazyInvalidationEvent = {
-      reset: false,
-      directories: Array.from(directories),
-      operations,
-    };
-    for (const listener of invalidationListeners) listener(event);
+    // Moves and removals change what the tree already shows, so they invalidate at once.
+    const holdable = operations.length === 0;
+    const invalidated: string[] = [];
+    for (const dir of directories) {
+      const slot = slots.get(dir);
+      if (holdable && slot?.inFlight) {
+        slot.changedWhileListing = true;
+        continue;
+      }
+      if (slot) invalidateSlot(slot);
+      invalidated.push(dir);
+    }
+
+    if (invalidated.length === 0 && holdable) return;
+    emitInvalidation({ reset: false, directories: invalidated, operations });
   });
 
   async function moveOne(rawFrom: string, rawTo: string): Promise<void> {
