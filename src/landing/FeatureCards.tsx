@@ -119,7 +119,7 @@ const WORKSPACES: readonly (readonly [logo: string, name: string, state: string]
   ["vite-react", "my-app", "Open in 2 tabs"],
   ["hono", "api-notes", "Saved"],
   ["astro", "docs-site", "Saved"],
-  ["github", "ShaulLavo/bash-web", "Saved"],
+  ["github", "waffle-computer/bash-web", "Saved"],
   ["sveltekit", "kit-blog", "Saved"],
   ["next-app", "next-shop", "Saved"],
 ];

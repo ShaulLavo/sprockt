@@ -55,7 +55,7 @@ test("landing renders cleanly without loading workbench or Waffle runtime code a
 
   await page.goto("/");
   await page.getByTestId("sample-repo-link").click();
-  await expect(page).toHaveURL(/\/github\/ShaulLavo\/bash-web$/);
+  await expect(page).toHaveURL(/\/github\/waffle-computer\/bash-web$/);
 });
 
 test("clicking a template creates a workspace whose files exist and survive reload", async ({ page }) => {
