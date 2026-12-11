@@ -449,6 +449,9 @@ test("the ZIP download holds the project's files, leaves node_modules out, and r
 test("the ZIP download finishes when a worker-deflated file comes before 15,000 small files", async ({
   page,
 }, testInfo) => {
+  // Writing and zipping 15,001 files takes about four minutes in WebKit on a hosted runner, at the
+  // default cap. This is a hang cap, not a speed check.
+  test.setTimeout(600_000);
   await newWorkspace(page);
   await expect.poll(() => page.evaluate(() => globalThis.sprockt?.workspace !== undefined)).toBe(true);
   await page.evaluate(async (big) => {
