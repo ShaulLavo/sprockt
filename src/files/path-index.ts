@@ -176,7 +176,8 @@ export async function walkPrunedProjectPaths(client: WalkClient, fsRoot: number)
   } finally {
     if (cursor !== null) void client.asyncCall("walkClose", [cursor]).catch(() => {});
   }
-  return Object.freeze(files.sort());
+  files.sort();
+  return Object.freeze(files);
 }
 
 /** Single-operation fallback using `listFiles(PROJECT_ROOT)` (direct node walk, no symlink traversal). */
@@ -189,7 +190,8 @@ export async function listProjectPaths(filesystem: {
     const relative = projectRelative(absolute);
     if (relative && !isHeavyPath(relative) && isProjectPath(relative)) files.push(relative);
   }
-  return Object.freeze(files.sort());
+  files.sort();
+  return Object.freeze(files);
 }
 
 export interface WafflePathCrawlerHost {

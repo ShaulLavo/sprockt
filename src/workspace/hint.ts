@@ -60,7 +60,7 @@ function readPendingWorkspaceName(id: string): string | undefined {
   if (fallback) return fallback;
   try {
     const raw = localStorage.getItem(WORKSPACE_PENDING_NAME_PREFIX + id)?.trim();
-    return raw || undefined;
+    return raw === "" ? undefined : raw;
   } catch {
     return undefined;
   }

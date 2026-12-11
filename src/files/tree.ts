@@ -83,7 +83,9 @@ function insert(roots: TreeNode[], file: string): void {
 
 function sortTree(nodes: TreeNode[]): TreeNode[] {
   for (const node of nodes) sortTree(node.children);
-  return nodes.sort(compareEntries);
+  // Children are sorted in place: the recursive calls above rely on it.
+  nodes.sort(compareEntries);
+  return nodes;
 }
 
 /** Builds a tree from project-relative file paths: directories first, then by name. */

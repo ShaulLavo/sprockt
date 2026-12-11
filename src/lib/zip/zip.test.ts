@@ -108,7 +108,7 @@ describe("createZipBlob", () => {
     expect(blob.type).toBe("application/zip");
     const zip = new Uint8Array(await blob.arrayBuffer());
     const unzipped = unzipSync(zip);
-    expect(Object.keys(unzipped).sort()).toEqual(entries.map((entry) => entry.path).sort());
+    expect(Object.keys(unzipped).toSorted()).toEqual(entries.map((entry) => entry.path).toSorted());
     for (const entry of entries) expect(unzipped[entry.path]).toEqual(new Uint8Array(entry.bytes));
     const modes = centralModes(zip);
     expect(modes.get("bin/run.sh")).toBe(0o755);

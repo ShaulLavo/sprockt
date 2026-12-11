@@ -106,7 +106,7 @@ async function serveProxyRequest(
       return;
     }
     response.statusCode = proxied.status;
-    proxied.headers.forEach((value, key) => response.setHeader(key, value));
+    for (const [key, value] of proxied.headers) response.setHeader(key, value);
     if (!proxied.body || method === "HEAD") {
       response.end();
       return;

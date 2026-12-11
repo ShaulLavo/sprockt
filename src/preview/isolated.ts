@@ -70,7 +70,7 @@ export function createIsolatedPreviewTransport(options: IsolatedPreviewOptions):
   });
 
   const servers = (): PreviewServer[] =>
-    Array.from(listed.keys(), (port) => ({ port })).sort((a, b) => a.port - b.port);
+    Array.from(listed.keys(), (port) => ({ port })).toSorted((a, b) => a.port - b.port);
 
   function announce(): void {
     const current = servers();

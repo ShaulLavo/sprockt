@@ -498,16 +498,16 @@ describe("importGitHubRepo with a real git archive", () => {
 
     const whole = await importGitHubRepo(source("/github/acme/demo/tree/main"), { fetch });
     expect(whole.commit).toBe(sha);
-    expect(whole.files.map((file) => [file.path, file.mode]).sort()).toEqual(
+    expect(whole.files.map((file) => [file.path, file.mode]).toSorted()).toEqual(
       [
         [`${longDir}/ünïcødé file.txt`, 0o644],
         ["pkg/package.json", 0o644],
         ["pkg/src/index.ts", 0o644],
         ["run.sh", 0o755],
-      ].sort(),
+      ].toSorted(),
     );
 
     const sub = await importGitHubRepo(source("/github/acme/demo/tree/main/pkg"), { fetch });
-    expect(sub.files.map((file) => file.path).sort()).toEqual(["package.json", "src/index.ts"]);
+    expect(sub.files.map((file) => file.path).toSorted()).toEqual(["package.json", "src/index.ts"]);
   }, 60_000); // Hang cap only: five real git spawns take seconds on a loaded host.
 });

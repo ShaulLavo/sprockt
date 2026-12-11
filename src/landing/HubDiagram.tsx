@@ -203,13 +203,13 @@ function computeLayout(
   const rawEvents: FireEvent[] = [];
   const gap = 0.28;
   let end0 = 0.5;
-  edges.forEach((edge, i) => {
+  for (const [i, edge] of edges.entries()) {
     const t0 = 0.35 + i * gap;
     const dur = clamp((edge.len + edge.tail) / 205, 0.55, 2.3);
     const hitT = dur * unease(edge.len / (edge.len + edge.tail));
     rawEvents.push({ edgeIndex: i, to: edge.to, t0, dur, hitT });
     end0 = Math.max(end0, t0 + dur);
-  });
+  }
   const rest = CYCLE_SECONDS * 0.28;
   const scale = clamp((CYCLE_SECONDS - rest) / end0, 0.25, 1.6);
   const events: FireEvent[] = rawEvents.map((f) => ({
@@ -228,15 +228,15 @@ function computeLayout(
     const lt = (cycle * k) / 120;
     const st = computeState(edges, events, lt);
     let score = 0;
-    st.run.forEach((f) => {
+    for (const f of st.run) {
       if (f) {
         const u = (lt - f.t0) / f.dur;
         score += u > 0.25 && u < 0.62 ? 2.2 : 0.6;
       }
-    });
-    st.lit.forEach((a) => {
+    }
+    for (const a of st.lit) {
       if (a > 0.5) score += 1;
-    });
+    }
     score += st.hits.size * 0.5;
     if (score > bestScore + 0.01) {
       bestScore = score;
@@ -344,7 +344,7 @@ export function HubDiagram(props: { readonly scheme: "light" | "dark" }) {
     const host = rootRef.current;
     if (!host || !layout) return;
     const { edges, events, cycle, stillT } = layout;
-    if (clockRef.current === null) clockRef.current = stillT;
+    clockRef.current ??= stillT;
 
     let visible = true;
     let raf = 0;
@@ -352,7 +352,7 @@ export function HubDiagram(props: { readonly scheme: "light" | "dark" }) {
 
     const renderFrame = (lt: number) => {
       const st = computeState(edges, events, lt);
-      edges.forEach((edge, i) => {
+      for (const [i, edge] of edges.entries()) {
         const g = edgeGRefs.current[i];
         const litEl = litRefs.current[i];
         const glowEl = glowRefs.current[i];
@@ -360,7 +360,7 @@ export function HubDiagram(props: { readonly scheme: "light" | "dark" }) {
         const gradEl = gradRefs.current[i];
         const haloEl = haloRefs.current[i];
         const sparkEl = sparkRefs.current[i];
-        if (!g || !litEl || !glowEl || !cometEl || !gradEl || !haloEl || !sparkEl) return;
+        if (!g || !litEl || !glowEl || !cometEl || !gradEl || !haloEl || !sparkEl) continue;
 
         const f = st.run[i];
         if (f && !isStill) {
@@ -403,12 +403,12 @@ export function HubDiagram(props: { readonly scheme: "light" | "dark" }) {
             litEl.style.opacity = "0";
           }
         }
-      });
+      }
 
       coreRef.current?.classList.toggle("is-hit", !isStill && st.coreHit);
-      SPOKES.forEach((spoke, i) => {
+      for (const [i, spoke] of SPOKES.entries()) {
         spokeRefs.current[i]?.classList.toggle("is-hit", st.hits.has(spoke.id));
-      });
+      }
     };
 
     const canRun = () => !isStill && !userPausedRef.current && visible && !document.hidden;

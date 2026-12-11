@@ -40,10 +40,10 @@ async function pickFolder(
       transfer.items.add(new File([text], path.slice(path.lastIndexOf("/") + 1)));
     }
     element.files = transfer.files;
-    Array.from(element.files).forEach((file, index) => {
+    for (const [index, file] of Array.from(element.files).entries()) {
       const path = Object.keys(entries)[index] ?? "";
       Object.defineProperty(file, "webkitRelativePath", { value: path });
-    });
+    }
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }, files);
 }

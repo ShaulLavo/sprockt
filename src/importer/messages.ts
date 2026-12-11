@@ -39,7 +39,8 @@ export function importErrorMessage(error: unknown): string {
         : COPY.errors.githubRateLimitUnknown;
     case "network":
       return COPY.errors.networkError;
-    default:
+    case "bad-archive":
+    case "upstream":
       return fill(COPY.errors.importFailed, { message: error.message });
   }
 }

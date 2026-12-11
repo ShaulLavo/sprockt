@@ -286,12 +286,10 @@ export function createProjectFiles(
 
   let rootedPromise: Promise<RootedFilesystem> | undefined;
   function getRooted(): Promise<RootedFilesystem> {
-    if (!rootedPromise) {
-      rootedPromise = pastReported(() => filesystem.bindRoot(PROJECT_ROOT)).catch((error: unknown) => {
-        rootedPromise = undefined;
-        throw error;
-      });
-    }
+    rootedPromise ??= pastReported(() => filesystem.bindRoot(PROJECT_ROOT)).catch((error: unknown) => {
+      rootedPromise = undefined;
+      throw error;
+    });
     return rootedPromise;
   }
 

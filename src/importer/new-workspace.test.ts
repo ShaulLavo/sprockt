@@ -263,7 +263,7 @@ describe("createWorkspaceWithFiles", () => {
   test("the metadata lives on the filesystem root, never inside the project", async () => {
     const store = storage();
     await createWorkspaceWithFiles({ "a.txt": "a" }, META, store.deps(["rooted"]));
-    expect(Object.keys(store.files("rooted")).sort()).toEqual(["/.sprockt/workspace.json", "a.txt"]);
+    expect(Object.keys(store.files("rooted")).toSorted()).toEqual(["/.sprockt/workspace.json", "a.txt"]);
   });
 
   test("a failed createNew owns nothing and leaves no workspace behind", async () => {
@@ -366,7 +366,7 @@ describe("Retry into an unfinished workspace", () => {
     });
     expect(id).toBe("cut");
     const files = store.files("cut");
-    expect(Object.keys(files).sort()).toEqual([WORKSPACE_META_PATH, "a.txt", "b.txt"].sort());
+    expect(Object.keys(files).toSorted()).toEqual([WORKSPACE_META_PATH, "a.txt", "b.txt"].toSorted());
     expect(files["a.txt"]).toBe("full");
     expect(parseMeta(files[WORKSPACE_META_PATH])?.state).toBeUndefined();
     expect(store.isLocked("cut")).toBe(false);
@@ -717,7 +717,7 @@ describe("bulk imports over 1,024 files and nameless metadata recovery", () => {
     expect(metered.peak).toBeLessThanOrEqual(8);
     const expectedPaths = [WORKSPACE_META_PATH]
       .concat(Object.keys(fresh).map((path) => `${PROJECT_ROOT}/${path}`))
-      .sort();
+      .toSorted();
     expect(metered.allFiles()).toEqual(expectedPaths);
     expect(parseMeta(metered.readText(WORKSPACE_META_PATH))).toEqual(META);
   });
