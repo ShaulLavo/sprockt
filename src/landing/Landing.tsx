@@ -75,7 +75,7 @@ const STACK = [
   { name: "Waffle", repo: "waffle-computer/kernel", role: LANDING_COPY.hoodRoleWaffle },
   { name: "Singapore", repo: "ShaulLavo/singapore", role: LANDING_COPY.hoodRoleSingapore },
   { name: "Ghostty WebGPU", repo: "ShaulLavo/ghostty-webgpu", role: LANDING_COPY.hoodRoleGhostty },
-  { name: "Bun 1.4.5", repo: "ShaulLavo/bun-wasm", role: LANDING_COPY.hoodRoleBun },
+  { name: "Bun 1.4.5", repo: "waffle-computer/bun-wasm", role: LANDING_COPY.hoodRoleBun },
   { name: "tsrs", repo: "ShaulLavo/tsrs", role: LANDING_COPY.hoodRoleTsrs },
   { name: "bash-web", repo: "ShaulLavo/bash-web", role: LANDING_COPY.hoodRoleBash },
 ] as const;

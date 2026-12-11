@@ -18,7 +18,7 @@ bun run dev
 
 ## Engines
 
-[bun-wasm](https://github.com/ShaulLavo/bun-wasm) · [Waffle](https://github.com/waffle-computer/kernel) · [Singapore](https://github.com/ShaulLavo/singapore) · [ghostty-webgpu](https://github.com/ShaulLavo/ghostty-webgpu) · [bash-web](https://github.com/ShaulLavo/bash-web)
+[bun-wasm](https://github.com/waffle-computer/bun-wasm) · [Waffle](https://github.com/waffle-computer/kernel) · [Singapore](https://github.com/ShaulLavo/singapore) · [ghostty-webgpu](https://github.com/ShaulLavo/ghostty-webgpu) · [bash-web](https://github.com/ShaulLavo/bash-web)
 
 ## Links
 
