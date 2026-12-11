@@ -49,6 +49,8 @@ interface DirSlot {
 const LISTING_PACE = 3;
 /** A shorter wait is not worth a timer: the directory lists at once. */
 const MIN_LISTING_WAIT_MS = 1;
+/** One stalled listing (a throttled tab, a sleeping machine) holds the next one back no longer. */
+const MAX_LISTING_WAIT_MS = 2_000;
 
 export interface WaffleAdapterOptions {
   readonly workspaceId: string;
@@ -172,14 +174,16 @@ export function createWaffleFileSystemAdapter(options: WaffleAdapterOptions): Wa
       setSlotState(slot, { status: "loading" });
     }
 
+    const gen = ++slot.generation;
     const request = (async () => {
-      const wait = slot.nextListingAt - performance.now();
+      const wait = Math.min(slot.nextListingAt - performance.now(), MAX_LISTING_WAIT_MS);
       if (wait >= MIN_LISTING_WAIT_MS) {
         await sleep(wait);
-        if (disposed) return;
+        // A newer request, a seed or a reset took over while this one waited.
+        if (disposed || slot.generation !== gen) return;
       }
-      // Taken when the listing starts, so the listing answers every change made while it waited.
-      const gen = ++slot.generation;
+      // A change held while this request waited is in the listing it is about to take.
+      slot.changedWhileListing = false;
       const started = performance.now();
       try {
         const raw = await files.readdir(dir);

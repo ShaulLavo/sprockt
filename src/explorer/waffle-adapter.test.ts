@@ -226,6 +226,48 @@ describe("createWaffleFileSystemAdapter", () => {
     handle.dispose();
   });
 
+  test("a reload that starts while an older one waits out its pace is the one that lands", async () => {
+    const listing = 20;
+    const reads: string[][] = [];
+    let entries = ["first.txt"];
+    const harness = makeHarness({
+      readdir: async () => {
+        const names = entries.slice();
+        reads.push(names);
+        await new Promise((resolve) => setTimeout(resolve, listing));
+        return names.map((name) => ({ name, kind: "file" as const }));
+      },
+    });
+    const wakes: (() => void)[] = [];
+    const handle = createWaffleFileSystemAdapter({
+      workspaceId: "ws-supersede-wait",
+      files: harness.files,
+      store: harness.store,
+      sleep: () => new Promise<void>((resolve) => wakes.push(resolve)),
+    });
+    const lazy = handle.adapter.lazy!;
+    await lazy.loadDirectory("dir");
+
+    // Right after a listing: this reload waits out its pace.
+    const older = lazy.loadDirectory("dir", { force: true });
+    expect(wakes).toHaveLength(1);
+    // Once the pace has passed, a newer reload lists at once.
+    await new Promise((resolve) => setTimeout(resolve, listing * 5));
+    entries = ["first.txt", "second.txt"];
+    const newer = lazy.loadDirectory("dir", { force: true });
+    expect(wakes).toHaveLength(1);
+    // The older one wakes after the newer one started: it gives way instead of listing.
+    wakes[0]!();
+    await Promise.all([older, newer]);
+    expect(reads).toHaveLength(2);
+    const state = lazy.getDirectoryState("dir").getSnapshot() as Extract<
+      DirectoryLoadState,
+      { status: "loaded" }
+    >;
+    expect(state.entries.map((entry) => entry.name)).toEqual(["first.txt", "second.txt"]);
+    handle.dispose();
+  });
+
   test("keeps clean tabs open when FileService.remove rejects, and closes only clean tabs after success", async () => {
     const failingHarness = makeHarness({
       openTabs: [

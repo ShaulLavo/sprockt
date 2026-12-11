@@ -895,6 +895,7 @@ test("a slow write does not hold back the rest of a bulk write: the next file st
     await writing;
     expect(waffle.fileCount()).toBe(101);
   } finally {
+    releaseSlow();
     service.dispose();
     waffle.dispose();
   }
