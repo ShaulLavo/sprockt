@@ -12,7 +12,7 @@ Don't work around it in Sprockt. Sprockt owns product policy and the integration
 | --------------------------------------------------------------------------------- | -------------------------- |
 | Files, paths, locks, watch, storage, processes, PTY, sockets, preview routing     | `waffle-computer/kernel`   |
 | Bun runtime, package installs, Bun's listener adapter, the isolated preview relay | `waffle-computer/bun-wasm` |
-| Shell behavior                                                                    | `ShaulLavo/bash-web`       |
+| Shell behavior                                                                    | `waffle-computer/bash-web` |
 | Terminal rendering, VT state, scrollback                                          | `ShaulLavo/ghostty-webgpu` |
 | Editor core, highlighting, find, LSP client, bundled language grammars            | `ShaulLavo/singapore`      |
 | Tree-sitter parser runtime                                                        | `ShaulLavo/tree-sitter-x`  |

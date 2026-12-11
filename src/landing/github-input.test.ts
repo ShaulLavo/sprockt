@@ -4,9 +4,9 @@ import { parseGithubInput } from "./github-input";
 
 describe("parseGithubInput", () => {
   test("accepts owner/repo shorthand", () => {
-    const route = parseGithubInput("ShaulLavo/bash-web");
-    expect(route).toEqual({ kind: "github", owner: "ShaulLavo", repo: "bash-web" });
-    expect(route && routePath(route)).toBe("/github/ShaulLavo/bash-web");
+    const route = parseGithubInput("waffle-computer/bash-web");
+    expect(route).toEqual({ kind: "github", owner: "waffle-computer", repo: "bash-web" });
+    expect(route && routePath(route)).toBe("/github/waffle-computer/bash-web");
   });
 
   test("accepts full GitHub URLs with or without scheme, www, trailing slash, or .git", () => {

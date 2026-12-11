@@ -40,7 +40,7 @@ import "./workspace-switcher.css";
 
 const SAMPLE_GITHUB_ROUTE: Extract<Route, { kind: "github" }> = {
   kind: "github",
-  owner: "ShaulLavo",
+  owner: "waffle-computer",
   repo: "bash-web",
 };
 const SAMPLE_GITHUB_PATH = routePath(SAMPLE_GITHUB_ROUTE);
@@ -77,7 +77,7 @@ const STACK = [
   { name: "Ghostty WebGPU", repo: "ShaulLavo/ghostty-webgpu", role: LANDING_COPY.hoodRoleGhostty },
   { name: "Bun 1.4.5", repo: "waffle-computer/bun-wasm", role: LANDING_COPY.hoodRoleBun },
   { name: "tsrs", repo: "ShaulLavo/tsrs", role: LANDING_COPY.hoodRoleTsrs },
-  { name: "bash-web", repo: "ShaulLavo/bash-web", role: LANDING_COPY.hoodRoleBash },
+  { name: "bash-web", repo: "waffle-computer/bash-web", role: LANDING_COPY.hoodRoleBash },
 ] as const;
 
 const FAQ = [
@@ -528,7 +528,7 @@ export function Landing() {
                       navigate(SAMPLE_GITHUB_ROUTE);
                     }}
                   >
-                    ShaulLavo/bash-web
+                    waffle-computer/bash-web
                   </a>
                 </p>
                 <div className="lp-start-log">
